@@ -42,6 +42,39 @@ for(const eye of [0,32,-32,0,97,0]){
   fragments(1023,h.count-1023,eye);
 }
 
+// Contiguous prefix, middle and short-tail selections use the original
+// buffers. A later split can retain a prefix changed only during direct draws.
+for(const welded of [true,false]){
+  const patch=new UMesh(),xs=[];
+  for(let n=0;n<61;n++){
+    const x=xs[n]=n<8?90:n<20?12:n<24?40:n<32?-4:n<36?20:n<40?-4:60;
+    for(let i=0;i<(n===60?7:24);i++){
+      const y=welded?0:(24*n+i)*.0001;
+      patch.tri([x,y,8],[x+1,y,8],[x,y+1,8],1);
+    }
+  }
+  const bank=d.upload(patch,true);
+  assert.equal(!!bank.index,welded);
+  const order=bank.index??Array.from({length:bank.count},(_,i)=>i);
+  function check(eye,direct,from=0,count=bank.count-from){
+    pass.serial++;pass.view.eye[0]=eye;pass.hidden=0;
+    const t={stationary:true,from,count,offset,nearest:8};
+    const [e]=pass.clip([{h:bank,t}],[]);
+    const expected=[];
+    for(let i=from;i<from+count;i++)if(Math.abs(xs[Math.floor(i/72)]-eye)<=8)expected.push(order[i]);
+    assert.equal(pass.hidden,count-expected.length);
+    if(!expected.length){assert(!e);return}
+    assert.equal(e.geometry===bank.geometry,direct);
+    const indices=e.geometry.index??order;
+    assert.deepEqual(Array.from(indices.slice(e.t.from,e.t.from+e.t.count)),expected);
+  }
+  check(90,true);check(8,true,9*72+3,17*72);check(60,true,39*72);
+  assert.equal(bank.geometry.children.size,0);
+  check(0,false);check(8,true);check(8,true);check(150,false);check(16,false);
+  assert.equal(bank.geometry.children.size,1);
+  d.dispose(bank);pass.view.eye[0]=0;
+}
+
 // A pan swaps two adjacent packets, restoring the old prefix count for
 // all later triangles. Observe actual WebGL offset units through bind().
 const sent=[];

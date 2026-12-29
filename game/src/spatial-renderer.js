@@ -1476,7 +1476,7 @@
     }
     _send(h){
       if(!h.count)return;
-      if(this.renderPass){UBRender.pack(h);this.renderPass.upload(h);return}
+      if(this.renderPass){if(!h.shade)UBRender.pack(h);this.renderPass.upload(h);return}
       if(h.shade)restoreSurface(h);
       const g=this.gl;h.buffer=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,h.buffer);
       g.bufferData(g.ARRAY_BUFFER,h.data,h.streaming?g.DYNAMIC_DRAW:g.STATIC_DRAW);
@@ -1487,10 +1487,11 @@
         g.bufferData(g.ELEMENT_ARRAY_BUFFER,h.index,g.STATIC_DRAW);
       }
     }
-    upload(mesh,section=false){
-      // On an active Blood pass, pack() consumes this borrowed view before
-      // upload returns. Other paths keep their own interleaved f32 copy.
-      const direct=this.gl&&this.renderPass&&!this.lost&&mesh.triangles>0;
+    // Describe and pack the same mesh on either thread. Only the display
+    // thread owns GL objects. The Blood path consumes the borrowed f64 view
+    // immediately, other paths keep an interleaved f32 copy.
+    static describe(mesh,section,software,blood){
+      const direct=blood&&mesh.triangles>0;
       const data=direct?mesh.vertices:new Float32Array(mesh.vertices);
       const center=mesh.min.map((p,i)=>data.length?(p+mesh.max[i])*.5:0);
       const h={data,center,radius:data.length?Math.hypot(...center.map((p,i)=>mesh.max[i]-p)):0,count:data.length/STRIDE,buffer:null,disposed:false};
@@ -1506,10 +1507,17 @@
       // A stream rewrites positions and UVs in place. Vertex welding and
       // fixed culling packets would conflate or hide independently moving tips.
       if(section==='stream')h.streaming=true;
-      if(!h.streaming&&(!this.gl||this.renderPass&&section&&h.count>=(instance?1440:3600)&&h.count<=65535)&&data.length>=STRIDE*3*64){
-        h.packetSize=3*(this.renderPass?instance?12:24:48);
+      if(!h.streaming&&(software||blood&&section&&h.count>=(instance?1440:3600)&&h.count<=65535)&&data.length>=STRIDE*3*64){
+        h.packetSize=3*(blood?instance?12:24:48);
         if(!direct)h.groups=UBRender.bounds(data,h.packetSize);
       }
+      if(direct)UBRender.pack(h);
+      return h;
+    }
+    upload(mesh,section=false){
+      return this.attach(UDevice.describe(mesh,section,!this.gl,!!this.renderPass&&!this.lost));
+    }
+    attach(h){
       if(this.gl&&!this.lost)this._send(h);
       this.handles.add(h);this.stats.meshCount=this.handles.size;return h;
     }

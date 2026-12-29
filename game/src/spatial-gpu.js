@@ -582,7 +582,7 @@ globalThis.UBRenderPass=(()=>{
           }
           if(batch.total===h.count||batch.offset!==t.offset){out.push(entry);continue;}
         }
-        const {ends,total,geometry}=batch,size=h.packetSize;
+        const {ends,total,sourceStart}=batch,size=h.packetSize;
         const rebase=i=>{
           if(!total||i>=h.count)return total;
           const k=Math.floor(i/size);
@@ -590,7 +590,10 @@ globalThis.UBRenderPass=(()=>{
         };
         const from=rebase(t.from),count=rebase(t.from+t.count)-from;
         if(!light)this.hidden+=t.count-count;
-        if(count)out.push({h,t:{...t,from,count},z:entry.z,geometry});
+        // Keep the explicit geometry flag for the same material and batch
+        // decisions, even when the range can use the original vertex order.
+        if(count)out.push({h,t:{...t,from:from+(sourceStart??0),count},z:entry.z,
+          geometry:sourceStart==null?batch.geometry:h.geometry});
       }
       return out;
     }
@@ -600,6 +603,25 @@ globalThis.UBRenderPass=(()=>{
       const ends=batch.ends,size=h.packetSize;
       const total=batch.total=UBRender.packets(h,offset,eye,c,frame,model,batch,light===2);
       if(!total||total===h.count||!batch.last)return;
+      // Only the final packet can be short. If all visible elements fit
+      // in the minimum number of consecutive packets, draw the source span.
+      let start=0,hi=ends.length-1;
+      if(!ends[1])while(hi-start>1){
+        const mid=(start+hi)>>1;
+        if(ends[mid])hi=mid;else start=mid;
+      }
+      // Prefix changes skipped during a direct draw must reach the compact
+      // index buffer the next time the visible packets have gaps.
+      if(batch.sourceStart!=null){
+        batch.first=Math.min(batch.first,batch.pendingFirst);
+        batch.last=Math.max(batch.last,batch.pendingLast);
+      }
+      if(ends[start+Math.ceil(total/size)]===total){
+        batch.sourceStart=start*size;
+        batch.pendingFirst=batch.first;batch.pendingLast=batch.last;
+        return;
+      }
+      batch.sourceStart=null;
       if(!batch.geometry)batch.geometry=this.indexView(h.geometry,new Uint16Array(h.count));
       const array=batch.geometry.index;
       for(let k=batch.first;k<batch.last;k++){

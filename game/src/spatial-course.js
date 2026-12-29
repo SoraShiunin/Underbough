@@ -36,6 +36,7 @@ class SpatialCourse {
   }
   disposeLayer(layer){
     if(!layer)return;
+    this.staging?.release(layer);
     this.releaseArch(layer);
     for(const i of layer.rearCasters.keys())this.releaseRearCaster(layer,i);
     if(layer.rain){this.device.dispose(layer.rain.handle);layer.rain=null}
@@ -44,6 +45,7 @@ class SpatialCourse {
       for(const handle of group.values())this.device.dispose(handle);
       group.clear();
     }
+    layer.nextGround=null;
     layer.crowns.clear();this.discardBiomeRepair(layer);this.discardPrepared(layer);
     this.discardBackdrop(layer,'nextFar');this.discardBackdrop(layer,'nextValley');
     layer.biomeCells.clear();layer.biomeFar.clear();layer.biomeVale.clear();
@@ -94,7 +96,7 @@ class SpatialCourse {
   prepareLower(drop){
     if(this.lower?.route.seed!==drop.lower.seed){
       this.disposeLayer(this.lower);
-      this.lower=this.newLayer(drop.lower,drop.below);
+      this.lower=this.staging?.takeRamp(drop)??this.newLayer(drop.lower,drop.below);
     }
     // Warm a full view from the catch ramp before the camera settles below.
     this.streamAround(this.lower,8,true,Math.hypot(drop.velocity[0],drop.velocity[2]));
@@ -123,6 +125,7 @@ class SpatialCourse {
     if(layer.crowns.delete(i))layer.shadeRevision=(layer.shadeRevision||0)+1;
   }
   invalidateChunk(layer,index,retain=false){
+    if(layer.nextGround?.i===index)layer.nextGround=null;
     if(layer.prepared?.i===index)this.discardPrepared(layer);
     // The fallback only samples the projected canopy and trunks. Retain
     // their small descriptions through the same fade, never their meshes.
@@ -254,13 +257,30 @@ class SpatialCourse {
     job.ready.at(-1).readyClock=this.sceneClock??0;
     return job.ready;
   }
-  addSurface(layer,i){
-    const route=layer.route,surface=new UMesh(1024);
+  *surfaceSteps(route,i,immediate){
+    const surface=new UMesh(1024);
     surface.small=this.device.mode==='software'||this.worldCoarse;
-    uTrailChunk(surface,i);
+    if(immediate)uTrailChunk(surface,i);
+    else {yield* uTrailSteps(surface,i);yield;}
     uPropsChunk(surface,i,route.seed,'contacts');
     if(Number.isFinite(route.limit)&&Math.floor(route.limit/SCENE_CHUNK)===i)this.finishGate(surface,route.limit);
-    layer.cells.set(i,this.device.upload(surface));
+    return surface;
+  }
+  // Keep a single CPU mesh outside the visible corridor. A late crossing
+  // completes the same rows. Only promotion allocates a device handle.
+  addSurface(layer,i,finish=true){
+    const route=layer.route;
+    let job=layer.nextGround;
+    if(!job||job.i!==i||job.limit!==route.limit)
+      job=layer.nextGround={i,limit:route.limit,steps:this.surfaceSteps(route,i,finish),ready:null};
+    while(!job.ready){
+      const step=job.steps.next();
+      if(step.done)job.ready=step.value;
+      if(!finish)break;
+    }
+    if(!finish)return;
+    layer.nextGround=null;
+    layer.cells.set(i,this.device.upload(job.ready));
     if(route.biome)layer.biomeCells.set(i,this.biomeStamp(route,i));
   }
   addBackdrop(layer,i,vale){
@@ -274,6 +294,7 @@ class SpatialCourse {
     }
   }
   prepareAhead(layer,z,travel){
+    this.staging?.ahead(layer,z);
     const cell=Math.floor(z/SCENE_CHUNK),section=Math.floor(z/VALLEY_SECTION);
     const limit=layer.route.limit??Infinity,needValley=(section+1)*VALLEY_SECTION<=limit;
     if((cell+1)*SCENE_CHUNK>limit)return;
@@ -281,25 +302,34 @@ class SpatialCourse {
     const ground=cell+v.ground,near=cell+v.detail,far=cell+v.far,vale=section+v.valley;
     const growing=layer.groundFront<ground||layer.detailFront<near||layer.farFront<far||
       (needValley&&layer.valleyFront<vale);
-    if(!growing&&layer.prepared?.ready&&layer.nextFar?.ready&&(!needValley||layer.nextValley?.ready))return;
-    // Allow a second cheap slice on acceleration or a slow display. The
-    // first upload (possibly a terrain/tree pair) always ends the frame.
-    const fast=growing||travel>1.45;
+    if(!growing&&layer.nextGround?.ready&&layer.prepared?.ready&&layer.nextFar?.ready&&(!needValley||layer.nextValley?.ready))return;
+    // At 0.8 m per frame a normal 16 m cell has only twenty frames for
+    // all four jobs. Always make progress, then use spare time on cheap
+    // rows. The first upload (possibly a terrain/tree pair) ends the frame.
+    const fast=growing||travel>.8;
     const timed=fast&&typeof performance!=='undefined',deadline=timed?performance.now()+.7:0;
     withRoute(layer.route,()=>{
-      for(let n=0;n<2;n++){
+      for(let n=0;n<3;n++){
         // The nearest deadline is the first point at which the ball would
         // consume a minimum reserve. Prioritise that over optional distance.
-        const g=layer.groundFront<ground?layer.groundFront-base.ground:Infinity;
+        const extend=layer.groundFront<ground;
+        const g=extend?layer.groundFront-base.ground:Infinity;
         const d=(layer.detailFront<near||!layer.prepared?.ready)&&layer.cells.has(layer.detailFront+1)?
           layer.detailFront-base.detail:Infinity;
         const f=layer.farFront<far||!layer.nextFar?.ready?layer.farFront-base.far:Infinity;
         const r=needValley&&(layer.valleyFront<vale||!layer.nextValley?.ready)?
           (layer.valleyFront-base.valley+1)*VALLEY_SECTION/SCENE_CHUNK-1:Infinity;
         const due=Math.min(g,d,f,r);
-        if(due===Infinity)break;
-        if(due===g){this.addSurface(layer,layer.groundFront+1);layer.groundFront++;break;}
-        if(due===d){
+        // Required ground unlocks the following detail cells. If no job
+        // has a deadline, use the idle slice to prepare the next surface.
+        if(due===g){
+          const i=layer.groundFront+1;
+          if(!layer.nextGround?.ready)this.addSurface(layer,i,false);
+          if(layer.nextGround?.ready){
+            if(extend){this.addSurface(layer,i);layer.groundFront=i;}
+            break;
+          }
+        }else if(due===d){
           const i=layer.detailFront+1;
           if(!layer.prepared?.ready)this.prepareDetail(layer,i,false);
           if(layer.prepared?.ready){
@@ -323,6 +353,7 @@ class SpatialCourse {
     const route=layer.route,plan=route.biome;
     if(!plan)return false;
     if(layer.bioRev!==plan.rev){
+      layer.nextGround=null;
       this.discardPrepared(layer);this.discardBiomeRepair(layer);layer.bioRev=plan.rev;layer.last=null;
       this.discardBackdrop(layer,'nextFar');this.discardBackdrop(layer,'nextValley');
       const todo=[];
@@ -414,7 +445,14 @@ class SpatialCourse {
   prepareDetail(layer,i,finish){
     let job=layer.prepared;
     if(job&&job.i!==i){this.discardPrepared(layer);job=null;}
-    if(!job)job=layer.prepared={i,steps:this.detailSteps(layer.route,i),ready:null};
+    if(!job){
+      const ready=this.staging?.take(layer,'detail',i);
+      if(ready)this.device.attach(ready.detail);
+      job=layer.prepared={i,steps:ready?null:this.detailSteps(layer.route,i),ready};
+    }
+    // A worker can supply the entire cell at once. Keep it staged until
+    // the same promotion call that releases an incremental build.
+    if(job.ready&&!finish)return;
     while(!job.ready){
       const step=job.steps.next();
       if(step.done)job.ready=step.value;
@@ -966,7 +1004,7 @@ class SpatialCourse {
     if(showBall)device.draw(this.ball,{offset:camera.ball,rotation:roll,sphere:BALL_RADIUS,
       tint:fx&&!device.renderPass?fx.ink.slice(0,3).map(a=>bm(1,a,fx.dirt*.21)):undefined});
     device.end();
-    if(!flight&&!menu&&!drop&&!preview&&dt>0&&layer.last&&previous===layer.last)
+    if(!flight&&!menu&&!drop&&(!preview||this.lower?.last)&&dt>0&&layer.last&&previous===layer.last)
       this.prepareAhead(layer,s.z,s.speed*dt);
     this.lastCamera=camera;
   }

@@ -5,19 +5,44 @@ for(const name of ['route','biomes','spatial-trail','spatial-landscape','spatial
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src',name+'.js'),'utf8'),ctx,{filename:name+'.js'});
 }
 vm.runInContext(`
-  // Use real valley rows and the Blood route. Count uploads without a GPU.
+  // Use real terrain rows and the Blood route. Count uploads without a GPU.
   globalThis.UMesh=class {
     constructor(){this.triangles=0;this.faces=[];}
     tri(...face){this.triangles++;this.faces.push(face);}
+    quad(...face){this.triangles+=2;this.faces.push(face);}
   };
   const live=new Set(),samples=new Map();
-  uTrailChunk=uTrailDecorChunk=globalThis.uForestChunk=globalThis.uPropsChunk=globalThis.uForestDistance=m=>m.triangles++;
+  uTrailDecorChunk=globalThis.uForestChunk=globalThis.uPropsChunk=globalThis.uForestDistance=m=>m.triangles++;
   uTrailDistance=(m,i)=>{samples.set(i,(samples.get(i)||0)+1);m.triangles++;};
   const c=Object.create(SpatialCourse.prototype),original=activeRoute;
   let uploads=0;
   c.device={mode:'webgl2',upload(m){uploads++;m.count=m.triangles*3;live.add(m);return m;},
     dispose(m){if(m)check(live.delete(m),'release exactly once');}};
   c.sceneClock=3;
+  const route=makeRoute(137);
+  route.contacts=[{kind:'hole',i:1,z:24,x:.25,length:2.9,r:1.55}];
+  for(const i of [0,1]){
+    const cold=c.newLayer(route),staged=c.newLayer(route);
+    withRoute(route,()=>c.addSurface(cold,i));
+    const before=uploads;
+    for(let n=0;n<20&&!staged.nextGround?.ready;n++){
+      withRoute(route,()=>c.addSurface(staged,i,false));
+      uTrailRow(137+n,null,0,false); // Reuse the scratch buffers from another route.
+    }
+    withRoute(route,()=>c.addSurface(staged,i,false));
+    check(staged.nextGround?.ready&&uploads===before&&!staged.cells.size);
+    withRoute(route,()=>c.addSurface(staged,i));
+    check.deepEqual(staged.cells.get(i),cold.cells.get(i),'same geometry, floor and shaft range');
+    const late=c.newLayer(route);
+    withRoute(route,()=>c.addSurface(late,i,false));
+    const job=late.nextGround;
+    check(job&&!job.ready&&!late.cells.size,'one slice cannot expose unfinished terrain');
+    withRoute(route,()=>c.addSurface(late,i));
+    check(late.cells.get(i)===job.ready,'finish the original surface on an early crossing');
+    c.disposeLayer(late);c.disposeLayer(staged);c.disposeLayer(cold);
+  }
+  uTrailChunk=m=>m.triangles++;
+  uTrailSteps=function*(m){yield;yield;uTrailChunk(m);};
   const l=c.layer=c.newLayer(makeRoute(1));
   const ahead=(z,n)=>{
     for(let i=0;i<n;i++){
@@ -32,8 +57,13 @@ vm.runInContext(`
   const far=l.nextFar.i,vale=l.nextValley.i,near=l.prepared.i;
   check(!l.distant.has(far)&&!l.valley.has(vale)&&!l.details.has(near),'pending meshes stay invisible');
   check.deepEqual(ridge.faces,withRoute(l.route,()=>uValleySection(vale,1,c.device)).faces,'seeded valley row order');
+  check(l.nextGround&&!l.nextGround.ready,'surface spread across idle frames');
+  ahead(32,2);
+  const surface=l.nextGround;
+  check(surface.ready&&!l.cells.has(surface.i)&&!live.has(surface.ready));
   c.sceneClock=6;
   c.streamAround(l,48,false,8);
+  check(l.cells.get(surface.i)===surface.ready&&!l.nextGround,'promote without regenerating ground');
   check(l.distant.get(far)===ground&&l.proxies.get(far)===trees&&l.valley.get(vale)===ridge);
   check(trees.readyClock===6&&ridge.readyClock===6&&c.canStart(48),'fade starts on promotion');
   ahead(48,6);
@@ -42,11 +72,12 @@ vm.runInContext(`
   check(l.distant.has(far+1)&&samples.get(far+1)===1,'late frame must finish the same mesh');
   l.route.limit=79;
   ahead(64,2);
-  check(!l.prepared&&!l.nextFar&&!l.nextValley,'no extra work beyond a finite finish');
+  check(!l.prepared&&!l.nextFar&&!l.nextValley&&!l.nextGround,'no extra work beyond a finite finish');
   l.route.limit=Infinity;
   ahead(64,16);
   check(l.nextFar.ready&&l.nextValley.ready);
   c.disposeLayer(l);
+  check(!l.nextGround,'release pending terrain on descent');
   check.equal(live.size,0,'dispose staged and active handles together');
 
   // Accelerate through a complete 17-region rotation and brake at 30 Hz.
@@ -138,4 +169,4 @@ vm.runInContext(`
     check.equal(live.size,0,'release a long running corridor');
   }
 `,ctx);
-console.log('Stream prefetch, valley parity, 17-biome speed ramp, braking, biome replacement, upload bounds and disposal passed.');
+console.log('Stream prefetch, surface and valley parity, 17-biome speed ramp, braking, biome replacement, upload bounds and disposal passed.');

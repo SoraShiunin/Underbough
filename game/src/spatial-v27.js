@@ -17,6 +17,26 @@ function u27Combine(target,addition){
   target.triangles+=addition.triangles;
   target.transmission=target.transmission||addition.transmission;
 }
+// Artists are synchronous. u27Combine copies every live vertex, so only the
+// scratch meshes can be reused. A nested artist gets its own empty mesh.
+function u27Scratch(capacity){
+  let idle=null;
+  return {
+    take(){const mesh=idle;idle=null;return mesh||new UMesh();},
+    release(mesh){
+      if(!(mesh.values instanceof Float64Array)||mesh.values.length>capacity*36)return;
+      if(idle&&idle.values.length>=mesh.values.length)return;
+      mesh.triangles=0;mesh.transmission=false;
+      mesh.min.fill(Infinity);mesh.max.fill(-Infinity);
+      idle=mesh;
+    }
+  };
+}
+const u27Stage=u27Scratch(8192),u27Piece=u27Scratch(4096),u27Shade=u27Scratch(128);
+function u27Finite(vertices){
+  for(let i=0;i<vertices.length;i++)if(!Number.isFinite(vertices[i]))return false;
+  return true;
+}
 function u27Render(phase,mesh,index,seed,id,shade,crowns){
   const art=u27Ecologies.get(id)?.[phase],limit=u27Limits[phase];
   if(!art||(!activeRoute.biome&&!activeRoute.trailheadArt))return 0;
@@ -24,29 +44,38 @@ function u27Render(phase,mesh,index,seed,id,shade,crowns){
   // tightly bounded *delta*, keeping fixed legacy races wholly untouched.
   const room=id===0&&phase==='near'?260:limit-mesh.triangles;
   if(room<=0)return 0;
-  const fresh=new UMesh(),soft=shade?new UMesh():null,marks=crowns?[]:null;
-  fresh.software=mesh.software;
-  fresh.garden=mesh.garden;
-  art(fresh,index,seed,soft,marks,room);
-  if(phase==='near')u27GroundGrowth(fresh,index,seed,id,room);
-  if(fresh.triangles>room||!fresh.triangles||!fresh.vertices.every(Number.isFinite))return 0;
-  u27Combine(mesh,fresh);
-  if(soft&&soft.triangles<=96&&soft.vertices.every(Number.isFinite))u27Combine(shade,soft);
-  if(marks){
-    const append=(dest,source,cap)=>{for(const t of source?.slice(0,cap)||[])if(Array.isArray(t)&&t.flat().every(Number.isFinite))dest.push(t);};
-    append(crowns,marks,32);
-    if(marks.wood)append(crowns.wood??=[],marks.wood,8);
+  const fresh=u27Stage.take(),marks=crowns?[]:null;
+  let soft=null;
+  try{
+    if(shade)soft=u27Shade.take();
+    fresh.software=mesh.software;
+    fresh.garden=mesh.garden;
+    art(fresh,index,seed,soft,marks,room);
+    if(phase==='near')u27GroundGrowth(fresh,index,seed,id,room);
+    if(fresh.triangles>room||!fresh.triangles||!u27Finite(fresh.vertices))return 0;
+    u27Combine(mesh,fresh);
+    if(soft&&soft.triangles<=96&&u27Finite(soft.vertices))u27Combine(shade,soft);
+    if(marks){
+      const append=(dest,source,cap)=>{for(const t of source?.slice(0,cap)||[])if(Array.isArray(t)&&t.flat().every(Number.isFinite))dest.push(t);};
+      append(crowns,marks,32);
+      if(marks.wood)append(crowns.wood??=[],marks.wood,8);
+    }
+    return fresh.triangles;
+  }finally{
+    u27Stage.release(fresh);
+    if(soft)u27Shade.release(soft);
   }
-  return fresh.triangles;
 }
 
 // Add only complete objects, in order of what is visible closest to the rider.
 function u27Object(mesh,room,paint){
   if(mesh.triangles>=room)return false;
-  const item=new UMesh();
-  paint(item);
-  if(mesh.triangles+item.triangles>room)return false;
-  u27Combine(mesh,item);return true;
+  const item=u27Piece.take();
+  try{
+    paint(item);
+    if(mesh.triangles+item.triangles>room)return false;
+    u27Combine(mesh,item);return true;
+  }finally{u27Piece.release(item);}
 }
 
 // Small ground-layer colonies follow wet creases and sheltered faces. Only

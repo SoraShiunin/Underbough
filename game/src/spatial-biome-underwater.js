@@ -206,11 +206,7 @@
   function patch(mesh,i,seed,mode,limit){
     const d=mode==='near',r=stream(seed^Math.imul(i+913,0x918328fa));
     const g=bank,z0=i*16;
-    const solid=f=>{
-      if(mesh.triangles>=limit)return;
-      const m=new UMesh();f(m);
-      if(mesh.triangles+m.triangles<=limit)u27Combine(mesh,m);
-    };
+    const solid=f=>u27Object(mesh,limit,f);
     const density=side=>uValeNoise((i+.5)*.37,side*1.75,seed^917721);
     const archSide=arch(mesh,i,seed,d,limit,g,density);
     for(const side of [-1,1]){

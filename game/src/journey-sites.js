@@ -215,7 +215,7 @@ const USites=(()=>{
     const cache=layer.landmarks??=new Map();
     const flight=course.flight,lo=Math.max(0,Math.floor((z-(flight?310:90))/ROUTE_SECTION));
     const ahead=flight?378:(layer.view||UBRender.corridor(course)).siteAhead;
-    const hi=Math.floor((z+ahead)/ROUTE_SECTION);
+    const hi=layer.siteEnd=Math.floor((z+ahead)/ROUTE_SECTION);
     for(const [k,e] of cache)if(k<lo||k>hi){release(d,e);cache.delete(k)}
     withRoute(r,()=>{
       for(let k=lo;k<=hi;k++){
@@ -223,8 +223,13 @@ const USites=(()=>{
         if(old?.q===q)continue;
         if(old){release(d,old);cache.delete(k)}
         if(!q.site&&!q.split)continue;
-        const {mesh,veil}=build(q,d.mode==='software',course.worldCoarse,!!(d.renderPass&&d.textures?.garden));
-        cache.set(k,{q,handle:d.upload(mesh,true),veil:veil&&d.upload(veil,true)});
+        const staged=course.staging?.take(layer,'site',k);
+        if(staged){
+          cache.set(k,{q,handle:d.attach(staged.handle),veil:staged.veil&&d.attach(staged.veil)});
+        }else{
+          const {mesh,veil}=build(q,d.mode==='software',course.worldCoarse,!!(d.renderPass&&d.textures?.garden));
+          cache.set(k,{q,handle:d.upload(mesh,true),veil:veil&&d.upload(veil,true)});
+        }
       }
     });
   }

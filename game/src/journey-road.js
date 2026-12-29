@@ -7,6 +7,17 @@ const UTraverse=(()=>{
     r.expedition={parts:new Map(),rev:-1};
     return r;
   }
+  // The title and matching solo ride share a seeded route, but the ride
+  // needs a fresh progress plan. Preserve section identity only when their
+  // entire initial rotations agree. Any later revision still invalidates it.
+  function reuseTrailhead(r){
+    const map=r.expedition,plan=r.biome,first=plan?.epochs[0];
+    if(!map||!first||map.rev!==0||plan.rev!==0||r.depth||r.biomeOffset||
+       (map.plan&&map.origin!==map.plan.epochs[0])||first.start||plan.epochs.length!==1)return;
+    const before=map.origin?.order??[0],after=first.order;
+    if(before.length!==after.length||!before.every((id,i)=>id===after[i]))return;
+    map.plan=plan;map.origin=first;return true;
+  }
   function section(r,n){
     const map=r.expedition;
     if(!map||n<0)return null;
@@ -93,7 +104,7 @@ const UTraverse=(()=>{
     }
     return false;
   }
-  return {enable,section,at,split,widen,rise,riseRow,banks,reserve,bankAt};
+  return {enable,reuseTrailhead,section,at,split,widen,rise,riseRow,banks,reserve,bankAt};
 })();
 
 // One contiguous material table, built from the same workshop data as the art.

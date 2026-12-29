@@ -285,6 +285,7 @@
     if(journey){route.biome=journey;route.biomeOffset=0;}
     const exploring=wild&&journey&&!multiRun;
     if(exploring&&!route.expedition)UTraverse.enable(route);
+    else if(exploring&&reuse&&UTraverse.reuseTrailhead(route))course.staging?.reuse(course.layer);
     sim=exploring?(endless??=new UEndlessMotion()):classic;
     wild?.begin(!!exploring);
     if(reuse&&course.biomeStamp){
@@ -308,6 +309,7 @@
   function beginPreparedRun(){
     ui.nodes['ghost-race'].disabled=ui.nodes.replay.disabled=false;begin.disabled=raceButton.disabled=restartButton.disabled=false;
     if(!transition('prepared'))return;
+    course.staging?.ahead(course.layer,state.z);
     audio.setRun(true,trial);ui.show(mode);multiChrome();lastTime=0;
     if(session.view()[4]){pause();return;}
     const currentRoute=route;
@@ -436,9 +438,17 @@
     return shaft;
   }
   function targetPreview(){
-    const target=contacts.find(o=>o.kind==='hole'&&o.z>state.z-3.8&&o.z-state.z<80&&!seen.has(o.i));
+    // Give the worker a head start at speed. Only geometry is prepared
+    // early. The visible shaft and the real drop still use their own poses.
+    const stage=route.expedition&&course.staging;
+    const range=stage?80+Math.max(30,state.speed*2.7):80;
+    const target=contacts.find(o=>o.kind==='hole'&&o.z>state.z-3.8&&o.z-state.z<range&&!seen.has(o.i));
     if(!target){preview=null;return;}
-    if(preview?.mouth.i!==target.i)
+    if(target.z-state.z>=80){
+      preview=null;
+      if(!stage.hasRamp(route,target.i))
+        stage.prepareRamp(carryBiome(shaftDrop(target,state,{z:target.z,x:target.x},course.layer.offset,route)));
+    }else if(preview?.mouth.i!==target.i)
       preview=carryBiome(shaftDrop(target,state,{z:target.z,x:target.x},course.layer.offset,route));
   }
   function tick(dt){
@@ -577,6 +587,7 @@
           pass.preparingRegions.then(requestFrame);return;
         }
         course.settleScenery?.();
+        if(route.menuBiome||route.menuOrder?.length===1)course.staging?.ahead(course.layer,0);
         ui.nodes['ghost-race'].disabled=ui.nodes.replay.disabled=false;
         begin.disabled=raceButton.disabled=false;beginLabel.textContent='Endless descent';multiChrome();
         if(ui.biomeDialog?.open)ui.deck?.refreshVisit();
@@ -658,6 +669,7 @@
     if(ui.deck)course.setBall(ui.deck.ball());
     wild?.connect(course,ui,{motion:reduceMotion,mode:()=>mode,flight:()=>flight,
       replay:()=>openFlight(null,true),resume:()=>resume(),redraw:()=>{needsFrame=true;requestFrame()}});
+    if(typeof UStage!=='undefined')course.staging=UStage.open(course);
     const programs=course.device.renderPass?.programsReady;
     if(programs){
       // Keep the title interactive during a cold shader compile. Initial

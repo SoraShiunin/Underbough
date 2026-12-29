@@ -78,7 +78,7 @@ function biomeRead(storage){
 }
 class BiomeBook {
   constructor(storage){
-    this.storage=storage;Object.assign(this,biomeRead(storage));this.unsaved=0;
+    this.storage=storage;Object.assign(this,biomeRead(storage));this.unsaved=0;this.retryAt=0;
   }
   save(change=null){
     if(change===null&&this.unsaved<=0)return;
@@ -90,8 +90,12 @@ class BiomeBook {
       const {count,meter,enabled,auto,hold}=UBooks.unpack(u);
       this.storage?.setItem(size===BIOME_BASE_COUNT?BIOME_KEY:size===BIOME_V37_COUNT?BIOME_EXPANSION_KEY:BIOME_COASTAL_KEY,
         JSON.stringify({count,meter:meter.slice(0,size),enabled:enabled.slice(0,size),auto,hold}));
-      this.unsaved=0;
-    }catch{}
+      this.unsaved=0;this.retryAt=0;
+    }catch{
+      // Quota errors can persist. Keep all pending credit and wait another
+      // checkpoint before retrying automatically. Explicit saves bypass this.
+      this.retryAt=this.unsaved+15;
+    }
   }
   select(action,id){
     const u=UBooks.pack(this);
@@ -105,13 +109,16 @@ class BiomeBook {
   automatic(on,here=this.hold){this.select(on?3:4,here)}
   choose(id){return this.select(2,id)}
   forward(id,meters){
+    const complete=this.count===BIOMES.length&&this.meter[this.count-1]>=BIOME_GOAL;
+    if(complete&&!this.unsaved)return null;
     const u=UBooks.pack(this);
     const status=UBlood.check(UBlood.e.ub_credit(u.p,u.n,Number.isInteger(id)?id:-1,Number.isFinite(meters)?meters:0));
     if(!status)return null;
     const a=u.view();
     this.meter[id]=a[4+id];this.unsaved=a[3];this.count=a[0];
     if(status===3)this.enabled[this.count-1]=true;
-    if(status>=2)this.save();
+    const finish=!complete&&id===BIOMES.length-1&&this.meter[id]>=BIOME_GOAL;
+    if(status===3||finish||(status===2&&this.unsaved>=this.retryAt))this.save();
     return status===3?this.count-1:null;
   }
   order(seed,primary){return UBooks.rotation(seed,this,primary)}

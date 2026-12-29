@@ -1015,23 +1015,40 @@ const UFloor=(()=>{
 function uFloorHeight(layer,x,z){return UFloor.height(layer,x,z)}
 
 function uTrailChunk(mesh,index){
+  const steps=uTrailSteps(mesh,index);
+  while(!steps.next().done){}
+}
+// Only suspend between completed rows. A tread row owns its points and
+// colours, so another layer may reuse Blood's scratch buffers between steps.
+function* uTrailSteps(mesh,index){
   const start=index*U_TRAIL_CELL,end=start+U_TRAIL_CELL,hole=uTrailHole(index);
   const rows=uTrailIntervals(index,hole);
   // A contiguous range lets the camera keep just the inside walls once
   // below the upper road. No duplicate geometry or new buffer per fall.
   if(hole){
     const from=mesh.triangles*3;
-    for(let i=1;i<rows.length;i++)uTrailHollow(mesh,hole,rows[i-1],rows[i]);
+    for(let i=1;i<rows.length;i++){
+      uTrailHollow(mesh,hole,rows[i-1],rows[i]);
+      if(i%8===0&&i+1<rows.length)yield;
+    }
     mesh.shaftRange={from,count:mesh.triangles*3-from};
+    yield;
   }
   let last;
-  for(let i=1;i<rows.length;i++)last=uTrailTop(mesh,rows[i-1],rows[i],hole,last);
-  for(let z=start;z<end;z+=2)uTrailGround(mesh,z,z+2,hole?rows:null);
+  for(let i=1;i<rows.length;i++){
+    last=uTrailTop(mesh,rows[i-1],rows[i],hole,last);
+    if(hole&&i%8===0&&i+1<rows.length)yield;
+  }
+  yield;
+  for(let z=start;z<end;z+=2){
+    uTrailGround(mesh,z,z+2,hole?rows:null);
+    if(z+2===start+U_TRAIL_CELL/2)yield;
+  }
   // Only the continuous surface belongs to the camera floor. Leave out
   // the contact props and all subsequent scenery on this upload.
   mesh.floorCount=mesh.triangles*3;
   if(activeRoute.expedition&&typeof UBankCover!=='undefined')UBankCover.capture(mesh,start);
-  if(hole)uMouthFragments(mesh,hole,index);
+  if(hole){yield;uMouthFragments(mesh,hole,index);}
 }
 // Redwood sorrel is low, not a row of fern billboards. Folded heart-shaped
 // leaflets, litter and moss feather onto sheltered shoulders in irregular

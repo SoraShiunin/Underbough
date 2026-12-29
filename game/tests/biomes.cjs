@@ -35,6 +35,35 @@ const frontier=new BiomeBook(memory(JSON.stringify({count:2,meter:[1000,998],ena
 check(frontier.toggle(1));check.equal(frontier.forward(1,8),null);check.equal(frontier.count,2);check.equal(frontier.meter[1],998);
 check(frontier.toggle(1));check.equal(frontier.forward(1,2),2,'pinned travel still unlocks without auto shifting');
 check.equal(new BiomePlan(frontier,77).id(2000),0,'manual hold retained after an unlock');
+// A blocked store must not stall each physics slice. Unlocks and lifecycle
+// saves still try immediately, including the final few metres of a ride.
+{
+  let blocked=true,reads=0,writes=0;
+  const slots=new Map(),store={
+    getItem(k){reads++;return slots.get(k)??null},
+    setItem(k,v){writes++;if(blocked)throw Error('quota');slots.set(k,v)}
+  };
+  const rider=new BiomeBook(store);
+  rider.forward(0,15);
+  const attempts=reads;
+  for(let i=0;i<59;i++)rider.forward(0,.25);
+  check.equal(reads,attempts);check.equal(writes,1);
+  rider.forward(0,.25);check.equal(writes,2);
+  blocked=false;rider.forward(0,.25);rider.save();
+  check.equal(new BiomeBook(store).meter[0],30.25);
+  blocked=true;rider.forward(0,969);
+  blocked=false;check.equal(rider.forward(0,.75),1);
+  check.equal(new BiomeBook(store).count,2,'unlock bypasses retry distance');
+  const meter=Array(17).fill(1000);meter[16]=999;
+  slots.set(BIOME_COASTAL_KEY,JSON.stringify({count:17,meter}));
+  const last=new BiomeBook(store);
+  blocked=true;last.forward(16,1);
+  blocked=false;last.forward(16,15);
+  check.equal(new BiomeBook(store).meter[16],1000,'failed final save retries');
+  const saved=writes;
+  for(let i=0;i<50;i++)last.forward(16,16);
+  last.save();check.equal(writes,saved,'a completed book generates no further writes');
+}
 // Two open games share only persistent progress, not the live terrain plan.
 const shared=memory(),advanced=new BiomeBook(shared),stale=new BiomeBook(shared);
 advanced.forward(0,1000);advanced.forward(1,317.25);advanced.automatic(false,1);advanced.toggle(0);

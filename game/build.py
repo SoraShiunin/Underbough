@@ -47,8 +47,20 @@ MODULES = (
     "images.js", "habitat-audio.js", "sound.js", "route.js", "biomes.js", "weather.js", "biome-worlds.js", "biome-stamps.js", "spatial-renderer.js", "spatial-surface.js", "spatial-trail.js", "hollow-shaft.js",
     "spatial-forest.js", "spatial-biomes-geology.js", "spatial-biomes-foliage.js", "spatial-biomes.js", "spatial-props.js", "ball-craft.js", "spatial-hero.js", "spatial-landscape.js", "spatial-water.js", "spatial-v27.js", "spatial-v27-alder.js", "spatial-v27-bamboo.js", "spatial-v27-birch.js", "spatial-v27-fern.js", "spatial-v27-granite.js", "spatial-v27-heather.js", "spatial-v27-maple.js", "spatial-v27-ochre.js", "spatial-v27-redwood.js", "spatial-v27-silver.js", "spatial-biome-expansion.js", "spatial-biome-underwater.js", "spatial-biome-deserts.js", "spatial-v27-snowline.js", "spatial-hollow-passage.js",
     "spatial-craft.js", "journey-road.js", "sites-grove.js", "sites-peaks.js", "sites-tidal.js", "sites-desert.js", "sites-reef.js", "journey-sites.js",
-    "spatial-obstacles.js", "spatial-contacts.js", "spatial-landmarks.js", "spatial-habitats.js", "spatial-understory.js", "spatial-effects.js", "spatial-course.js", "trail-reading.js", "time-ghost.js", "multi-bots.js", "multi-daily.js", "multi.js", "interface.js", "freecam.js", "journey-fx.js", "journey-visibility.js", "journey-camera.js", "journey.js", "main.js",
+    "spatial-obstacles.js", "spatial-contacts.js", "spatial-landmarks.js", "spatial-habitats.js", "spatial-understory.js", "spatial-effects.js", "spatial-course.js", "spatial-staging.js", "trail-reading.js", "time-ghost.js", "multi-bots.js", "multi-daily.js", "multi.js", "interface.js", "freecam.js", "journey-fx.js", "journey-visibility.js", "journey-camera.js", "journey.js", "main.js",
 )
+# The optional scenery worker borrows these inline scripts in their normal
+# order. Keep textures, recordings, UI, network code and GPU setup out of it.
+STAGING = {
+    "landscapes.js", "journey-data.js", "brig-pack.js", "field-details.js",
+    "blender-prop-pack.js", "spatial-blender-props.js", "route.js", "biomes.js",
+    "weather.js", "biome-worlds.js", "spatial-renderer.js", "spatial-surface.js",
+    "spatial-trail.js", "hollow-shaft.js", "spatial-forest.js", "spatial-biomes-geology.js",
+    "spatial-biomes-foliage.js", "spatial-biomes.js", "spatial-props.js", "spatial-landscape.js",
+    "spatial-water.js", "spatial-hollow-passage.js", "spatial-craft.js", "journey-road.js",
+    "journey-sites.js", "spatial-obstacles.js", "spatial-contacts.js", "spatial-landmarks.js",
+    "spatial-understory.js", "spatial-course.js", "spatial-staging.js", "journey-visibility.js",
+}
 INSERTION_POINT = "<!-- FOREST_MODULES -->"
 
 
@@ -349,7 +361,7 @@ def _assemble(compile_engine: bool, preview_script: str) -> str:
     bridge = read_text(SRC / "blood.js")
     if "</script" in bridge.lower():
         raise ValueError("Invalid Blood host script")
-    scripts.append("<script>\n" + bridge + "\n</script>")
+    scripts.append("<script data-ub-stage>\n" + bridge + "\n</script>")
     for filename in MODULES:
         if filename == "main.js":
             for p in feature_paths():
@@ -361,7 +373,9 @@ def _assemble(compile_engine: bool, preview_script: str) -> str:
         code = read_text(SRC / filename)
         if "</script" in code.lower():
             raise ValueError(f"{filename} contains a literal HTML closing script tag")
-        scripts.append(f"<script>\n{code}\n</script>")
+        stage = filename in STAGING or filename.startswith(("sites-", "spatial-v27", "spatial-biome-"))
+        tag = "<script data-ub-stage>" if stage else "<script>"
+        scripts.append(f"{tag}\n{code}\n</script>")
     if preview_script:
         scripts.append(f"<script>\n{preview_script}\n</script>")
     return template.replace(INSERTION_POINT, "\n".join(scripts))
