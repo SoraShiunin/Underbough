@@ -14,7 +14,7 @@ const lighting=has('--lighting')&&useGL;
 const seed=137,selected=+(process.env.TEST_REGION||0);
 const samples=+(process.env.TEST_FRAMES||24);
 const trim=(v,k=2)=>Number(v.toFixed(k));
-const inspectPercentile=(v,f)=>v.slice().sort((x,y)=>x-y)[Math.min(v.length-1,Math.floor(v.length*f))];
+const inspectPercentile=(v,f)=>v.slice().sort((x,y)=>x-y)[Math.max(0,Math.ceil(v.length*f)-1)];
 function setup({seed,selected}){
   let random=seed;
   Math.random=()=>{random=(Math.imul(random,1664525)+1013904223)>>>0;return random/4294967296};
@@ -29,32 +29,57 @@ function setup({seed,selected}){
     }
     return raf(fn);
   };
+  let lastEnd;
   controlled.step=ms=>{
     if(queue.length>1)throw Error('Multiple active game loops');
     const fn=queue.shift();
     if(!fn)return false;
-    const t=performance.now();
     controlled.time+=ms;
+    const t=performance.now();
     fn(controlled.time);
-    controlled.work.push(performance.now()-t);
+    const end=performance.now();
+    // Keep browser/driver and Playwright delays outside the callback visible.
+    if(controlled.gaps&&controlled.work.length)controlled.gaps.push(t-lastEnd);
+    controlled.work.push(end-t);lastEnd=end;
     return true;
   };
   controlled.click=id=>document.getElementById(id).click();
   controlled.key=(code,on)=>window.dispatchEvent(new KeyboardEvent(on?'keydown':'keyup',{code,cancelable:true}));
   controlled.select=(id,n)=>{const x=document.getElementById(id);x.value=String(n);x.dispatchEvent(new Event('change'))};
 }
-function observe(lighting){
+function observe({lighting,mobile}){
   const c=window.control,world=document.getElementById('world');
   c.enabled=true;
   if(lighting){
     const submit=UBRenderPass.prototype.renderList;
-    c.sun={frames:0,depth:0,farDepth:0,maxFarOnlyM:0,travel:0,maxSpeed:0,retained:0,minLead:1,maxLead:0};
+    c.sun={frames:0,depth:0,farDepth:0,maxFarOnlyM:0,travel:0,maxSpeed:0,retained:0,minLead:1,maxLead:0,
+      canvasWrites:0,framebufferChecks:0,sceneSizes:[]};
+    // Canvas width/height reflect to attributes even on same-value writes.
+    // Count those too without intercepting the native canvas setters.
+    const shell=document.getElementById('shell');
+    const watch=new MutationObserver(records=>{
+      if(shell.dataset.view==='playing')c.sun.canvasWrites+=records.length;
+    });
+    watch.observe(world,{attributes:true,attributeFilter:['width','height']});
+    c.stopWatch=()=>{watch.disconnect();delete c.stopWatch};
+    // Track the viewport without forcing a synchronous GL state query.
+    const check=WebGL2RenderingContext.prototype.checkFramebufferStatus;
+    WebGL2RenderingContext.prototype.checkFramebufferStatus=function(target){
+      if(this.canvas===world&&c.stopWatch&&shell.dataset.view==='playing')c.sun.framebufferChecks++;
+      return check.call(this,target);
+    };
+    const vp=WebGL2RenderingContext.prototype.viewport;
+    WebGL2RenderingContext.prototype.viewport=function(x,y,w,h){
+      if(this.canvas===world)c.sun.viewport=[w,h];
+      return vp.call(this,x,y,w,h);
+    };
     UBRenderPass.prototype.renderList=function(list,scene){
       const p=this.params,data=this.view.gpuView,far=!scene&&list===this.farCasters;
       const matches=(u,k)=>u.value.every((v,i)=>Math.fround(v)===Math.fround(data[k+i]));
       if(!matches(p.lightCenter,far?54:33)||!matches(p.lightFrame,far?57:36))
         throw Error('Sun pass used stale or partial frame data');
       if(scene){
+        c.sun.sceneViewport=c.sun.viewport;
         if(!matches(p.farLightCenter,54)||!matches(p.farLightFrame,57)||!matches(p.farLightSnap,66)||
            data[68]!== (this.small?512:1024))throw Error('Incorrect far shadow uniforms');
         return submit.call(this,list,scene);
@@ -90,6 +115,20 @@ function observe(lighting){
       if(sun.frames!==sun.depth||sun.frames!==sun.farDepth||stats.shadowReused||
          stats.farShadowDraws!==pass.farCount||stats.shadowDraws!==pass.nearCount+pass.farCount)
         throw Error('Expected both current shadow passes per rendered view');
+      if(c.stopWatch&&!this.flight&&!a[5]&&a[4]>0){
+        sun.canvas??=[world.width,world.height];
+        if(world.width!==sun.canvas[0]||world.height!==sun.canvas[1])
+          throw Error('Adaptive scaling resized the display canvas');
+        const w=stats.sceneWidth,h=stats.sceneHeight;
+        if(w!==sun.sceneViewport[0]||h!==sun.sceneViewport[1]||!(w>0&&h>0&&w<=world.width&&h<=world.height)||
+           sun.viewport[0]!==world.width||sun.viewport[1]!==world.height)
+          throw Error('Scene dimensions do not match the actual viewport');
+        const previous=sun.sceneSizes.at(-1);
+        if(!previous||previous[0]!==w||previous[1]!==h)sun.sceneSizes.push([w,h]);
+        if(mobile&&(stats.shadowSize!==1024||stats.farShadowSize!==512||
+           pass.target.width!==1536||pass.target.height!==1024))
+          throw Error('Phone shadow tiles changed with scene resolution');
+      }
       if(!this.flight&&!a[5]&&!a[6]&&a[4]>0){
         const {view:v,params:p}=pass,lead=this.layer.view.lead,ball=this.lastCamera.ball;
         if(!pass.nearCount)throw Error('Missing near ride shadows');
@@ -211,7 +250,7 @@ async function inspect(browser,url,label){
     const clock=Date.now();
     await page.goto(url,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(()=>document.querySelector('#world').dataset.painted==='true'&&!document.querySelector('#primary').disabled,null,{polling:100});
-    const ready=await page.evaluate(observe,lighting&&label!=='reference');
+    const ready=await page.evaluate(observe,{lighting:lighting&&label!=='reference',mobile});
     console.log(label,'ready',JSON.stringify({...ready,wall:Date.now()-clock}));
     assert.equal(ready.active,label!=='reference');
     assert.equal(ready.renderer,useGL?'webgl2':'software');
@@ -242,19 +281,26 @@ async function inspect(browser,url,label){
       for(const [type,points] of [['touchStart',[{x:185,y:430}]],['touchMove',[{x:138,y:340}]]])
         await touch.send('Input.dispatchTouchEvent',{type,touchPoints:points});
     }
-    await page.evaluate(()=>{control.work.length=0});
+    await page.evaluate(lighting=>{control.work.length=0;if(lighting)control.gaps=[]},lighting);
     for(let i=0;i<samples;i++){
       if(i===(lighting?1:Math.floor(samples/2)))await key('ArrowLeft',false);
       if(useGL&&has('--pixels')&&i===samples-1)await page.evaluate(()=>control.sample=true);
       assert(await tick(lighting&&i<16?200:1000/60),'Gameplay scheduler slept');
     }
-    const run=await page.evaluate(()=>({ ...control,stats:{...document.querySelector('#world').dataset},bytes:typeof UBlood==='object'?UBlood.e.memory.buffer.byteLength:0}));
+    const run=await page.evaluate(()=>{
+      control.stopWatch?.();
+      return {...control,stats:{...document.querySelector('#world').dataset},bytes:typeof UBlood==='object'?UBlood.e.memory.buffer.byteLength:0};
+    });
     assert(run.states.at(-1)[0]>0&&run.states.at(-1)[3]>8&&run.states.at(-1)[1]<0,'no analog response');
     assert.equal(+run.stats.biomeId,selected);
     if(useGL&&label!=='reference')assert.equal(run.stats.pipeline,'blood-webgl2');
     if(useGL&&has('--pixels'))assert(new Set(run.pixels).size>40,'empty frame');
     if(lighting&&label!=='reference'){
       console.log('Lighting',JSON.stringify(run.sun));
+      assert.equal(run.sun.canvasWrites,0,'Unexpected canvas dimension writes while riding');
+      assert.equal(run.sun.framebufferChecks,0,'Unexpected framebuffer validation while riding');
+      if(mobile&&selected===0&&samples>=20)
+        assert(run.sun.sceneSizes.length>1,'Accelerated phone ride never changed scene resolution');
       assert(run.sun.frames>=samples&&run.sun.maxSpeed>24&&run.sun.retained>0&&run.sun.retained<=4,
         'Use at least 16 frames to cross a streaming boundary at speed');
       assert(run.sun.maxLead>run.sun.minLead,'Shadow lead did not respond to acceleration');
@@ -309,6 +355,8 @@ async function inspect(browser,url,label){
     }
     assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
     const stats={frames:samples,work_p50:trim(inspectPercentile(run.work,.5)),work_p95:trim(inspectPercentile(run.work,.95)),
+      work_max:trim(inspectPercentile(run.work,1)),
+      ...(run.gaps?.length?{between_ticks_p95:trim(inspectPercentile(run.gaps,.95)),between_ticks_max:trim(inspectPercentile(run.gaps,1))}:{}),
       state:run.states.at(-1),audio:run.events,wasmMemory:run.bytes};
     console.log(label,'ok',JSON.stringify(stats));
     return run;

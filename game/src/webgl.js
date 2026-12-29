@@ -272,10 +272,14 @@ globalThis.UBGPU=(()=>{
       this.width=this.height=0;
       api.targets.add(this);
     }
-    size(width,height){
-      if(width===this.width&&height===this.height)return;
-      this.free();
+    size(width,height,capacityW=width,capacityH=height){
+      // A budget change only adjusts the viewport and MSAA resolve region.
+      // Checking a new framebuffer mid-ride can drain all pending GPU work.
+      if(capacityW!==this.capacityW||capacityH!==this.capacityH)this.allocate(capacityW,capacityH);
       this.width=width;this.height=height;
+    }
+    allocate(width,height){
+      this.free();
       const g=this.g,shadow=this.kind==='light';
       const framebuffer=()=>{
         const f=g.createFramebuffer();
@@ -308,6 +312,7 @@ globalThis.UBGPU=(()=>{
         this.depths=renderbuffer(g.DEPTH_ATTACHMENT,g.DEPTH_COMPONENT24);
         validate();
       }
+      this.capacityW=width;this.capacityH=height;
     }
     resolve(){
       const g=this.g,w=this.width,h=this.height;
@@ -322,7 +327,7 @@ globalThis.UBGPU=(()=>{
       }
       for(const t of [this.color,this.depth])if(t)this.api.freeTexture(t);
       this.msaa=this.fbo=this.colors=this.depths=this.color=this.depth=null;
-      this.width=this.height=0;
+      this.width=this.height=this.capacityW=this.capacityH=0;
     }
     dispose(){this.free();this.api.targets.delete(this)}
   }
@@ -383,7 +388,8 @@ globalThis.UBGPU=(()=>{
           g.texParameteri(m,g.TEXTURE_COMPARE_FUNC,g.LEQUAL);
         }
       }else if(!source){
-        g.texStorage2D(m,1,g.RGBA8,opt.width,opt.height);
+        // The alpha:false default framebuffer can only copy into RGB.
+        g.texStorage2D(m,1,opt.opaque?g.RGB8:g.RGBA8,opt.width,opt.height);
       }else{
         g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,!!opt.flip);
         g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
@@ -400,6 +406,11 @@ globalThis.UBGPU=(()=>{
       const g=this.gl;
       g.activeTexture(g.TEXTURE0);this.bindTexture(0,tex);
       g.texSubImage2D(g.TEXTURE_2D,0,0,0,side,side,g.RGBA,g.UNSIGNED_BYTE,pixels);
+    }
+    copyScene(tex,w,h){
+      const g=this.gl;
+      g.activeTexture(g.TEXTURE0);this.bindTexture(0,tex);
+      g.copyTexSubImage2D(g.TEXTURE_2D,0,0,0,0,0,w,h);
     }
     freeTexture(tex){
       if(!this.textures.delete(tex))return;

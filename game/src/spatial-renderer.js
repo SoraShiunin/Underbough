@@ -1529,7 +1529,8 @@
       if(!this.gl){this._cpuBegin(w,h);return}
       if(this.renderPass){
         this.bufferWidth=w;this.bufferHeight=h;this.frameArgs=[w,h,cam];
-        this.renderPass.begin(w,h,this.cam,this.grove,cam.riding);return;
+        this.renderPass.begin(w,h,this.cam,this.grove,cam.riding,
+          Math.min(w,this.sceneWidth||w),Math.min(h,this.sceneHeight||h));return;
       }
       if(this.canvas.width!==w)this.canvas.width=w;if(this.canvas.height!==h)this.canvas.height=h;
       const g=this.gl,c=this.cam;this.bufferWidth=w;this.bufferHeight=h;g.viewport(0,0,w,h);

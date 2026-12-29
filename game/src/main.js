@@ -225,7 +225,17 @@
     }
     const scale=fullScale*budget;
     const w=Math.max(2,Math.round(innerWidth*scale)),h=Math.max(2,Math.round(innerHeight*scale));
-    if(world.width!==w||world.height!==h){world.width=w;world.height=h;needsFrame=true;if(mode!=='loading')requestFrame();}
+    // On a busy GPU, writing either canvas dimension can wait for every
+    // outstanding draw. Keep the swap chain fixed across Blood budget steps.
+    const device=course?.device,internal=!!device?.renderPass;
+    const dw=internal?Math.max(2,Math.round(innerWidth*fullScale)):w;
+    const dh=internal?Math.max(2,Math.round(innerHeight*fullScale)):h;
+    if(world.width===dw&&world.height===dh&&(!internal||(device.sceneWidth===w&&device.sceneHeight===h)))return;
+    if(internal){device.sceneWidth=w;device.sceneHeight=h}
+    if(world.width!==dw)world.width=dw;
+    if(world.height!==dh)world.height=dh;
+    needsFrame=true;
+    if(mode!=='loading')requestFrame();
   }
   function readState(){
     sim.copy(state);
@@ -580,12 +590,9 @@
     }else if(mode==='finished'&&multi?.run&&trial&&multi.advanceFinish){
       multi.advanceFinish(dt);
     }
-    // Resizing clears the drawing buffer. Choose its size before rendering
-    // so the compositor never presents a cleared frame on a quality change.
     if(mode==='playing'){
       // A stable 30 Hz display is healthy. Lower the pixel budget only on sustained missed frames.
-      // Give the internal 3-D pass time to react before reducing the
-      // canvas as well. The legacy budget still covers sustained overload.
+      // Let the GPU timer react first, then adjust the base scene budget.
       const adjusting=course?.device.renderPass?.scaleControl?.settling;
       const u=UBlood.quality,a=u.view();
       a[0]=slowTime;a[1]=headroomTime;a[2]=budget;

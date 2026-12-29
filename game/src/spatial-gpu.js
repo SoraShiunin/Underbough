@@ -88,20 +88,31 @@ globalThis.UBRenderPass=(()=>{
     }
     pixel=vec4(0.,0.,0.,a*opacity);
   }`;
-  // Reconstruct nearby surfaces from the resolved scene depth. Ambient
-  // occlusion is local to the same metre of track so an overlapping distant
-  // branch cannot darken the sky or leave a trail behind the moving ball.
+  // Keep the projection, depth reconstruction and filter kernels in live
+  // scene coordinates. Only texture lookups address the larger backing store.
+  function setBounds(b,width,height,capacityW,capacityH){
+    b[0]=width/capacityW;b[1]=height/capacityH;b[2]=.5/capacityW;b[3]=.5/capacityH;
+  }
+  const screenSource=`
+    precision highp float;
+    uniform sampler2D colorMap;
+    uniform vec4 bounds;
+    in vec2 view;
+    out vec4 pixel;
+    vec2 storageUV(vec2 uv,vec4 rect){
+      return clamp(uv*rect.xy,rect.zw,rect.xy-rect.zw);
+    }
+    vec3 sceneColor(vec2 uv){return texture(colorMap,storageUV(uv,bounds)).rgb;}`;
+  const presentFragment=`${screenSource}
+    void main(){pixel=vec4(sceneColor(view*.5+.5),1.);}`;
   // Threshold in scene colour before a separable blur on a sixth-resolution
   // buffer. Only bright reflected light and emissive paint reach this pass.
   const gleamFragment=`
-    precision highp float;
-    uniform sampler2D colorMap;
+    ${screenSource}
     uniform vec2 spread;
     uniform float extractLight;
-    in vec2 view;
-    out vec4 pixel;
     vec3 bright(vec2 uv){
-      vec3 c=texture(colorMap,uv).rgb;
+      vec3 c=sceneColor(uv);
       float peak=max(max(c.r,c.g),c.b);
       float y=dot(c,vec3(.243,.671,.086));
       return c*c*smoothstep(.57,.98,.61*peak+.39*y);
@@ -114,25 +125,26 @@ globalThis.UBRenderPass=(()=>{
         vec3 b=bright(uv-d)+bright(uv+vec2(d.x,-d.y));
         pixel=vec4((a+b+bright(uv))*.2,1.);
       }else{
-        vec3 c=texture(colorMap,uv).rgb*.227027;
-        c+=(texture(colorMap,uv+1.384615*spread).rgb+texture(colorMap,uv-1.384615*spread).rgb)*.316216;
-        c+=(texture(colorMap,uv+3.230769*spread).rgb+texture(colorMap,uv-3.230769*spread).rgb)*.070270;
+        vec3 c=sceneColor(uv)*.227027;
+        c+=(sceneColor(uv+1.384615*spread)+sceneColor(uv-1.384615*spread))*.316216;
+        c+=(sceneColor(uv+3.230769*spread)+sceneColor(uv-3.230769*spread))*.070270;
         pixel=vec4(c,1.);
       }
     }`;
+  // Reconstruct nearby surfaces from scene depth. Ambient occlusion stays
+  // local to the same metre of track so an overlapping distant branch cannot
+  // darken the sky or leave a trail behind the moving ball.
   const finalFragment=`
-    precision highp float;
-    uniform sampler2D colorMap;
+    ${screenSource}
     uniform highp sampler2D zMap;
     uniform sampler2D gleamMap;
+    uniform vec4 gleamBounds;
     uniform vec4 finishArt;
     uniform vec4 projection;
     uniform vec2 stepUV;
     uniform float sharpen;
-    in vec2 view;
-    out vec4 pixel;
     vec3 surface(vec2 p){
-      float z=projection.w/(texture(zMap,p).r*2.-1.-projection.z);
+      float z=projection.w/(texture(zMap,storageUV(p,bounds)).r*2.-1.-projection.z);
       return vec3((p*2.-1.)/projection.xy,1.)*z;
     }
     vec3 tangent(vec3 a,vec3 b){return abs(a.z)<abs(b.z)?a:b;}
@@ -169,11 +181,11 @@ globalThis.UBRenderPass=(()=>{
       vec2 second=f*(.5+f*(2.-1.5*f));
       vec2 middle=uv+stepUV*(second/core-f);
       vec2 start=uv-stepUV*(1.+f),end=uv+stepUV*(2.-f);
-      vec3 c=texture(colorMap,middle).rgb;
-      vec3 l=texture(colorMap,vec2(start.x,middle.y)).rgb;
-      vec3 h=texture(colorMap,vec2(end.x,middle.y)).rgb;
-      vec3 u=texture(colorMap,vec2(middle.x,start.y)).rgb;
-      vec3 v=texture(colorMap,vec2(middle.x,end.y)).rgb;
+      vec3 c=sceneColor(middle);
+      vec3 l=sceneColor(vec2(start.x,middle.y));
+      vec3 h=sceneColor(vec2(end.x,middle.y));
+      vec3 u=sceneColor(vec2(middle.x,start.y));
+      vec3 v=sceneColor(vec2(middle.x,end.y));
       vec3 lift=core.y*(a.x*(c-l)+b.x*(c-h))+core.x*(a.y*(c-u)+b.y*(c-v));
       lift/=1.-(a.x+b.x)*(a.y+b.y);
       vec3 detail=c-.25*(l+h+u+v);
@@ -181,12 +193,12 @@ globalThis.UBRenderPass=(()=>{
       return c+clamp(lift,vec3(-.052),vec3(.052));
     }
     vec3 resolveEdges(vec2 uv){
-      vec3 center=texture(colorMap,uv).rgb;
+      vec3 center=sceneColor(uv);
       vec2 d=stepUV*.85;
-      float nw=light(texture(colorMap,uv+vec2(-d.x,d.y)).rgb);
-      float ne=light(texture(colorMap,uv+d).rgb);
-      float sw=light(texture(colorMap,uv-d).rgb);
-      float se=light(texture(colorMap,uv+vec2(d.x,-d.y)).rgb);
+      float nw=light(sceneColor(uv+vec2(-d.x,d.y)));
+      float ne=light(sceneColor(uv+d));
+      float sw=light(sceneColor(uv-d));
+      float se=light(sceneColor(uv+vec2(d.x,-d.y)));
       float lo=min(min(nw,ne),min(sw,se)),hi=max(max(nw,ne),max(sw,se));
       float range=hi-lo;
       if(sharpen>0.&&range<.21){
@@ -196,15 +208,15 @@ globalThis.UBRenderPass=(()=>{
       if(range<max(.044,hi*.14)){
         // Suppress isolated high-frequency mineral sparkles at a silhouette.
         float peak=abs(light(center)-.25*(nw+ne+sw+se));
-        if(finishArt.x>.0&&peak>.31)return mix(center,texture(colorMap,uv+d*.55).rgb,.15);
+        if(finishArt.x>.0&&peak>.31)return mix(center,sceneColor(uv+d*.55),.15);
         return center;
       }
       // Follow the edge tangent. Limit the filter to two pixels and reject
       // samples that cross the local contrast envelope (e.g. fine leaf tips).
       vec2 direction=vec2(sw+se-nw-ne,nw+sw-ne-se);
       vec2 tap=stepUV*clamp(direction/(min(abs(direction.x),abs(direction.y))+.038),-2.,2.);
-      vec3 a=.5*(texture(colorMap,uv+tap*.25).rgb+texture(colorMap,uv-tap*.25).rgb);
-      vec3 b=.5*a+.25*(texture(colorMap,uv+tap*.68).rgb+texture(colorMap,uv-tap*.68).rgb);
+      vec3 a=.5*(sceneColor(uv+tap*.25)+sceneColor(uv-tap*.25));
+      vec3 b=.5*a+.25*(sceneColor(uv+tap*.68)+sceneColor(uv-tap*.68));
       float l=light(b);
       return mix(center,(l<lo||l>hi)?a:b,.63*smoothstep(.04,.18,range));
     }
@@ -212,7 +224,7 @@ globalThis.UBRenderPass=(()=>{
       vec2 uv=view*.5+.5;
       vec3 color=resolveEdges(uv)*proximity(uv);
       if(finishArt.x>0.){
-        vec3 halo=texture(gleamMap,uv).rgb;
+        vec3 halo=texture(gleamMap,storageUV(uv,gleamBounds)).rgb;
         color+=halo*(1.-color)*finishArt.x;
         // A soft toe keeps the edge of the riding surface legible at night.
         float luma=light(color);
@@ -344,13 +356,16 @@ globalThis.UBRenderPass=(()=>{
         cloudBase:null,cloudRim:null,marine:null,marineEye:null,lens:null,rain:0,inside:0,time:0,opening:0,clouds:0,night:0,solar:0,lunar:0,cloudMap:this.cloud});
       u.horizonMap=this.skyU.horizonMap;u.salar=this.skyU.salar;
       this.sky=r.compile('sky',screen,frag(source.SKYF));
+      this.present=r.compile('adaptive resolve',screen,presentFragment);
+      this.presentU=uniforms({colorMap:null,bounds:new Float32Array(4)});
       if(!small&&coverage&&r.maxSamples>=2){
         this.scaleControl=new SceneScale(this.gl);
         this.beauty=r.target('scene',Math.min(4,r.maxSamples));
         this.gleam=[r.target('bloom'),r.target('bloom')];
-        this.gleamU=uniforms({colorMap:null,spread:[0,0],extractLight:0});
+        this.gleamU=uniforms({colorMap:null,bounds:null,spread:[0,0],extractLight:0});
         this.blur=r.compile('bloom',screen,gleamFragment);
-        this.postU=uniforms({colorMap:null,zMap:null,projection:null,stepUV:null,sharpen:0,gleamMap:null,finishArt:[0,0,0,0]});
+        this.postU=uniforms({colorMap:null,zMap:null,projection:null,stepUV:null,sharpen:0,gleamMap:null,
+          bounds:new Float32Array(4),gleamBounds:new Float32Array(4),finishArt:[0,0,0,0]});
         this.post=r.compile('resolve',screen,finalFragment);
       }
       // Share a single shader program between blended, ordinary and
@@ -398,7 +413,7 @@ globalThis.UBRenderPass=(()=>{
       if(id===16)this.pan=this.panMaterial();
       r.targetPass(null);
       this.programsReady=r.ready([this.local||this.general(),this.scenery,this.ground,this.sky,this.depthMat,this.solidLight,
-        this.preZ,this.solidView,this.pan,this.blur,this.post]);
+        this.preZ,this.solidView,this.pan,this.blur,this.post,this.present]);
     }
     releaseRegion(set){for(const key of ['local','scenery','ground'])set[key]?.dispose()}
     upload(h){
@@ -406,17 +421,20 @@ globalThis.UBRenderPass=(()=>{
       if(h.panCount&&!this.pan)this.pan=this.panMaterial();
       if(h.materials&this.omit)this.warmRegions?.();
     }
-    begin(w,h,c,grove,riding){
+    begin(w,h,c,grove,riding,sceneW=w,sceneH=h){
       if(this.canvas.width!==w)this.canvas.width=w;
       if(this.canvas.height!==h)this.canvas.height=h;
       this.serial++;this.view=c;
       this.usePost=!!this.beauty&&w*h<=3200000;
-      const scale=this.scaleControl?.resize(w,h,this.usePost&&riding)??1;
+      const scale=this.scaleControl?.resize(sceneW,sceneH,this.usePost&&riding)??1;
       if(this.usePost){
         try{
-          const width=Math.round(w*scale),height=Math.round(h*scale);
-          this.beauty.size(width,height);
-          for(const target of this.gleam)target.size(Math.ceil(width/6),Math.ceil(height/6));
+          const width=Math.round(sceneW*scale),height=Math.round(sceneH*scale);
+          const bw=Math.ceil(width/6),bh=Math.ceil(height/6),gw=Math.ceil(w/6),gh=Math.ceil(h/6);
+          this.beauty.size(width,height,w,h);
+          for(const target of this.gleam)target.size(bw,bh,gw,gh);
+          setBounds(this.postU.bounds.value,width,height,w,h);
+          setBounds(this.postU.gleamBounds.value,bw,bh,gw,gh);
           update(this.postU,{colorMap:this.beauty.color,zMap:this.beauty.depth,gleamMap:this.gleam[0].color,
             sharpen:1.35*(1-scale),stepUV:[1/width,1/height]});
         }catch(error){
@@ -424,6 +442,20 @@ globalThis.UBRenderPass=(()=>{
           this.usePost=false;this.beauty.dispose();this.beauty=null;
           for(const target of this.gleam)target.dispose();
         }
+      }
+      this.sceneWidth=this.usePost?this.beauty.width:sceneW;
+      this.sceneHeight=this.usePost?this.beauty.height:sceneH;
+      this.reduced=!this.usePost&&(sceneW<w||sceneH<h);
+      if(this.reduced){
+        // A single colour texture survives every downshift and recovery on
+        // this display. Neither shadow tile nor the canvas is reallocated.
+        const {colorMap,bounds}=this.presentU;
+        if(this.presentW!==w||this.presentH!==h){
+          if(colorMap.value)this.api.freeTexture(colorMap.value);
+          colorMap.value=this.api.texture(null,{width:w,height:h,opaque:true});
+          this.presentW=w;this.presentH=h;
+        }
+        setBounds(bounds.value,sceneW,sceneH,w,h);
       }
       this.commands.length=this.translucent.length=this.casters.length=this.farCasters.length=0;
       const u=this.params,l=c.weather;
@@ -679,12 +711,19 @@ globalThis.UBRenderPass=(()=>{
           }
           case 5:
             r.targetPass(post?this.beauty:null,2);
-            stats.draws=this.renderList(this.commands,true);break;
+            if(this.reduced)this.gl.viewport(0,0,this.sceneWidth,this.sceneHeight);
+            stats.draws=this.renderList(this.commands,true);
+            if(this.reduced){
+              r.copyScene(this.presentU.colorMap.value,this.sceneWidth,this.sceneHeight);
+              r.targetPass(null);r.screen(this.present,this.presentU);
+            }
+            break;
           case 6:this.beauty.resolve();break;
           case 7:case 8:case 9:{
             const [a,b]=this.gleam,src=op===7?this.beauty:op===8?a:b;
             const spread=op===7?[1.57/src.width,1.57/src.height]:op===8?[1/src.width,0]:[0,1/src.height];
-            update(this.gleamU,{colorMap:src.color,spread,extractLight:+(op===7)});
+            const bounds=(op===7?this.postU.bounds:this.postU.gleamBounds).value;
+            update(this.gleamU,{colorMap:src.color,bounds,spread,extractLight:+(op===7)});
             r.targetPass(op===8?b:a);r.screen(this.blur,this.gleamU);break;
           }
           case 10:
@@ -693,6 +732,7 @@ globalThis.UBRenderPass=(()=>{
           default:throw Error('Invalid Blood render pass');
         }
       }
+      stats.sceneWidth=this.sceneWidth;stats.sceneHeight=this.sceneHeight;
       stats.contactOcclusion=!!post;
       stats.visibleTriangles=stats.triangles-this.hidden/3;
       stats.shadowDraws=shadows+farShadows;stats.farShadowDraws=farShadows;
