@@ -1,0 +1,66 @@
+/// At most one five-place board per competition and difficulty. Each board
+/// carries its own Lisbon date seed so a rollover cannot mix two days.
+namespace underbough
+
+priv fn browser_board_key(folder: str, table: DailyTable) -> str {
+    let mode = if table.trial { "trial" } else { "endless" }
+    "${folder}daily-$mode-${table.difficulty}.scores"
+}
+
+priv fn browser_old_board(mut board: DailyTable, bytes: [u8]) -> bool fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    if docs.next_doc()?.is_none() || docs.next_doc()?.is_some() { return false }
+    let root = std.json.Cursor.new(bytes)
+    let mode = if board.trial { "trial" } else { "endless" }
+    let pace = if board.difficulty == 0 { "easy" } else if board.difficulty == 2 { "hard" } else { "standard" }
+    let day = root.field("day")?.as_str()?
+    if day.len() != 10 || stamp(std.bytes.of_str("underbough-public-v1|$day|$mode")) != board.seed { return false }
+    let entries = root.field("entries")?.field("$mode-$pace")?
+    for i in 0..5 {
+        let .Some(row) = entries.next_elem()? else { break }
+        let d = row.f64_or("distance",0.0) ?? 0.0
+        let t = row.f64_or("time",0.0) ?? 0.0
+        let _ = league_insert(mut board,d,t)
+    }
+    board.count > 0
+}
+
+pub fn daily_load(folder: str, seed: u32, trial: bool, difficulty: i32) -> DailyTable needs { BrowserStore } {
+    let board = DailyTable { seed, trial, difficulty }
+    if folder.is_empty() { return board }
+    let .Some(bytes) = browser_read(browser_board_key(folder,board),1024) else { return board }
+    if bytes.is_empty() {
+        if browser_read("underbough.daily-bots.v1",8192) is .Some(old) {
+            let loaded = browser_old_board(mut board,old) ?? false
+            board.saved = loaded
+        }
+        return board
+    }
+    let data = std.bytes.to_str(bytes) ?? ""
+    let lines = data.lines()
+    if lines.len() < 2 || lines.len() > 6 || lines[0] != "UBD1 $seed" { return board }
+    for i in 1..lines.len() {
+        let row = lines[i].split(" ")
+        if row.len() != 2 { continue }
+        let d = std.num.parse_f64(row[0]) ?? 0.0
+        let t = std.num.parse_f64(row[1]) ?? 0.0
+        let _ = league_insert(mut board,d,t)
+    }
+    board.saved = board.count > 0
+    board
+}
+
+pub fn daily_submit(mut table: DailyTable, folder: str, distance: f64, seconds: f64) -> i32 needs { BrowserStore } {
+    let place = league_insert(mut table,distance,seconds)
+    if place == 0 { return 0 }
+    table.saved = false
+    if !folder.is_empty() {
+        let data = "UBD1 ${table.seed}"
+        for i in 0..table.count.to_u64() {
+            data.push("\n${table.distances[i]} ${table.times[i]}")
+        }
+        let ok = browser_write(browser_board_key(folder,table),std.bytes.of_str(data))
+        table.saved = ok
+    }
+    place
+}

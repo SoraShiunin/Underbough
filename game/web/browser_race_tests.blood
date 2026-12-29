@@ -1,0 +1,23 @@
+namespace underbough
+
+test "browser race menu exposes local, daily and ghost races" {
+    let u = menu_empty()
+    let portrait = ui_frame(410,788)
+    let desktop = ui_frame(1280,720)
+    for zone in ui_zones(u,desktop) { assert zone.id != 13 }
+    ui_enter(mut u,9)
+    let rows = ui_zones(u,portrait)
+    assert rows.len() == 6 && rows[0].id == 11 && rows[1].id == 12 && rows[5].id == 25
+    for zone in rows { assert zone.id != 60 && zone.id != 58 && zone.id != 59 }
+    assert menu_action(mut u,410,788,180.0,248.0,true,0,0.01) == 11
+    assert menu_action(mut u,410,788,180.0,308.0,true,0,0.01) == 12
+    assert menu_action(mut u,410,788,180.0,530.0,true,0,0.01) == 0
+    assert u.page == 0
+    u.has_best = true
+    ui_enter(mut u,9)
+    let more = ui_zones(u,desktop)
+    assert more.len() == 8 && more[5].id == 3 && more[6].id == 31 && more[7].id == 25
+    for _i in 0..5 { let _ = menu_action(mut u,1280,720,0.0,0.0,false,40,0.01) }
+    assert menu_action(mut u,1280,720,0.0,0.0,false,13,0.01) == 3
+    assert !u.network && u.panel == 0
+}

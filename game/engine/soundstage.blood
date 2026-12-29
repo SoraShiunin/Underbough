@@ -824,6 +824,7 @@ pub fn sound_tick(mut s: SoundStage, delta: f64, menu: bool, paused: bool, muted
         }
         return
     }
+    if !sound_can_mix(mut s) { return }
     if s.retry > 0.0 {
         s.retry -= bound(delta, 0.0, 0.5)
         return

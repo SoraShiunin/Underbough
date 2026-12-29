@@ -1,0 +1,67 @@
+/// Browser entry points. The host retains only a checked handle and an
+/// event queue. World state, input interpretation and all frame work stay
+/// in this Wasm instance until the browser releases it.
+namespace underbough
+
+pub bundle SaveStore = { BrowserStore }
+priv const HAS_LOCAL_ROOMS: bool = false
+priv const CAN_CLOSE_WINDOW: bool = false
+
+priv struct WebPlayer {
+    priv window: Window
+    priv game: Game
+}
+
+@export("ub_new")
+pub fn web_new(width: i32, height: i32) -> u64 {
+    provide { BrowserStore, GLDevice, ImageHost } {
+        if width < 1 || height < 1 || width > 16384 || height > 16384 { return 0 }
+        let window = web_window(width,height)
+        let profile = profile_load()
+        let game = game_init(window,profile,"assets",false)
+        std.hot.box_new(WebPlayer { window: move window, game: move game })
+    }
+}
+
+/// A nonnegative return is the active menu page. Keyboard and
+/// pointer events share one bounded batch to avoid re-entering the engine.
+@export("ub_frame")
+pub fn web_frame(handle: u64, width: i32, height: i32, flags: i32, dt: f64, events: [f64]) -> i32 {
+    provide { BrowserStore, WinHost, GLDevice, ImageHost, SoundDevice, RoomSocket.Offline } {
+        if width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+            !dt.is_finite() || events.len() > 1536 || events.len() % 6 != 0 { return -1 }
+        let .Some(player) = std.hot.try_box_take<WebPlayer>(handle) else { return -1 }
+        web_input(mut player.window,width,height,flags,dt,events)
+        let alive = game_frame(mut player.game,mut player.window)
+        let result = if alive { player.game.menu.page } else { -1 }
+        std.hot.box_put(handle,move player)
+        result
+    }
+}
+
+/// Read-only observation of the on-screen state for platform checks.
+@export("ub_status")
+pub fn web_status(handle: u64, mut out: [f64]) -> bool {
+    if out.len() != 10 { return false }
+    let .Some(player) = std.hot.try_box_take<WebPlayer>(handle) else { return false }
+    out[0] = player.game.menu.page.to_f64()
+    out[1] = player.game.menu.meters
+    out[2] = player.game.menu.speed
+    out[3] = player.game.menu.area.to_f64()
+    out[4] = player.game.menu.unlocked.to_f64()
+    out[5] = player.game.menu.finish.to_f64()
+    out[6] = player.game.menu.elapsed
+    out[7] = player.game.ride.rider[X]
+    out[8] = if player.game.menu.muted { 1.0 } else { 0.0 }
+    out[9] = if player.game.menu.falling { 1.0 } else { 0.0 }
+    std.hot.box_put(handle,move player)
+    true
+}
+
+@export("ub_close")
+pub fn web_close(handle: u64) {
+    provide { GLDevice, BrowserStore, SoundDevice, RoomSocket.Offline } {
+        let .Some(player) = std.hot.try_box_into_inner<WebPlayer>(handle) else { return }
+        game_close(mut player.game)
+    }
+}

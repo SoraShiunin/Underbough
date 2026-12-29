@@ -1,0 +1,86 @@
+/// Browser trial records use the same validated two-generation format as
+/// the desktop game. The former web edition stored one JSON time and ghost.
+namespace underbough
+
+priv fn browser_ghost(mut line: PaceLine, root: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let g = root.field("ghost")?
+    if g.field("v")?.as_u64()? != 1 || line.times[10] > 180.0 { return false }
+    let path = g.field("path")?.as_str_raw()?
+    let frames = (line.times[10]*HZ).ceil().to_u64()+1
+    if path.len() != frames*8 { return false }
+    let layers = g.field("layers")?
+    // Keep the exact decimal spellings that JSON.stringify used in the stamp.
+    let check = std.bytes.Bytes.new()
+    check.push_str("[1,${line.seed},${line.edition},")
+    check.push_bytes(root.field("time")?.raw()?)
+    check.push_str(",1100,")
+    check.push_bytes(layers.raw()?)
+    check.push_str("]")
+    check.push_bytes(path)
+    if stamp(check.view_of()).to_u64() != g.field("stamp")?.as_u64()? { return false }
+    while true {
+        let .Some(pair) = layers.next_elem()? else { break }
+        if line.layers.len() >= 16 { return false }
+        let .Some(id) = pair.next_elem()? else { return false }
+        let seed = id.as_u64()?
+        let .Some(offset) = pair.next_elem()? else { return false }
+        let value = offset.as_f64()?
+        if seed > 0xffffffff || pair.next_elem()?.is_some() { return false }
+        line.layers.push(seed.to_u32())
+        line.offsets.push(value)
+    }
+    line.path = std.enc.base64_decode_vec(path,.Standard) ?? []
+    !line.path.is_empty() && log_validate(mut line)
+}
+
+priv fn browser_trial(mut log: RaceLog, data: [u8]) -> bool fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    if docs.next_doc()?.is_none() || docs.next_doc()?.is_some() { return false }
+    let root = std.json.Cursor.new(data)
+    let seed = root.field("seed")?.as_u64()?
+    let edition = root.u64_or("edition",1)?
+    let t = root.field("time")?.as_f64()?
+    if seed > 0xffffffff || edition < 1 || edition > 3 || !t.is_finite() || t <= 0.0 || t > 3600.0 {
+        return false
+    }
+    let line = PaceLine { seed: seed.to_u32(), edition: edition.to_i32() }
+    if root.opt_field("splits")? is .Some(times) {
+        line.times = times.decode<Vec<f64>>() ?? []
+    }
+    line.times.push(t)
+    if log_valid_times(line.times) {
+        if !(browser_ghost(mut line,root) ?? false) { log_discard_trace(mut line) }
+    } else {
+        // Old records may only have a finish time. Zero is the HUD's missing
+        // split sentinel. These placeholders never become a native record.
+        line.times = Vec.filled(11,0.0)
+        line.times[10] = t
+    }
+    log_accept(mut log,move line,0)
+    true
+}
+
+priv fn browser_log_key(folder: str, generation: u64) -> str {
+    if generation % 2 == 1 { "${folder}ride-a.ub" } else { "${folder}ride-b.ub" }
+}
+
+pub fn race_log_load(folder: str) -> RaceLog needs { BrowserStore } {
+    let log = race_log_new()
+    if folder.is_empty() { return log }
+    for i in 0..2 {
+        let .Some(data) = browser_read(browser_log_key(folder,i),LOG_BYTES) else { continue }
+        let _ = log_unpack(mut log,data)
+    }
+    if !log.has_best {
+        if browser_read("underbough.trial.v2",32768) is .Some(data) {
+            let _ = browser_trial(mut log,data) ?? false
+        }
+    }
+    log
+}
+
+priv fn log_write(folder: str, log: RaceLog) -> bool needs { BrowserStore } {
+    if folder.is_empty() || !log.has_best || !log_valid_times(log.best.times) { return false }
+    let data = log_encode(log.best,log.generation)
+    browser_write(browser_log_key(folder,log.generation),data.view_of())
+}

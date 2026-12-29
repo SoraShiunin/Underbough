@@ -1,0 +1,97 @@
+/// The host copies opaque bytes to and from same-origin browser storage.
+/// A read returns zero for an absent key and a negative result for errors.
+/// Existing web saves are read only. New keys hold native Blood payloads.
+namespace underbough
+
+pub extern service BrowserStore {
+    fn read(key: [u8], mut dst: [u8]) -> i32 = "ub_store_read"
+    fn write(key: [u8], src: [u8]) -> i32 = "ub_store_write"
+}
+
+priv fn browser_read(key: str, cap: u64) -> Option<Vec<u8>> needs { BrowserStore } {
+    let data = Vec.filled<u8>(cap,0)
+    let n = BrowserStore.read(std.bytes.of_str(key),mut data)
+    if n < 0 || n.to_u64() > cap { return .None }
+    data.truncate(n.to_u64())
+    .Some(move data)
+}
+
+priv fn browser_write(key: str, data: [u8]) -> bool needs { BrowserStore } {
+    if !key.starts_with("underbough.blood.v1.") || data.is_empty() { return false }
+    BrowserStore.write(std.bytes.of_str(key),data) == 1
+}
+
+/// Read the most advanced valid book, then independent presentation fields.
+/// Apply discoveries before paint so the player's earned enamels are known.
+priv fn browser_import(mut p: Profile) -> bool needs { BrowserStore } {
+    let imported = false
+    for i in 0..7 {
+        if i < 3 && imported { continue }
+        let slot = if i < 3 { 2-i } else { i }
+        let .Some(data) = browser_read(legacy_field(slot),16384) else { continue }
+        if data.is_empty() { continue }
+        let s = std.bytes.to_str(data) ?? ""
+        if legacy_decode(mut p,slot,s) ?? false { imported = true }
+    }
+    imported
+}
+
+pub fn profile_load() -> Profile needs { BrowserStore } {
+    let p = profile_new()
+    p.folder = "underbough.blood.v1."
+    for key in ["profile.ub","last-profile.ub"] {
+        let .Some(data) = browser_read("${p.folder}$key",PROFILE_SIZE) else { continue }
+        if profile_unpack(mut p,data) { return p }
+    }
+    if browser_import(mut p) { let _ = profile_store(mut p) }
+    p
+}
+
+/// Merge unlocks and discoveries from other tabs into the save image only.
+/// A bad primary and no intact backup must never silently become a new save.
+priv fn profile_commit(p: Profile) -> bool needs { BrowserStore } {
+    let key = "${p.folder}profile.ub"
+    let backup = "${p.folder}last-profile.ub"
+    let prior = profile_new()
+    let .Some(data) = browser_read(key,PROFILE_SIZE) else { return false }
+    let valid = profile_unpack(mut prior,data)
+    let merge = valid
+    if !valid {
+        let .Some(old) = browser_read(backup,PROFILE_SIZE) else { return false }
+        merge = profile_unpack(mut prior,old)
+        if !merge && (!data.is_empty() || !old.is_empty()) { return false }
+    }
+    let b = p.book.clone()
+    let marks = p.marks.clone()
+    let enamels = p.enamels
+    if merge {
+        let change = if p.touched & 0x20000 != 0 { -2 } else { -1 }
+        for i in 0..REGIONS {
+            if p.touched & (1 << i.to_u32()) != 0 { prior.book[ENABLED+i] = b[ENABLED+i] }
+            marks[i] |= prior.marks[i]
+        }
+        enamels |= prior.enamels
+        let before = prior.book[1]
+        if !available(prior.book,before) {
+            if enabled_count(prior.book) == 0 { prior.book[ENABLED+before.to_u64()] = 1.0 }
+            prior.book[1] = first_enabled(prior.book)
+        }
+        if merge_book(mut b,prior.book,change) < 0 { return false }
+    }
+    let bytes = profile_pack(b,p.prefs,marks,enamels)
+    if valid { let _ = browser_write(backup,data) }
+    browser_write(key,bytes.view_of())
+}
+
+pub fn profile_store(mut p: Profile) -> bool needs { BrowserStore } {
+    if p.folder.is_empty() { return false }
+    let ok = profile_commit(p)
+    if ok {
+        p.book[3] = 0.0
+        p.touched = 0
+        p.retry_at = 0.0
+    } else {
+        p.retry_at = p.book[3] + 15.0
+    }
+    ok
+}

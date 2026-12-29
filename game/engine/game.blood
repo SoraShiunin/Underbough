@@ -22,7 +22,7 @@ priv struct Game {
 }
 
 priv fn game_init(w: Window, p: Profile, root: str, quiet: bool) -> Game
-    needs { std.sys.Fs, GLDevice, HudGdi, ImageHost } {
+    needs { SaveStore, GLDevice, HudGdi, ImageHost } {
     let u = menu_new(w.dc)
     profile_menu(p,mut u)
     if !u.custom { stage_reset_paint(mut u) }
@@ -39,7 +39,7 @@ priv fn game_init(w: Window, p: Profile, root: str, quiet: bool) -> Game
     }
 }
 
-priv fn game_save(mut g: Game) needs { std.sys.Fs } {
+priv fn game_save(mut g: Game) needs { SaveStore } {
     if !g.pending { return }
     if g.quiet || g.player.folder.is_empty() {
         g.pending = false
@@ -55,7 +55,7 @@ priv fn game_dirty(mut g: Game, seconds: f64) {
     g.pending = true
 }
 
-priv fn game_close(mut g: Game) needs { std.sys.Fs, GLDevice, SoundDevice, RoomSocket } {
+priv fn game_close(mut g: Game) needs { SaveStore, GLDevice, SoundDevice, RoomSocket } {
     game_save(mut g)
     sound_close(mut g.sound)
     rooms_close(mut g.room)
@@ -63,7 +63,7 @@ priv fn game_close(mut g: Game) needs { std.sys.Fs, GLDevice, SoundDevice, RoomS
     menu_close(mut g.menu)
 }
 
-priv fn game_open(mut g: Game, kind: i32, seed: u32, edition: i32, chosen: i32) needs { std.sys.Fs } {
+priv fn game_open(mut g: Game, kind: i32, seed: u32, edition: i32, chosen: i32) needs { SaveStore } {
     let id = if kind == HOME_RIDE { profile_plan(g.player,seed,-1)[2].to_i32() } else { chosen }
     let r = ride_new(g.player,seed,kind,edition,id,g.menu)
     let u = kind == HOME_RIDE
@@ -101,7 +101,7 @@ priv fn game_open(mut g: Game, kind: i32, seed: u32, edition: i32, chosen: i32) 
     g.ride = move r
 }
 
-priv fn game_finish(mut g: Game) needs { std.sys.Fs } {
+priv fn game_finish(mut g: Game) needs { SaveStore } {
     if g.menu.page == 3 { return }
     if g.ride.kind == TRIAL_RIDE {
         let _ = race_log_finish(mut g.log,g.player.folder,!g.quiet && !g.player.folder.is_empty())
@@ -118,7 +118,7 @@ priv fn game_finish(mut g: Game) needs { std.sys.Fs } {
     game_save(mut g)
 }
 
-priv fn game_action(mut g: Game, action: i32) -> bool needs { std.sys.Fs, WinHost, GLDevice, RoomSocket } {
+priv fn game_action(mut g: Game, action: i32) -> bool needs { SaveStore, WinHost, GLDevice, RoomSocket } {
     if action == 0 { return true }
     if action == 13 { return false }
     if action == 1 || action == 2 || action == 11 {
@@ -222,7 +222,7 @@ priv fn game_action(mut g: Game, action: i32) -> bool needs { std.sys.Fs, WinHos
     true
 }
 
-priv fn game_lobby(mut g: Game, dt: f64) needs { RoomSocket, std.sys.Fs } {
+priv fn game_lobby(mut g: Game, dt: f64) needs { RoomSocket, SaveStore } {
     if g.room.state == 0 { return }
     let playing = g.ride.kind == ROOM_RIDE
     let input = RoomInput {
@@ -267,7 +267,7 @@ priv fn game_pointer(mut u: Menu, w: Window) {
 }
 
 priv fn game_input(mut g: Game, mut w: Window, dt: f64) -> bool
-    needs { std.sys.Fs, GLDevice, RoomSocket, WinHost } {
+    needs { SaveStore, GLDevice, RoomSocket, WinHost } {
     if g.art.reel_now {
         if key_hit(w,27) || w.tap || key_hit(w,82) || key_hit(w,32) {
             g.art.reel_now = false
@@ -292,7 +292,7 @@ priv fn game_input(mut g: Game, mut w: Window, dt: f64) -> bool
         g.start_room = true
     }
     if g.room.state != 0 && g.room.state != 4 && vk == 27 { action = 7 }
-    if previous == 0 && vk == 27 { action = 13 }
+    if CAN_CLOSE_WINDOW && previous == 0 && vk == 27 { action = 13 }
     if !game_action(mut g,action) { return false }
     if previous != g.menu.page || (click && action != 0) {
         window_reset_stick(mut w)
@@ -306,7 +306,7 @@ priv fn game_input(mut g: Game, mut w: Window, dt: f64) -> bool
     true
 }
 
-priv fn game_inactive(mut g: Game) needs { std.sys.Fs, SoundDevice, ImageHost } {
+priv fn game_inactive(mut g: Game) needs { SaveStore, SoundDevice, ImageHost } {
     if !g.focused { return }
     g.focused = false
     if g.menu.page == 1 && command(mut g.ride.session,4,0,0,0,3,0,0) == 1 {
@@ -316,7 +316,7 @@ priv fn game_inactive(mut g: Game) needs { std.sys.Fs, SoundDevice, ImageHost } 
     if !g.quiet { sound_tick(mut g.sound,0.0,false,true,true,0,0.0,0.0,0.0,0) }
 }
 
-priv fn game_simulate(mut g: Game, w: Window, dt: f64) needs { std.sys.Fs } {
+priv fn game_simulate(mut g: Game, w: Window, dt: f64) needs { SaveStore } {
     if g.menu.page == 1 && (g.room.state == 0 || g.room.state == 4) {
         let axes: [f64;2] = [0.0;2]
         if !menu_confirming(g.menu) { let _ = window_axes(w,mut axes) }
@@ -363,7 +363,7 @@ priv fn game_simulate(mut g: Game, w: Window, dt: f64) needs { std.sys.Fs } {
 }
 
 priv fn game_frame(mut g: Game, mut w: Window) -> bool
-    needs { WinHost, RoomSocket, GLDevice, ImageHost, SoundDevice, std.sys.Fs } {
+    needs { WinHost, RoomSocket, GLDevice, ImageHost, SoundDevice, SaveStore } {
     let dt = bound(w.dt,0.0,0.25)
     game_lobby(mut g,dt)
     if w.minimized || !w.focus || w.width <= 0 || w.height <= 0 {

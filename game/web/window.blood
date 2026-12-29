@@ -1,0 +1,359 @@
+/// Browser input is drained as a single event batch before game_frame.
+/// Coordinates share the logical viewport used for rendering and hit tests.
+namespace underbough
+
+pub extern service WinHost {
+    fn date() -> i32 = "ub_date"
+    fn seed() -> u32 = "ub_seed"
+}
+
+/// All callers draw UI or select streaming detail on the graphics device.
+priv fn device_tier() -> i32 needs { GLDevice } {
+    display_tier(gl_metric(0x55420001),0.0,0.0)
+}
+
+/// Read UTC YYYYMMDDHH in one call so midnight cannot split the fields.
+pub fn wall_date(mut out: [i32]) needs { WinHost } {
+    if out.len() < 3 { return }
+    let date = WinHost.date()
+    out[0] = date / 1000000
+    out[1] = date / 10000 % 100
+    out[2] = date / 100 % 100
+    if out.len() > 3 { out[3] = date % 100 }
+}
+
+pub fn fresh_seed() -> u32 needs { WinHost } {
+    let seed = WinHost.seed()
+    if seed == 0 { 1 } else { seed }
+}
+
+/// The browser suspends its own animation callback while hidden.
+pub fn window_wait(_ms: u32) {}
+
+pub struct Window {
+    pub dc: u64 = 0
+    pub width: i32
+    pub height: i32
+    pub focus: bool = false
+    pub minimized: bool = false
+    pub dt: f64 = 0.0
+    pub mx: f64 = -1.0
+    pub my: f64 = -1.0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub wheel: i32 = 0
+    pub stick: bool = false
+    pub stick_x: f64 = 0.0
+    pub stick_y: f64 = 0.0
+    pub stick_radius: f64 = 72.0
+    pub stick_dx: f64 = 0.0
+    pub stick_dy: f64 = 0.0
+    pub tap: bool = false
+    priv held: [u8;256] = [0;256]
+    priv coarse: bool = false
+    priv cursor: bool = false
+    priv px: f64 = -1.0
+    priv py: f64 = -1.0
+    priv button: i32 = 0
+    priv press_time: f64 = 0.0
+    priv dragged: bool = false
+    priv drag_end: bool = false
+    priv wheel_rest: f64 = 0.0
+    priv fingers: u64 = 0
+    priv ids: [f64;3] = [0.0;3]
+    priv xs: [f64;3] = [0.0;3]
+    priv ys: [f64;3] = [0.0;3]
+    priv center_x: f64 = 0.0
+    priv center_y: f64 = 0.0
+    priv span: f64 = 0.0
+    priv pan_x: f64 = 0.0
+    priv pan_y: f64 = 0.0
+}
+
+pub fn web_window(width: i32,height: i32) -> Window {
+    Window { width, height }
+}
+
+/// Bit 0 is held, bit 1 a fresh press. An up in the same frame keeps
+/// the edge, while auto-repeat can never create another edge.
+priv fn web_button(mut w: Window,vk: i32,down: bool) {
+    if vk <= 0 || vk > 255 { return }
+    let index = vk.to_u64()
+    if down {
+        if (w.held[index] & 1) == 0 { w.held[index] = 3 }
+    } else { w.held[index] &= 2 }
+}
+
+pub fn key_hit(w: Window,vk: i32) -> bool {
+    vk > 0 && vk <= 255 && (w.held[vk.to_u64()] & 2) != 0
+}
+
+/// Freecam gets one final look delta for a fast drag. Two fingers pan,
+/// a third changes vertical motion into elevation. No synthetic menu keys.
+pub fn key_down(w: Window,vk: i32) -> bool {
+    if vk <= 0 || vk > 255 { return false }
+    if (w.held[vk.to_u64()] & 1) != 0 || (w.drag_end && vk == w.button) { return true }
+    if w.fingers < 2 { return false }
+    let up = if w.fingers == 2 { 87 } else { 69 }
+    let down = if w.fingers == 2 { 83 } else { 81 }
+    (vk == 65 && w.pan_x < -0.23) || (vk == 68 && w.pan_x > 0.23) ||
+        (vk == up && w.pan_y < -0.23) || (vk == down && w.pan_y > 0.23)
+}
+
+/// Only physical directional keys and the primary stick steer a ride.
+pub fn window_axes(w: Window,mut axes: [f64]) -> i32 {
+    let buttons: i32 = 0
+    if w.held[39] != 0 || w.held[68] != 0 { buttons += 1 }
+    if w.held[37] != 0 || w.held[65] != 0 { buttons += 2 }
+    if w.held[40] != 0 || w.held[83] != 0 { buttons += 4 }
+    if w.held[38] != 0 || w.held[87] != 0 { buttons += 8 }
+    controls(mut axes,buttons,w.stick_dx,-w.stick_dy)
+}
+
+pub fn window_reset_stick(mut w: Window) {
+    w.stick = false
+    w.stick_dx = 0.0
+    w.stick_dy = 0.0
+    w.tap = false
+    w.drag_end = false
+    w.fingers = 0
+    w.pan_x = 0.0
+    w.pan_y = 0.0
+    w.span = 0.0
+    w.held[1] = 0
+    w.held[2] = 0
+    w.held[4] = 0
+    w.dx = 0.0
+    w.dy = 0.0
+}
+
+priv fn web_clear(mut w: Window) {
+    window_reset_stick(mut w)
+    for k in mut w.held { k = 0 }
+    w.cursor = false
+    w.wheel = 0
+    w.wheel_rest = 0.0
+    w.dt = 0.0
+}
+
+priv fn web_axis(distance: f64,radius: f64) -> f64 {
+    let dead = radius*0.105
+    sign(distance)*bound((distance.abs()-dead)/(radius-dead),0.0,1.0)
+}
+
+priv fn web_gesture(mut w: Window,reset: bool) {
+    if reset {
+        w.pan_x = 0.0
+        w.pan_y = 0.0
+        w.span = 0.0
+        w.dx = 0.0
+        w.dy = 0.0
+    }
+    if w.fingers < 2 { return }
+    w.dragged = true
+    w.stick_dx = 0.0
+    w.stick_dy = 0.0
+    let cx = (w.xs[0]+w.xs[1])*0.5
+    let cy = (w.ys[0]+w.ys[1])*0.5
+    let dx = w.xs[1]-w.xs[0]
+    let dy = w.ys[1]-w.ys[0]
+    let span = (dx*dx+dy*dy).sqrt()
+    if w.span == 0.0 {
+        w.center_x = cx
+        w.center_y = cy
+    } else {
+        w.wheel_rest += (span-w.span)/(w.stick_radius*0.34)
+        w.pan_x = (cx-w.center_x)/w.stick_radius
+        w.pan_y = (cy-w.center_y)/w.stick_radius
+    }
+    w.span = span
+}
+
+priv fn web_cursor(mut w: Window,x: f64,y: f64) {
+    if w.cursor && w.fingers < 2 {
+        w.dx += x-w.px
+        w.dy += y-w.py
+    }
+    w.cursor = true
+    w.px = x
+    w.py = y
+    if w.stick && w.fingers == 1 {
+        w.stick_dx = web_axis(x-w.stick_x,w.stick_radius)
+        w.stick_dy = web_axis(y-w.stick_y,w.stick_radius)
+        if w.stick_dx != 0.0 || w.stick_dy != 0.0 { w.dragged = true }
+    } else if w.fingers == 1 && (x-w.stick_x).abs()+(y-w.stick_y).abs() > 1.0 {
+        w.dragged = true
+    }
+}
+
+priv fn web_pointer(mut w: Window,kind: i32,id: f64,x: f64,y: f64,button: f64,time: f64) {
+    let slot = w.fingers
+    for i in 0..w.fingers { if w.ids[i] == id { slot = i } }
+    if kind == 6 {
+        if slot < w.fingers { window_reset_stick(mut w) }
+        return
+    }
+    if !(x.abs() <= 1000000.0 && y.abs() <= 1000000.0) { return }
+    if kind == 3 {
+        if slot != w.fingers || slot >= 3 || !(button >= 0.0 && button <= 2.0) { return }
+        w.ids[slot] = id
+        w.xs[slot] = x
+        w.ys[slot] = y
+        w.fingers += 1
+        if slot != 0 {
+            web_gesture(mut w,true)
+            return
+        }
+        w.button = if button == 0.0 { 1 } else if button == 2.0 { 2 } else { 4 }
+        w.cursor = false
+        w.dragged = false
+        w.drag_end = false
+        w.press_time = time
+        w.dx = 0.0
+        w.dy = 0.0
+        w.stick = w.button == 1
+        w.stick_x = x
+        w.stick_y = y
+        let short = std.num.min(w.width,w.height).to_f64()
+        w.stick_radius = bound(short*0.11,48.0,if w.coarse { 210.0 } else { 116.0 })
+        web_cursor(mut w,x,y)
+        let vk = w.button
+        web_button(mut w,vk,true)
+        return
+    }
+    if slot == w.fingers {
+        if w.fingers == 0 && kind == 4 && !w.drag_end { web_cursor(mut w,x,y) }
+        return
+    }
+    w.xs[slot] = x
+    w.ys[slot] = y
+    if slot == 0 { web_cursor(mut w,x,y) }
+    if kind == 4 {
+        if w.fingers > 1 { web_gesture(mut w,false) }
+    } else if slot == 0 {
+        // Never reassign the stick to a different contact after a lift.
+        let vk = w.button
+        web_button(mut w,vk,false)
+        w.tap = w.stick && !w.dragged && time >= w.press_time && time-w.press_time <= 280.0
+        w.drag_end = w.dragged && w.fingers == 1 && (w.dx != 0.0 || w.dy != 0.0)
+        w.fingers = 0
+        w.stick = false
+        if !w.drag_end {
+            w.stick_dx = 0.0
+            w.stick_dy = 0.0
+        }
+    } else {
+        w.fingers -= 1
+        w.ids[slot] = w.ids[w.fingers]
+        w.xs[slot] = w.xs[w.fingers]
+        w.ys[slot] = w.ys[w.fingers]
+        web_gesture(mut w,true)
+    }
+}
+
+/// Flags are focused (1), hidden (2), and coarse pointer (4). A batch
+/// contains at most 256 records [kind, id, x, y, value, timestamp_ms].
+/// Kinds 1/2 use a virtual key id. 3/4/5/6 are pointer down/move/up/cancel
+/// with a DOM button value. 7 is wheel notches (+ up). 8 cancels all.
+pub fn web_input(mut w: Window,width: i32,height: i32,flags: i32,dt: f64,events: [f64]) {
+    let active = w.focus
+    if width != w.width || height != w.height { window_reset_stick(mut w) }
+    w.width = width
+    w.height = height
+    w.coarse = (flags & 4) != 0
+    w.minimized = (flags & 2) != 0 || width < 1 || height < 1
+    w.focus = (flags & 1) != 0 && !w.minimized
+    if !w.focus || events.len() > 1536 || events.len()%6 != 0 {
+        web_clear(mut w)
+        return
+    }
+    w.dt = if active && dt.is_finite() { bound(dt,0.0,0.1) } else { 0.0 }
+    for k in mut w.held { k &= 1 }
+    w.tap = false
+    w.dx = 0.0
+    w.dy = 0.0
+    if w.drag_end {
+        w.drag_end = false
+        w.stick_dx = 0.0
+        w.stick_dy = 0.0
+    }
+    for i in 0..(events.len()/6) {
+        let at = i*6
+        let raw = events[at]
+        let id = events[at+1]
+        let value = events[at+4]
+        if !(raw >= 1.0 && raw <= 8.0) { continue }
+        let kind = raw.to_i32()
+        if kind == 8 {
+            web_clear(mut w)
+        } else if kind == 7 {
+            if value.is_finite() { w.wheel_rest += bound(value,-32.0,32.0) }
+        } else if kind <= 2 {
+            if id >= 8.0 && id <= 255.0 { web_button(mut w,id.to_i32(),kind == 1) }
+        } else if id.is_finite() {
+            web_pointer(mut w,kind,id,events[at+2],events[at+3],value,events[at+5])
+        }
+    }
+    // Keep a click at its original hit point even if the pointer moves
+    // away between two rendered frames. Steering uses the latest position.
+    let click = key_hit(w,1)
+    // A lifted touch has no hover position on the next screen.
+    let lifted = w.coarse && w.fingers == 0
+    w.mx = if click { w.stick_x } else if lifted { -1.0 } else { w.px }
+    w.my = if click { w.stick_y } else if lifted { -1.0 } else { w.py }
+    w.wheel_rest = bound(w.wheel_rest,-32.0,32.0)
+    w.wheel = w.wheel_rest.to_i32()
+    w.wheel_rest -= w.wheel.to_f64()
+}
+
+test "browser input latches short taps at the press position without replaying them" {
+    let w = web_window(1280,720)
+    let batch: [f64;30] = [
+        3.0,41.0,150.0,320.0,0.0,10.0,
+        5.0,41.0,151.0,322.0,0.0,90.0,
+        4.0,41.0,410.0,580.0,-1.0,98.0,
+        1.0,13.0,0.0,0.0,0.0,104.0,
+        2.0,13.0,0.0,0.0,0.0,110.0
+    ]
+    web_input(mut w,1280,720,1,1.0,batch)
+    assert w.tap && key_hit(w,1) && !key_down(w,1) && !w.stick
+    assert key_hit(w,13) && !key_down(w,13) && w.dt == 0.0
+    assert w.mx == 150.0 && w.my == 320.0
+    web_input(mut w,1280,720,1,0.5,[])
+    assert !w.tap && !key_hit(w,1) && !key_hit(w,13) && w.dt == 0.1
+    assert w.mx == 410.0 && w.my == 580.0 && w.dx == 0.0 && w.dy == 0.0
+}
+
+test "browser input supports keyboard priority, cancellation and blurred pages" {
+    let w = web_window(1280,720)
+    let axes: [f64;2] = [0.0;2]
+    web_input(mut w,1280,720,5,0.016,[3.0,9.0,320.0,440.0,0.0,110.0,4.0,9.0,425.0,310.0,-1.0,115.0])
+    assert w.stick && window_axes(w,mut axes) == 0 && axes[0] == 1.0 && axes[1] == 1.0
+    web_input(mut w,1280,720,5,0.016,[1.0,65.0,0.0,0.0,0.0,150.0,1.0,40.0,0.0,0.0,0.0,151.0])
+    assert window_axes(w,mut axes) == 0 && axes[0] == -1.0 && axes[1] == -1.0
+    web_input(mut w,1280,720,5,0.016,[6.0,9.0,0.0,0.0,0.0,180.0,1.0,65.0,0.0,0.0,0.0,185.0])
+    assert !w.stick && !w.tap && !key_down(w,1) && key_down(w,65) && !key_hit(w,65)
+    web_input(mut w,1280,720,7,0.016,[])
+    assert !w.focus && w.minimized && w.dt == 0.0 && !key_down(w,65) && !key_down(w,40)
+    web_input(mut w,1280,720,1,3.0,[])
+    assert w.focus && w.dt == 0.0 && window_axes(w,mut axes) == 0 && axes[0] == 0.0 && axes[1] == -1.0
+}
+
+test "browser input separates Freecam pan, elevation, pinch, wheel and drag" {
+    let w = web_window(1280,720)
+    let axes: [f64;2] = [0.0;2]
+    web_input(mut w,1280,720,5,0.02,[3.0,1.0,200.0,300.0,0.0,10.0,3.0,2.0,300.0,300.0,0.0,11.0])
+    web_input(mut w,1280,720,5,0.02,[4.0,1.0,150.0,260.0,-1.0,25.0,4.0,2.0,350.0,260.0,-1.0,26.0])
+    assert key_down(w,87) && !key_hit(w,87) && w.wheel == 3 && w.dx == 0.0 && w.dy == 0.0
+    assert window_axes(w,mut axes) == 0 && axes[0] == 0.0 && axes[1] == -1.0
+    web_input(mut w,1280,720,5,0.02,[3.0,3.0,410.0,280.0,0.0,30.0,4.0,1.0,150.0,200.0,-1.0,37.0])
+    assert key_down(w,69) && !key_down(w,87)
+    web_input(mut w,1280,720,5,0.02,[5.0,1.0,150.0,200.0,0.0,40.0,4.0,2.0,355.0,258.0,-1.0,44.0])
+    assert !w.stick && !w.tap && !key_down(w,1) && !key_down(w,69)
+    web_input(mut w,1280,720,1,0.02,[8.0,0.0,0.0,0.0,0.0,51.0,7.0,0.0,0.0,0.0,-0.5,52.0])
+    assert w.wheel == 0
+    web_input(mut w,1280,720,1,0.02,[7.0,0.0,0.0,0.0,-0.5,58.0,3.0,6.0,50.0,50.0,2.0,60.0,5.0,6.0,80.0,54.0,2.0,66.0])
+    assert w.wheel == -1 && key_down(w,2) && w.dx == 30.0 && w.dy == 4.0 && !w.stick
+    web_input(mut w,1280,720,1,0.02,[])
+    assert !key_down(w,2) && w.wheel == 0 && w.dx == 0.0 && w.dy == 0.0
+}

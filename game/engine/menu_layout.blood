@@ -120,7 +120,7 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
         }
         ui_add(mut z,26,r.w-136.0,26.0,48.0,48.0)
         ui_add(mut z,20,r.w-78.0,26.0,48.0,48.0)
-        ui_add(mut z,13,r.w-109.0,r.h-64.0,79.0,42.0)
+        if CAN_CLOSE_WINDOW { ui_add(mut z,13,r.w-109.0,r.h-64.0,79.0,42.0) }
     } else if u.page == 1 {
         if u.network && u.room.len() > 0 {
             ui_add(mut z,7,r.w-143.0,26.0,113.0,48.0)
@@ -235,12 +235,13 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
         ui_row(mut z,r,51,y+119.0,47.0)
         ui_row(mut z,r,52,y+168.0,47.0)
         ui_row(mut z,r,53,y+217.0,47.0)
-        ui_row(mut z,r,60,y+272.0,52.0)
+        let next = if HAS_LOCAL_ROOMS { y+329.0 } else { y+272.0 }
+        if HAS_LOCAL_ROOMS { ui_row(mut z,r,60,y+272.0,52.0) }
         if u.has_best {
-            ui_row(mut z,r,3,y+329.0,50.0)
-            ui_row(mut z,r,31,y+381.0,45.0)
+            ui_row(mut z,r,3,next,50.0)
+            ui_row(mut z,r,31,next+52.0,45.0)
         }
-        ui_row(mut z,r,25,if u.has_best { y+433.0 } else { y+350.0 },50.0)
+        ui_row(mut z,r,25,if u.has_best { next+104.0 } else if HAS_LOCAL_ROOMS { y+350.0 } else { next+10.0 },50.0)
     }
     z
 }

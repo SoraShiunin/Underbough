@@ -241,66 +241,6 @@ priv fn profile_unpack(mut p: Profile, bytes: [u8]) -> bool {
     true
 }
 
-priv fn profile_read_file(mut p: Profile, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,PROFILE_SIZE)?
-    profile_unpack(mut p,bytes.view_of())
-}
-
-priv fn profile_open_folder(folder: str) -> Profile needs { std.sys.Fs } {
-    let p = profile_new()
-    if !folder.is_empty() {
-        p.folder = folder.clone()
-        let file = std.path.join(folder,"profile.ub")
-        let _ = profile_read_file(mut p,file) ?? false
-    }
-    p
-}
-
-/// Merge concurrent high-water marks only into the save image. A second
-/// window unlocking a landscape must not reorder the player's active ride.
-priv fn profile_commit(p: Profile) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if p.folder.is_empty() { return false }
-    std.sys.Fs.make_dir_all(p.folder)?
-    let path = std.path.join(p.folder,"profile.ub")
-    let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { return false }
-    defer std.sys.Fs.Lock.release(move lock)
-    let b = p.book.clone()
-    let marks = p.marks.clone()
-    let enamels = p.enamels
-    if std.sys.Fs.exists(path)? {
-        let prior = profile_new()
-        if !profile_read_file(mut prior,path)? { return false }
-        let change = if p.touched & 0x20000 != 0 { -2 } else { -1 }
-        for i in 0..REGIONS {
-            if p.touched & (1 << i.to_u32()) != 0 { prior.book[ENABLED+i] = b[ENABLED+i] }
-            marks[i] |= prior.marks[i]
-        }
-        enamels |= prior.enamels
-        let before = prior.book[1]
-        if !available(prior.book,before) {
-            if enabled_count(prior.book) == 0 { prior.book[ENABLED+before.to_u64()] = 1.0 }
-            prior.book[1] = first_enabled(prior.book)
-        }
-        if merge_book(mut b,prior.book,change) < 0 { return false }
-    }
-    let bytes = profile_pack(b,p.prefs,marks,enamels)
-    std.sys.Fs.write_atomic(path,bytes.view_of())?
-    true
-}
-
-pub fn profile_store(mut p: Profile) -> bool needs { std.sys.Fs } {
-    if p.folder.is_empty() { return false }
-    let ok = profile_commit(p) ?? false
-    if ok {
-        p.book[3] = 0.0
-        p.touched = 0
-        p.retry_at = 0.0
-    } else {
-        p.retry_at = p.book[3] + 15.0
-    }
-    ok
-}
-
 test "native profile keeps custom finishes and refuses damaged saves" {
     let p = profile_new()
     p.prefs.opacity = 0.0
@@ -338,31 +278,6 @@ test "native profile keeps custom finishes and refuses damaged saves" {
     broken[19] ^= 1
     assert !profile_unpack(mut q,broken) && q.prefs.body == 0
     assert !profile_unpack(mut q,broken[0..17])
-}
-
-test "native profile checkpoints retain progress from other windows" {
-    provide { std.sys.MemFs } {
-        let p = profile_new()
-        assert !profile_store(mut p)
-        p.folder = "/appdata/Safirey/Underbough"
-        let file = std.path.join(p.folder,"profile.ub")
-        assert profile_gain(mut p,0,1000.0) == 3
-        p.enamels = 1
-        p.marks[0] = 3
-        assert profile_store(mut p) && p.book[3] == 0.0
-        let q = profile_new()
-        q.folder = p.folder.clone()
-        q.marks[0] = 4
-        assert profile_gain(mut q,0,18.5) == 2
-        assert profile_store(mut q)
-        assert q.book[0] == 1.0
-        assert (profile_read_file(mut q,file) ?? false)
-        assert q.book[0] == 2.0 && q.enamels == 1 && q.marks[0] == 7
-        let broken: [u8; 3] = [1,2,3]
-        assert (try std.sys.Fs.write_atomic(file,broken)).is_ok()
-        assert !profile_store(mut p)
-        assert !(profile_read_file(mut q,file) ?? false)
-    }
 }
 
 test "native profile 17 biome schedule preserves active terrain and trims old epochs" {

@@ -22,19 +22,6 @@ priv fn legacy_empty() -> LegacyDb {
     LegacyDb { values: move v, tables: [] }
 }
 
-priv fn legacy_field(slot: u64) -> str {
-    match slot {
-        0 => "underbough.biomes.v1",
-        1 => "underbough.biomes.v2",
-        2 => "underbough.biomes.v3",
-        3 => "underbough.discoveries.v1",
-        4 => "underbough.hud.v1",
-        5 => "underbough.ball.v1",
-        6 => "underbough.motion.v1",
-        _ => ""
-    }
-}
-
 /// A string starts with a format byte, 1 for Latin-1 or 0 for UTF-16LE.
 /// All persisted game fields we accept are ASCII. No fallback text search.
 priv fn legacy_string(b: [u8]) -> str {

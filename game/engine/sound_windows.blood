@@ -199,3 +199,6 @@ priv fn sound_output_write(mut s: SoundStage, menu: bool, biome: i32, speed: f64
         s.driver.next_page = (k + 1) % SOUND_PAGES
     }
 }
+
+/// Realtime readiness is handled by the platform output device itself.
+priv fn sound_can_mix(mut _s: SoundStage) -> bool { true }

@@ -1,0 +1,7 @@
+Package {
+    name: "underbough"
+    ffi: Ffi {
+        symbols: ["ub_*","gl*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

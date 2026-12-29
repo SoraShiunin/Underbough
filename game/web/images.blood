@@ -1,0 +1,32 @@
+/// The browser supplies ordinary unpremultiplied RGBA pixels and the
+/// compressed journal atlas. File names and interpretation stay in Blood.
+namespace underbough
+
+pub extern service ImageHost {
+    fn size(name: [u8], mut dimensions: [i32]) -> i32 = "ub_image_size"
+    fn read(name: [u8], mut data: [u8]) -> bool = "ub_image_copy"
+}
+
+priv fn web_asset(path: str, mut width: i32, mut height: i32, image: bool) -> Vec<u8> needs { ImageHost } {
+    let name = std.bytes.of_str(path)
+    let size: [i32;2] = [0;2]
+    let length = ImageHost.size(name,mut size)
+    if length <= 0 || length > 67108864 { return [] }
+    if image && (size[0] < 1 || size[1] < 1 || size[0] > 8192 || size[1] > 8192 ||
+                 size[0]*size[1]*4 != length) { return [] }
+    let bytes = Vec.filled<u8>(length.to_u64(),0)
+    if !ImageHost.read(name,mut bytes.items.slice_mut(0,length.to_u64())) { return [] }
+    width = size[0]
+    height = size[1]
+    bytes
+}
+
+priv fn apk_bytes(path: str) -> Vec<u8> needs { ImageHost } {
+    let w: i32 = 0
+    let h: i32 = 0
+    web_asset("assets/$path",mut w,mut h,false)
+}
+
+pub fn load_rgba(path: str, mut w: i32, mut h: i32) -> Vec<u8> needs { ImageHost } {
+    web_asset(path,mut w,mut h,true)
+}

@@ -1,0 +1,27 @@
+/// Browser races use the local league and recorded ghosts. WebAssembly has
+/// no raw UDP sockets. Fail closed even if a stale menu requests a room.
+namespace underbough
+
+pub service RoomSocket {
+    fn create() -> u64
+}
+
+pub layer RoomSocket.Offline: RoomSocket {
+    fn create() -> u64 { ROOM_BAD }
+}
+
+priv fn room_socket_create() -> u64 needs { RoomSocket } { RoomSocket.create() }
+priv fn room_socket_bind(_handle: u64, _dest: RoomEndpoint) -> bool { false }
+priv fn room_socket_close(_handle: u64) {}
+priv fn room_socket_send(_handle: u64, _frame: [u32], _dest: RoomEndpoint) {}
+priv fn room_socket_read(_handle: u64, mut _w: [u32], mut _peer: RoomEndpoint) -> i32 { -1 }
+
+test "browser never opens a UDP room" {
+    provide { RoomSocket.Offline } {
+        let room = rooms_create("127.0.0.1",22471,137,true)
+        assert room.state < 0 && room.handle == ROOM_BAD
+        rooms_close(mut room)
+        assert room.state == 0
+        assert rooms_open(false,"127.0.0.1",22471,137).state < 0
+    }
+}

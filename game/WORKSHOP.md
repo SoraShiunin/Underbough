@@ -23,7 +23,13 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 
 A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. A descending rider starts preparing the next trail inside the hollow.
 
-Keep portrait and landscape hit zones in the shared menu layout. The Android directory supplies EGL/GLES, input, sound, image loading, font coverage, save import and socket bindings. Change the corresponding binding on both targets when changing a shared signature.
+Keep portrait and landscape hit zones in the shared menu layout. The Android directory supplies EGL/GLES, input, sound, image loading, font coverage, save import and socket bindings. Check the corresponding bindings on all three platforms when changing a shared signature.
+
+### Browser
+
+The Blood packer in `web/pack` stages the shared engine, Android graphics commands, font atlas reader, legacy save decoder and browser-specific Blood modules. Keep platform choices in the Blood adapters. The entry points in `web/web.blood` create, step, inspect and release the game. Change input and gestures in `web/window.blood`, save migration in `web/browser_store.blood` and race storage in `web/browser_races.blood` and `web/browser_daily.blood`.
+
+Keep JavaScript confined to browser APIs. `player.js` owns the page lifecycle, frame scheduling and raw events. `driver.js` maps the graphics calls to WebGL 2. `resources.js` handles file loading, image decoding and local storage. `web_sound.js` decodes and queues audio for Web Audio. Rebuild with the browser packer after changing any adapter or resource.
 
 The Android journal atlas in `assets/type/journal.uaf` is compressed alpha coverage and advance widths. To regenerate it, use the OFL typefaces as static TrueType instances, Hanken Grotesk at weight 600 and Fraunces at weight 660 with optical size 44. Run `blood run alphabet.main -- HankenGrotesk.ttf Fraunces.ttf journal.uaf` from `alphabet` and replace the atlas under `assets/type` with that result.
 

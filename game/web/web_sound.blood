@@ -1,0 +1,112 @@
+/// Browser bindings for the shared mixer. A user gesture activates the device.
+/// The clock is the number of stereo frames accepted by the audio output.
+namespace underbough
+
+pub extern service SoundDevice {
+    fn ready() -> i32 = "ub_audio_ready"
+    fn size(path: [u8]) -> u32 = "ub_audio_size"
+    fn copy(path: [u8], mut dst: [u8]) -> bool = "ub_audio_copy"
+    fn rate() -> u32 = "ub_audio_rate"
+    fn decode(data: [u8]) -> u32 = "ub_audio_decode"
+    fn read(handle: u32, mut stereo: [i16]) -> i32 = "ub_audio_read"
+    fn release(handle: u32) = "ub_audio_release"
+    fn needed(pages: u32, frames: u32, hz: u32) -> u32 = "ub_audio_needed"
+    fn write(stereo: [u8], hz: u32) = "ub_audio_write"
+    fn flush() = "ub_audio_flush"
+}
+
+pub bundle SoundAssets = { SoundDevice }
+
+priv fn sound_directory(_path: str) -> bool needs { SoundDevice } {
+    SoundDevice.ready() == 2
+}
+
+priv fn sound_bytes(path: str) -> Vec<u8> needs { SoundDevice } {
+    let name = std.bytes.of_str(path)
+    let size = SoundDevice.size(name).to_u64()
+    if size == 0 || size > 16777216 { return [] }
+    let bytes = Vec.filled<u8>(size, 0)
+    if !SoundDevice.copy(name, mut bytes.items.slice_mut(0, size)) { return [] }
+    bytes
+}
+
+priv struct AudioCodec { waiting: u32 }
+priv fn audio_codec() -> AudioCodec { AudioCodec { waiting: 0 } }
+
+/// decodeAudioData copies the compressed bytes and resamples to the host
+/// context's rate. Keep only the next page of signed stereo PCM in Wasm.
+priv fn audio_begin(move raw: Vec<u8>, id: i32, _f: SoundFrame, _at: u64, total: f64)
+    -> SoundStream needs { SoundDevice } {
+    let rate = SoundDevice.rate()
+    if rate < 8000 || rate > 192000 { return sound_empty() }
+    let handle = SoundDevice.decode(raw)
+    if handle == 0 { return sound_empty() }
+    SoundStream {
+        id, decoder: handle.to_u64(), codec: audio_codec(), bytes: [], offset: 0,
+        channels: 2, rate, total, clock: 0.0, samples: Vec.filled<i16>(SOUND_PCM_LIMIT / 2, 0),
+        pos: 0.0, count: 0, started: false,
+    }
+}
+
+priv fn sound_end(mut d: SoundStream) needs { SoundDevice } {
+    if d.decoder != 0 { SoundDevice.release(d.decoder.to_u32()) }
+    d = sound_empty()
+}
+
+priv fn sound_pull(mut d: SoundStream) -> i32 needs { SoundDevice } {
+    let frames = SoundDevice.read(d.decoder.to_u32(), mut d.samples.items.slice_mut(0, SOUND_PCM_LIMIT / 2))
+    if frames < 0 || frames > (SOUND_PCM_LIMIT / 4).to_i32() { return -1 }
+    if frames == 0 {
+        // A pending decoder must not hold the score indefinitely.
+        d.codec.waiting += 1
+        return if d.codec.waiting >= 200 { -1 } else { 0 }
+    }
+    d.codec.waiting = 0
+    d.pos = std.f64.max(0.0, d.pos - d.count.to_f64())
+    d.count = frames.to_u64()
+    d.started = true
+    1
+}
+
+priv struct AudioQueue { bank_ready: bool }
+priv fn audio_queue() -> AudioQueue { AudioQueue { bank_ready: false } }
+
+priv fn sound_output_start(mut s: SoundStage) -> bool {
+    s.output = 1
+    true
+}
+
+priv fn sound_output_pause(mut _s: SoundStage) needs { SoundDevice } {
+    SoundDevice.flush()
+}
+
+priv fn sound_output_stop(mut s: SoundStage) needs { SoundDevice } {
+    SoundDevice.flush()
+    s.output = 0
+    s.quiet = true
+    s.master = 0.0
+    s.driver = audio_queue()
+}
+
+priv fn sound_output_write(mut s: SoundStage, menu: bool, biome: i32, speed: f64,
+                           night: f64, rainfall: f64) needs { SoundAssets } {
+    let pages = SoundDevice.needed(SOUND_PAGES.to_u32(), SOUND_FRAMES.to_u32(), SOUND_HZ)
+    for _ in 0..std.num.min(pages.to_u64(), SOUND_PAGES) {
+        let bytes: [u8; 2400] = [0; 2400]
+        sound_block(mut s, mut bytes, menu, biome, speed, night, rainfall)
+        SoundDevice.write(bytes, SOUND_HZ)
+    }
+}
+
+/// While the optional bank loads, the same procedural voices as an offline
+/// install remain available. Let sound_prime retry once when the bank arrives.
+priv fn sound_can_mix(mut s: SoundStage) -> bool needs { SoundDevice } {
+    let state = SoundDevice.ready()
+    if state == 0 { return false }
+    if state == 2 && !s.driver.bank_ready {
+        s.driver.bank_ready = true
+        s.loaded = false
+        s.score.failed = [false; 7]
+    }
+    true
+}

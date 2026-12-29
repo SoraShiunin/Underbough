@@ -109,10 +109,10 @@ pub extern service GLDevice {
     fn colors(n: i32, ty: u32, stride: i32, @ptr data: [f32]) = "glColorPointer"
     fn normals(ty: u32, stride: i32, @ptr data: [f32]) = "glNormalPointer"
     // A bound VBO changes the final pointer argument to an offset in bytes.
-    fn positions_vbo(n: i32, ty: u32, stride: i32, offset: u64) = "glVertexPointer"
-    fn coordinates_vbo(n: i32, ty: u32, stride: i32, offset: u64) = "glTexCoordPointer"
-    fn colors_vbo(n: i32, ty: u32, stride: i32, offset: u64) = "glColorPointer"
-    fn normals_vbo(ty: u32, stride: i32, offset: u64) = "glNormalPointer"
+    fn positions_vbo(n: i32, ty: u32, stride: i32, offset: std.ffi.CSize) = "glVertexPointer"
+    fn coordinates_vbo(n: i32, ty: u32, stride: i32, offset: std.ffi.CSize) = "glTexCoordPointer"
+    fn colors_vbo(n: i32, ty: u32, stride: i32, offset: std.ffi.CSize) = "glColorPointer"
+    fn normals_vbo(ty: u32, stride: i32, offset: std.ffi.CSize) = "glNormalPointer"
     fn is_buffer(handle: u32) -> u8 = "glIsBuffer"
     fn new_buffers(count: i32, @ptr mut names: [u32]) = "glGenBuffers"
     fn delete_buffers(count: i32, @ptr names: [u32]) = "glDeleteBuffers"
@@ -502,17 +502,17 @@ priv fn gl_draw_buffer(handle: u32, shadow: bool, lit: bool, textured: bool) nee
     if size > 0 && size%(stride*3) == 0 {
         gl_mesh_arrays(shadow,lit,textured,true)
         if shadow {
-            GLDevice.positions_vbo(3,GL_FLOAT,12,0)
+            GLDevice.positions_vbo(3,GL_FLOAT,12,std.ffi.CSize.from_u64(0))
         } else if GL_PACK_STATIC {
-            GLDevice.positions_vbo(3,GL_FLOAT,32,0)
-            if lit { GLDevice.normals_vbo(GL_SHORT,32,12) }
-            GLDevice.colors_vbo(4,GL_UNSIGNED_BYTE,32,20)
-            if textured { GLDevice.coordinates_vbo(2,GL_FLOAT,32,24) }
+            GLDevice.positions_vbo(3,GL_FLOAT,32,std.ffi.CSize.from_u64(0))
+            if lit { GLDevice.normals_vbo(GL_SHORT,32,std.ffi.CSize.from_u64(12)) }
+            GLDevice.colors_vbo(4,GL_UNSIGNED_BYTE,32,std.ffi.CSize.from_u64(20))
+            if textured { GLDevice.coordinates_vbo(2,GL_FLOAT,32,std.ffi.CSize.from_u64(24)) }
         } else {
-            if textured { GLDevice.coordinates_vbo(2,GL_FLOAT,48,0) }
-            GLDevice.colors_vbo(4,GL_FLOAT,48,8)
-            if lit { GLDevice.normals_vbo(GL_FLOAT,48,24) }
-            GLDevice.positions_vbo(3,GL_FLOAT,48,36)
+            if textured { GLDevice.coordinates_vbo(2,GL_FLOAT,48,std.ffi.CSize.from_u64(0)) }
+            GLDevice.colors_vbo(4,GL_FLOAT,48,std.ffi.CSize.from_u64(8))
+            if lit { GLDevice.normals_vbo(GL_FLOAT,48,std.ffi.CSize.from_u64(24)) }
+            GLDevice.positions_vbo(3,GL_FLOAT,48,std.ffi.CSize.from_u64(36))
         }
         GLDevice.arrays(GL_TRIANGLES,0,size/stride)
         gl_mesh_arrays(shadow,lit,textured,false)

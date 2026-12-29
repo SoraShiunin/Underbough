@@ -301,11 +301,6 @@ pub struct DailyTable {
     pub difficulty: i32
 }
 
-priv fn league_table_file(board: DailyTable, folder: str) -> str {
-    let kind = if board.trial { "trial" } else { "endless" }
-    std.path.join(folder, "daily-$kind-${board.difficulty}.scores")
-}
-
 priv fn league_insert(mut board: DailyTable, distance: f64, seconds: f64) -> i32 {
     if valid_score(distance, seconds) == 0 { return 0 }
     let trial: i32 = if board.trial { 1 } else { 0 }
@@ -325,50 +320,6 @@ priv fn league_insert(mut board: DailyTable, distance: f64, seconds: f64) -> i32
     j.to_i32() + 1
 }
 
-/// Keep one five-place board per competition and difficulty. A new seed
-/// starts empty without overwriting yesterday's data until a score arrives.
-pub fn daily_load(folder: str, seed: u32, trial: bool, difficulty: i32) -> DailyTable needs { std.sys.Fs } {
-    let board = DailyTable { seed: seed, trial: trial, difficulty: difficulty }
-    if folder.is_empty() { return board }
-    let path = league_table_file(board, folder)
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? std.bytes.Bytes.new()
-    if bytes.is_empty() { return board }
-    let data = bytes.to_str() ?? ""
-    let lines = data.lines()
-    if lines.len() < 2 || lines.len() > 6 || lines[0] != "UBD1 $seed" { return board }
-    for i in 1..lines.len() {
-        let row = lines[i].split(" ")
-        if row.len() != 2 { continue }
-        let d = std.num.parse_f64(row[0]) ?? 0.0
-        let t = std.num.parse_f64(row[1]) ?? 0.0
-        let _ = league_insert(mut board, d, t)
-    }
-    board.saved = board.count > 0
-    board
-}
-
-priv fn league_store(board: DailyTable, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let data = "UBD1 ${board.seed}"
-    for i in 0..board.count.to_u64() {
-        data.push("\n${board.distances[i]} ${board.times[i]}")
-    }
-    std.sys.Fs.make_dir_all(folder)?
-    std.sys.Fs.write(league_table_file(board, folder), std.bytes.of_str(data))?
-}
-
-/// Return a one-based place, or zero when the result missed the table.
-/// Display the in-memory result even if the storage device is unavailable.
-pub fn daily_submit(mut table: DailyTable, folder: str, distance: f64, seconds: f64) -> i32 needs { std.sys.Fs } {
-    let place = league_insert(mut table, distance, seconds)
-    if place == 0 { return 0 }
-    table.saved = false
-    if !folder.is_empty() {
-        let status = try league_store(table, folder)
-        table.saved = status.is_ok()
-    }
-    place
-}
-
 test "league Lisbon midnight and daylight changes agree with the daily rotation" {
     assert daily_utc_seed(2026, 3, 28, 23) == daily_seed(2026, 3, 28)
     assert daily_utc_seed(2026, 3, 29, 22) == daily_seed(2026, 3, 29)
@@ -378,28 +329,6 @@ test "league Lisbon midnight and daylight changes agree with the daily rotation"
     assert daily_utc_seed(2026, 10, 24, 23) == daily_seed(2026, 10, 25)
     assert daily_utc_seed(2026, 10, 25, 23) == daily_seed(2026, 10, 25)
     assert daily_utc_endless_seed(2026, 12, 31, 23) == daily_endless_seed(2026, 12, 31)
-}
-
-test "league boards keep five finishes per mode and seed" {
-    provide { std.sys.MemFs } {
-        let folder = "ranked"
-        let board = daily_load(folder, 137, true, 1)
-        for i in 0..6 {
-            assert daily_submit(mut board, folder, LEAGUE_END, 45.0 - i.to_f64()) == 1
-        }
-        assert board.saved && board.count == 5
-        let restored = daily_load(folder, 137, true, 1)
-        assert restored.count == 5 && restored.times[0] == 40.0 && restored.times[4] == 44.0
-        assert daily_load(folder, 138, true, 1).count == 0
-        assert daily_load(folder, 137, true, 2).count == 0
-        let other = daily_load(folder, 137, false, 1)
-        assert other.count == 0
-        assert daily_submit(mut other, "", 300.0, 60.0) == 1
-        assert daily_submit(mut other, "", 310.0, 70.0) == 1
-        assert daily_submit(mut other, "", 310.0, 65.0) == 1
-        assert daily_submit(mut other, "", 999.0, 0.0) == 0
-        assert !other.saved && other.count == 3 && daily_load(folder, 137, false, 1).count == 0
-    }
 }
 
 test "league rivals take a missed mouth onto the correctly seeded lower trail" {

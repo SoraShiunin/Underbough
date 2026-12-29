@@ -1,4 +1,4 @@
-# Generated native programs, packages and compiler state
+# Generated programs, packages and compiler state
 .blood/
 /build/
 /dist/
@@ -9,6 +9,7 @@
 *.lib
 *.exp
 *.so
+*.wasm
 *.apk
 *.aab
 *.idsig

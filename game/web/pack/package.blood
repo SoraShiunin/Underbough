@@ -1,0 +1,4 @@
+Package {
+    name: "webpack"
+    entry: "webpack.main"
+}

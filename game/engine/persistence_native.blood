@@ -1,0 +1,245 @@
+/// Operating-system save I/O for desktop and Android. The codecs live
+/// with the game and are shared with the web storage adapter.
+namespace underbough
+
+pub bundle SaveStore = { std.sys.Fs }
+priv const HAS_LOCAL_ROOMS: bool = true
+priv const CAN_CLOSE_WINDOW: bool = true
+
+priv fn profile_read_file(mut p: Profile, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,PROFILE_SIZE)?
+    profile_unpack(mut p,bytes.view_of())
+}
+
+priv fn profile_open_folder(folder: str) -> Profile needs { std.sys.Fs } {
+    let p = profile_new()
+    if !folder.is_empty() {
+        p.folder = folder.clone()
+        let file = std.path.join(folder,"profile.ub")
+        let _ = profile_read_file(mut p,file) ?? false
+    }
+    p
+}
+
+/// Merge concurrent high-water marks only into the save image. A second
+/// window unlocking a landscape must not reorder the player's active ride.
+priv fn profile_commit(p: Profile) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if p.folder.is_empty() { return false }
+    std.sys.Fs.make_dir_all(p.folder)?
+    let path = std.path.join(p.folder,"profile.ub")
+    let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    let b = p.book.clone()
+    let marks = p.marks.clone()
+    let enamels = p.enamels
+    if std.sys.Fs.exists(path)? {
+        let prior = profile_new()
+        if !profile_read_file(mut prior,path)? { return false }
+        let change = if p.touched & 0x20000 != 0 { -2 } else { -1 }
+        for i in 0..REGIONS {
+            if p.touched & (1 << i.to_u32()) != 0 { prior.book[ENABLED+i] = b[ENABLED+i] }
+            marks[i] |= prior.marks[i]
+        }
+        enamels |= prior.enamels
+        let before = prior.book[1]
+        if !available(prior.book,before) {
+            if enabled_count(prior.book) == 0 { prior.book[ENABLED+before.to_u64()] = 1.0 }
+            prior.book[1] = first_enabled(prior.book)
+        }
+        if merge_book(mut b,prior.book,change) < 0 { return false }
+    }
+    let bytes = profile_pack(b,p.prefs,marks,enamels)
+    std.sys.Fs.write_atomic(path,bytes.view_of())?
+    true
+}
+
+pub fn profile_store(mut p: Profile) -> bool needs { std.sys.Fs } {
+    if p.folder.is_empty() { return false }
+    let ok = profile_commit(p) ?? false
+    if ok {
+        p.book[3] = 0.0
+        p.touched = 0
+        p.retry_at = 0.0
+    } else {
+        p.retry_at = p.book[3] + 15.0
+    }
+    ok
+}
+
+test "native profile checkpoints retain progress from other windows" {
+    provide { std.sys.MemFs } {
+        let p = profile_new()
+        assert !profile_store(mut p)
+        p.folder = "/appdata/Safirey/Underbough"
+        let file = std.path.join(p.folder,"profile.ub")
+        assert profile_gain(mut p,0,1000.0) == 3
+        p.enamels = 1
+        p.marks[0] = 3
+        assert profile_store(mut p) && p.book[3] == 0.0
+        let q = profile_new()
+        q.folder = p.folder.clone()
+        q.marks[0] = 4
+        assert profile_gain(mut q,0,18.5) == 2
+        assert profile_store(mut q)
+        assert q.book[0] == 1.0
+        assert (profile_read_file(mut q,file) ?? false)
+        assert q.book[0] == 2.0 && q.enamels == 1 && q.marks[0] == 7
+        let broken: [u8; 3] = [1,2,3]
+        assert (try std.sys.Fs.write_atomic(file,broken)).is_ok()
+        assert !profile_store(mut p)
+        assert !(profile_read_file(mut q,file) ?? false)
+    }
+}
+
+priv fn log_path(folder: str, turn: u64) -> str {
+    std.path.join(folder, if turn % 2 == 1 { "ride-a.ub" } else { "ride-b.ub" })
+}
+
+pub fn race_log_load(folder: str) -> RaceLog needs { std.sys.Fs } {
+    let log = race_log_new()
+    if !folder.is_empty() {
+        for i in 0..2 {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(log_path(folder, i), LOG_BYTES) ?? std.bytes.Bytes.new()
+            let _ = log_unpack(mut log, bytes.view_of())
+        }
+    }
+    log
+}
+
+priv fn write_native_log(folder: str, log: RaceLog) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder.is_empty() || !log.has_best { return false }
+    let bytes = log_encode(log.best, log.generation)
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic(log_path(folder, log.generation), bytes.view_of())?
+    true
+}
+
+priv fn log_write(folder: str, log: RaceLog) -> bool needs { SaveStore } {
+    write_native_log(folder,log) ?? false
+}
+
+test "native race log restores previous intact splits after damaged save" {
+    provide { std.sys.MemFs } {
+        let folder = "trial"
+        let log = race_log_new()
+        race_log_start(mut log, 7, 3, false)
+        race_log_tick(mut log, 40.0, 1100.0, 0.0, 0.0, 0, false, 1100.0)
+        assert race_log_finish(mut log, folder, true) && !log.save_failed
+        let loaded = race_log_load(folder)
+        assert loaded.has_best && loaded.best_seed == 7 && loaded.best.fade.len() == 641
+        race_log_start(mut loaded, 7, 3, false)
+        race_log_tick(mut loaded, 35.0, 1100.0, 0.0, 0.0, 0, false, 1100.0)
+        assert race_log_finish(mut loaded, folder, true) && !loaded.save_failed
+        assert race_log_load(folder).best_time == 35.0
+        let bytes = log_encode(loaded.best, loaded.generation)
+        let damaged = bytes.into_vec()
+        damaged[6] = 9
+        std.sys.Fs.write_atomic(log_path(folder, loaded.generation), damaged)?
+        let prior = race_log_load(folder)
+        assert prior.best_time == 40.0 && prior.best.times.len() == 11
+        assert !log_unpack(mut prior, damaged[..3])
+        assert !log_unpack(mut prior, damaged)
+    }
+}
+
+priv fn league_table_file(board: DailyTable, folder: str) -> str {
+    let kind = if board.trial { "trial" } else { "endless" }
+    std.path.join(folder, "daily-$kind-${board.difficulty}.scores")
+}
+
+/// Keep one five-place board per competition and difficulty. A new seed
+/// starts empty without overwriting yesterday's data until a score arrives.
+pub fn daily_load(folder: str, seed: u32, trial: bool, difficulty: i32) -> DailyTable needs { std.sys.Fs } {
+    let board = DailyTable { seed: seed, trial: trial, difficulty: difficulty }
+    if folder.is_empty() { return board }
+    let path = league_table_file(board, folder)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? std.bytes.Bytes.new()
+    if bytes.is_empty() { return board }
+    let data = bytes.to_str() ?? ""
+    let lines = data.lines()
+    if lines.len() < 2 || lines.len() > 6 || lines[0] != "UBD1 $seed" { return board }
+    for i in 1..lines.len() {
+        let row = lines[i].split(" ")
+        if row.len() != 2 { continue }
+        let d = std.num.parse_f64(row[0]) ?? 0.0
+        let t = std.num.parse_f64(row[1]) ?? 0.0
+        let _ = league_insert(mut board, d, t)
+    }
+    board.saved = board.count > 0
+    board
+}
+
+priv fn league_store(board: DailyTable, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = "UBD1 ${board.seed}"
+    for i in 0..board.count.to_u64() {
+        data.push("\n${board.distances[i]} ${board.times[i]}")
+    }
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write(league_table_file(board, folder), std.bytes.of_str(data))?
+}
+
+/// Return a one-based place, or zero when the result missed the table.
+/// Display the in-memory result even if the storage device is unavailable.
+pub fn daily_submit(mut table: DailyTable, folder: str, distance: f64, seconds: f64) -> i32 needs { std.sys.Fs } {
+    let place = league_insert(mut table, distance, seconds)
+    if place == 0 { return 0 }
+    table.saved = false
+    if !folder.is_empty() {
+        let status = try league_store(table, folder)
+        table.saved = status.is_ok()
+    }
+    place
+}
+
+test "league boards keep five finishes per mode and seed" {
+    provide { std.sys.MemFs } {
+        let folder = "ranked"
+        let board = daily_load(folder, 137, true, 1)
+        for i in 0..6 {
+            assert daily_submit(mut board, folder, LEAGUE_END, 45.0 - i.to_f64()) == 1
+        }
+        assert board.saved && board.count == 5
+        let restored = daily_load(folder, 137, true, 1)
+        assert restored.count == 5 && restored.times[0] == 40.0 && restored.times[4] == 44.0
+        assert daily_load(folder, 138, true, 1).count == 0
+        assert daily_load(folder, 137, true, 2).count == 0
+        let other = daily_load(folder, 137, false, 1)
+        assert other.count == 0
+        assert daily_submit(mut other, "", 300.0, 60.0) == 1
+        assert daily_submit(mut other, "", 310.0, 70.0) == 1
+        assert daily_submit(mut other, "", 310.0, 65.0) == 1
+        assert daily_submit(mut other, "", 999.0, 0.0) == 0
+        assert !other.saved && other.count == 3 && daily_load(folder, 137, false, 1).count == 0
+    }
+}
+
+test "native race log clocks, layer identity and ghost capture across a hollow" {
+    provide { std.sys.MemFs } {
+        let log = race_log_load("")
+        race_log_start(mut log, 137, 3, false)
+        race_log_tick(mut log, 20.0, 400.0, -0.5, 0.0, 0, false, 400.0)
+        race_log_tick(mut log, 20.75, 413.0, 0.0, 0.0, 0, true, 400.0)
+        race_log_layer(mut log, 9001)
+        race_log_tick(mut log, 20.8125, 414.0, 0.0, 0.0, 1, false, 9.0)
+        race_log_tick(mut log, 55.02, 1100.0, -0.5, 0.0, 1, false, 695.0)
+        assert race_log_finish(mut log, "", true)
+        assert !log.save_failed && log.best_time == 55.02
+        assert log.best.times.len() == 11 && log.best.times[0] == 5.0
+        assert log.best.fade.len() == 882 && log.best.offsets[1] == 405.0
+        let pos: [f64; 5] = [0.0; 5]
+        race_log_start(mut log, 137, 3, true)
+        race_log_tick(mut log, 10.0, 190.0, 0.0, 0.0, 0, false, 190.0)
+        assert race_log_pose(log, mut pos) && pos[0] == 200.0 && pos[4] == 10.0
+        race_log_tick(mut log, 20.375, 405.0, 0.0, 0.0, 0, true, 399.0)
+        assert !race_log_pose(log, mut pos) && pos[3] == 0.0
+        race_log_layer(mut log, 8888)
+        race_log_tick(mut log, 30.0, 590.0, 0.0, 0.0, 1, false, 185.0)
+        assert !race_log_pose(log, mut pos) && pos[4] > 4.0
+        race_log_layer(mut log, 9001)
+        assert race_log_pose(log, mut pos) && pos[0] > 189.0 && pos[0] < 198.0
+        race_log_tick(mut log, 60.0, 1100.0, 0.0, 0.0, 1, false, 695.0)
+        assert !race_log_finish(mut log, "", true) && log.best_time == 55.02
+        race_log_start(mut log, 137, 2, true)
+        assert !race_log_pose(log, mut pos)
+    }
+}

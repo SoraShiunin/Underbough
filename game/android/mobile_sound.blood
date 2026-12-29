@@ -310,3 +310,6 @@ test "Android audio keeps stereo sign and seam interpolation" {
     assert q.pending == 1200 && q.page[0] == -12384 && q.page[1] == 8383
     assert q.page[2] == -32768 && q.page[3] == 32767
 }
+
+/// Realtime readiness is handled by the platform output device itself.
+priv fn sound_can_mix(mut _s: SoundStage) -> bool { true }

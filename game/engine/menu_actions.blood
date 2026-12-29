@@ -275,8 +275,10 @@ priv fn ui_move(mut u: Menu, rows: [UiZone], direction: i32) {
 
 pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
                    key: i32, dt: f64) -> i32 {
-    let first = u.previous != u.page
-    if first {
+    let changed = u.previous != u.page
+    // A key can open the pause menu before the last riding pointer was sampled.
+    let first = changed || u.age <= 0.0
+    if changed {
         let page = u.page
         ui_enter(mut u,page)
     }
