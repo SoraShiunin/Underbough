@@ -1,0 +1,152 @@
+/// Build the journal's offline glyph masks on Windows. The two static fonts
+/// are instances of the game's OFL Hanken Grotesk (600) and Fraunces (660,
+/// optical size 44). Only coverage pixels and pen advances leave this tool.
+namespace alphabet
+
+priv extern service Plate {
+    fn attach(@ptr font: [u8], size: u32, reserved: u64, @ptr mut count: [u32]) -> u64 = "AddFontMemResourceEx"
+    fn detach(object: u64) -> i32 = "RemoveFontMemResourceEx"
+    fn memory(screen: u64) -> u64 = "CreateCompatibleDC"
+    fn discard(dc: u64) -> i32 = "DeleteDC"
+    fn surface(dc: u64, @ptr info: [i32], mode: u32, @ptr mut out: [u64], section: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn remove(h: u64) -> i32 = "DeleteObject"
+    fn select(dc: u64, h: u64) -> u64 = "SelectObject"
+    fn font(height: i32, width: i32, direction: i32, orientation: i32, weight: i32,
+            italic: u32, underline: u32, strike: u32, charset: u32, outline: u32, clip: u32,
+            quality: u32, pitch: u32, face: std.ffi.CStr) -> u64 = "CreateFontA"
+    fn family(dc: u64, size: i32, @ptr mut name: [u8]) -> i32 = "GetTextFaceA"
+    fn fill(dc: u64, x: i32, y: i32, w: i32, h: i32, op: u32) -> i32 = "PatBlt"
+    fn mode(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn ink(dc: u64, rgb: u32) -> u32 = "SetTextColor"
+    fn draw(dc: u64, x: i32, y: i32, @ptr text: [u8], len: i32) -> i32 = "TextOutA"
+    fn measure(dc: u64, @ptr text: [u8], len: i32, @ptr mut extent: [i32]) -> i32 = "GetTextExtentPoint32A"
+    fn pixels(dc: u64, bitmap: u64, first: u32, count: u32, @ptr mut data: [u8],
+              @ptr mut info: [i32], mode: u32) -> i32 = "GetDIBits"
+}
+
+/// Render at four times the final pixel size. Store the measured advance in
+/// quarter pixels so the width used by a hit box matches the ink exactly.
+priv fn alphabet_row(dc: u64, font: [u8], serif: bool, mut metrics: [u8]) -> bool needs { Plate } {
+    if font.len() == 0 || font.len() > 4194304 { return false }
+    let count: [u32;1] = [0]
+    let resource = Plate.attach(font,font.len().to_u32(),0,mut count)
+    if resource == 0 { return false }
+    defer { let _ = Plate.detach(resource) }
+    if count[0] != 1 { return false }
+    let face = if serif {
+        Plate.font(-160,0,0,0,660,0,0,0,1,0,0,4,0,c"Fraunces")
+    } else {
+        Plate.font(-144,0,0,0,600,0,0,0,1,0,0,4,0,c"Hanken Grotesk")
+    }
+    if face == 0 { return false }
+    defer { let _ = Plate.remove(face) }
+    let prev = Plate.select(dc,face)
+    if prev == 0 { return false }
+    defer { let _ = Plate.select(dc,prev) }
+    let actual: [u8;64] = [0;64]
+    let expected = if serif { "Fraunces" } else { "Hanken Grotesk" }
+    // Fail closed on fallback to another installed font.
+    if Plate.family(dc,64,mut actual) <= 0 { return false }
+    for i in 0..expected.len() {
+        if actual[i] != expected.byte(i) { return false }
+    }
+    if actual[expected.len()] != 0 { return false }
+    let ch: [u8;1] = [32]
+    let extent: [i32;2] = [0,0]
+    let first: u64 = if serif { 96 } else { 0 }
+    for i in 0..95 {
+        let k = first+i
+        let left = (k%16).to_i32()*256
+        let top = (k/16).to_i32()*256
+        ch[0] = (32+i).to_u8()
+        if Plate.measure(dc,ch,1,mut extent) == 0 { return false }
+        if extent[0] < 1 || extent[0] > 208 || extent[1] > 256 { return false }
+        metrics[k] = extent[0].to_u8()
+        if i > 0 && Plate.draw(dc,left+32,top+(256-extent[1])/2,ch,1) == 0 { return false }
+    }
+    true
+}
+
+priv fn print_sheet(sans: [u8], serif: [u8], mut metrics: [u8]) -> Vec<u8> needs { Plate } {
+    let dc = Plate.memory(0)
+    if dc == 0 { return [] }
+    defer { let _ = Plate.discard(dc) }
+    let info: [i32;10] = [40,4096,-3072,2097153,0,0,0,0,0,0]
+    let bits: [u64;1] = [0]
+    let bitmap = Plate.surface(dc,info,0,mut bits,0,0)
+    if bitmap == 0 { return [] }
+    defer { let _ = Plate.remove(bitmap) }
+    let prev = Plate.select(dc,bitmap)
+    if prev == 0 { return [] }
+    let _ = Plate.fill(dc,0,0,4096,3072,0x42)
+    let _ = Plate.mode(dc,1)
+    let _ = Plate.ink(dc,0xffffff)
+    let valid = alphabet_row(dc,sans,false,mut metrics) && alphabet_row(dc,serif,true,mut metrics)
+    let _ = Plate.select(dc,prev)
+    if !valid { return [] }
+    let bytes = Vec.filled<u8>(4096*3072*4,0)
+    if Plate.pixels(dc,bitmap,0,3072,mut bytes,mut info,0) != 3072 { return [] }
+    let alpha = Vec.filled<u8>(1024*768,0)
+    let ink = Vec.filled<u32>(192,0)
+    for y in 0..768 {
+        for x in 0..1024 {
+            let first = (y*4096 + x)*16+1
+            let sum: u32 = 0
+            for row in 0..4 {
+                for col in 0..4 {
+                    sum += bytes[first+row*16384+col*4].to_u32()
+                }
+            }
+            if sum == 0 { continue }
+            // Do not publish a sheet with a clipped ink contour.
+            if x%64 < 3 || x%64 > 60 || y%64 < 3 || y%64 > 60 { return [] }
+            ink[(y/64)*16+x/64] += 1
+            alpha[y*1024+x] = ((sum+8)/16).to_u8()
+        }
+    }
+    for i in 0..192 {
+        if i%96 != 0 && i%96 != 95 && ink[i] == 0 { return [] }
+    }
+    alpha
+}
+
+/// UAF1. Header, 192 advance bytes, then runs of transparent or literal
+/// coverage. A run's low seven bits are its length minus one.
+priv fn encode(metrics: [u8], alpha: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [85,65,70,1]
+    for value in metrics { out.push(value) }
+    let at: u64 = 0
+    while at < alpha.len() {
+        let ink = alpha[at] != 0
+        let end = at+1
+        while end < alpha.len() && end-at < 128 && (alpha[end] != 0) == ink { end += 1 }
+        let marker: u8 = if ink { 128 } else { 0 }
+        out.push(marker | (end-at-1).to_u8())
+        if ink {
+            for i in at..end { out.push(alpha[i]) }
+        }
+        at = end
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, Plate } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("Pass HankenGrotesk.ttf Fraunces.ttf journal.uaf")
+            return 2
+        }
+        let sans = std.sys.Fs.read(args[0])?
+        let serif = std.sys.Fs.read(args[1])?
+        let metrics: [u8;192] = [88;192]
+        let alpha = print_sheet(sans,serif,mut metrics)
+        if alpha.is_empty() {
+            std.sys.Stdio.eprintln("Unable to rasterize both OFL alphabets")
+            return 1
+        }
+        let archive = encode(metrics,alpha)
+        std.sys.Fs.write(args[2],archive)?
+        0
+    }
+}

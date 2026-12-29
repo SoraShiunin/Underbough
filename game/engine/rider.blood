@@ -42,7 +42,6 @@ priv fn narrow(x: f64) -> f64 {
 
 /// Start, restart or rebase a single rider after entering a hollow.
 /// Competition saves rely on f32 controls and f32 working velocities.
-@export("ub_start")
 pub fn start(mut s: [f64], explore: i32, z: f64, x: f64, vx: f64,
              speed: f64, limit: f64, roll: f64) -> i32 {
     if s.len() != RIDER || (explore != 0 && explore != 1) { return -1 }
@@ -65,7 +64,6 @@ pub fn start(mut s: [f64], explore: i32, z: f64, x: f64, vx: f64,
     0
 }
 
-@export("ub_signals")
 pub fn drain(mut s: [f64]) -> i32 {
     if s.len() != RIDER { return -1 }
     let bits = s[SIGNALS].to_i32()
@@ -111,7 +109,6 @@ priv fn contact(mut s: [f64], kind: i32, spring: f64, dirt: f64, water: f64) {
     }
 }
 
-@export("ub_contact")
 pub fn hit(mut s: [f64], kind: i32, spring: f64, dirt: f64, water: f64) -> i32 {
     if s.len() != RIDER || !spring.is_finite() || !dirt.is_finite() || !water.is_finite() { return -1 }
     contact(mut s, kind, spring, dirt, water)
@@ -181,14 +178,12 @@ priv fn run_race(mut s: [f64], dt: f32, axis: f32, gas: f32) {
     }
 }
 
-@export("ub_race")
 pub fn race(mut s: [f64], dt: f32, axis: f32, gas: f32) -> i32 {
     if s.len() != RIDER || s[EXPLORE] != 0.0 { return -1 }
     run_race(mut s, dt, axis, gas)
     0
 }
 
-@export("ub_steer")
 pub fn steering(x: f64, curve: f64, speed: f64, hop: f64) -> f64 {
     steer_at(x,curve,speed,hop)
 }

@@ -16,7 +16,6 @@ priv fn norm(x: f64, z: f64) -> f64 {
     (a * a + b * b).sqrt() * m
 }
 
-@export("ub_drop")
 pub fn drop_in(mut d: [f64], speed: f64, lateral: f64) -> i32 {
     if d.len() != SHAFT || !speed.is_finite() || !lateral.is_finite() { return -1 }
     d[3] = (d[10] * speed + d[9] * lateral) * 0.58
@@ -65,7 +64,6 @@ priv fn wall_response(mut d: [f64], depth: f64) {
     }
 }
 
-@export("ub_fall")
 pub fn fall(mut d: [f64], dt: f64, steer: f64, gas: f64) -> i32 {
     if d.len() != SHAFT || !(dt > 0.0 && dt <= 0.25) || !steer.is_finite() || !gas.is_finite() { return -1 }
     d[17] += dt
@@ -94,7 +92,6 @@ pub fn fall(mut d: [f64], dt: f64, steer: f64, gas: f64) -> i32 {
     0
 }
 
-@export("ub_catch")
 pub fn land(mut d: [f64], tread_height: f64) -> i32 {
     if d.len() != SHAFT || !tread_height.is_finite() { return -1 }
     if d[1] > tread_height { return 0 }

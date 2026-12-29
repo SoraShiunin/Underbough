@@ -31,7 +31,6 @@ priv fn ride_slope(profile: [f64], plan: [f64], land: [f64], z: f64,
 }
 
 @budget(max_heap_allocs: 0)
-@export("ub_route_steer")
 pub fn route_steer(profile: [f64], plan: [f64], land: [f64], z: f64, offset: f64,
                    theta: f64, span: f64, seam: f64, axis: f64, speed: f64, hop: f64) -> f64 {
     if hop > 0.0 || profile.len() != 15 { return steer_at(axis, 0.0, speed, hop) }

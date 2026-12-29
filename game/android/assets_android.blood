@@ -1,0 +1,118 @@
+/// The asset manager is borrowed from ANativeActivity for the duration of a
+/// session. Each request opens its own handle. Nothing survives activity
+/// replacement and paths are resolved only inside the APK's assets tree.
+namespace underbough
+
+pub extern service AssetNDK {
+    fn open(manager: u64, @ptr name: [u8], mode: i32) -> u64 = "AAssetManager_open"
+    fn close(asset: u64) = "AAsset_close"
+    fn length(asset: u64) -> i64 = "AAsset_getLength64"
+    fn read(asset: u64, @ptr mut out: [u8], count: u64) -> i32 = "AAsset_read"
+    fn create(asset: u64, @ptr mut out: [u64]) -> i32 = "AImageDecoder_createFromAAsset"
+    fn delete(decoder: u64) = "AImageDecoder_delete"
+    fn header(decoder: u64) -> u64 = "AImageDecoder_getHeaderInfo"
+    fn width(header: u64) -> i32 = "AImageDecoderHeaderInfo_getWidth"
+    fn height(header: u64) -> i32 = "AImageDecoderHeaderInfo_getHeight"
+    fn format(decoder: u64, bitmap: i32) -> i32 = "AImageDecoder_setAndroidBitmapFormat"
+    fn straight(decoder: u64, required: bool) -> i32 = "AImageDecoder_setUnpremultipliedRequired"
+    fn decode(decoder: u64, @ptr mut out: [u8], stride: u64, count: u64) -> i32 = "AImageDecoder_decodeImage"
+}
+
+pub service ImageHost {
+    fn bytes(path: str) -> Vec<u8>
+    fn image(path: str, mut w: i32, mut h: i32) -> Vec<u8>
+}
+
+/// Normalize paths shared with the desktop working directory. Android's
+/// AAssetManager expects UTF-8 paths relative to assets without a leading slash.
+priv fn asset_name(path: str) -> Vec<u8> {
+    if path.is_empty() || path.len() > 4096 { return [] }
+    let text = path.replace("\\", "/")
+    let skip: u64 = if text.starts_with("../assets/") { 10 }
+        else if text.starts_with("./assets/") { 9 }
+        else if text.starts_with("assets/") { 7 }
+        else if text.starts_with("./") { 2 }
+        else { 0 }
+    let name = text[skip..text.len()].clone()
+    if name.is_empty() || name.starts_with("/") || name.contains(":") { return [] }
+    for segment in name.split("/") {
+        if segment.is_empty() || segment == "." || segment == ".." { return [] }
+    }
+    let bytes = std.bytes.of_str(name)
+    if bytes.contains(0) { return [] }
+    bytes.push(0)
+    bytes
+}
+
+/// Read compressed entries as well as directly mapped files. A successful
+/// short read is legal, but truncated music and font data must never escape.
+priv fn asset_bytes(manager: u64, path: str) -> Vec<u8> needs { AssetNDK } {
+    let name = asset_name(path)
+    if manager == 0 || name.is_empty() { return [] }
+    let asset = AssetNDK.open(manager, name, 2)
+    if asset == 0 { return [] }
+    defer AssetNDK.close(asset)
+    let size = AssetNDK.length(asset)
+    if size <= 0 || size > 67108864 { return [] }
+    let n = size.to_u64()
+    let data = Vec.filled<u8>(n, 0)
+    let done: u64 = 0
+    while done < n {
+        let got = AssetNDK.read(asset, mut data.items.slice_mut(done, n), n - done)
+        if got <= 0 || got.to_u64() > n - done { return [] }
+        done += got.to_u64()
+    }
+    data
+}
+
+/// AImageDecoder (Android 11+) decodes WebP, JPEG and PNG directly from
+/// the asset. Require straight alpha for the GL menu compositing pass.
+priv fn asset_image(manager: u64, path: str, mut w: i32, mut h: i32) -> Vec<u8> needs { AssetNDK } {
+    w = 0
+    h = 0
+    let name = asset_name(path)
+    if manager == 0 || name.is_empty() { return [] }
+    let asset = AssetNDK.open(manager, name, 1)
+    if asset == 0 { return [] }
+    defer AssetNDK.close(asset)
+    let out: Vec<u64> = [0]
+    if AssetNDK.create(asset, mut out) != 0 || out[0] == 0 { return [] }
+    let decoder = out[0]
+    defer AssetNDK.delete(decoder)
+    let info = AssetNDK.header(decoder)
+    if info == 0 { return [] }
+    let width = AssetNDK.width(info)
+    let height = AssetNDK.height(info)
+    if width <= 0 || height <= 0 || width > 4096 || height > 4096 { return [] }
+    if AssetNDK.format(decoder, 1) != 0 || AssetNDK.straight(decoder, true) != 0 { return [] }
+    let stride = width.to_u64() * 4
+    let n = stride * height.to_u64()
+    let rgba = Vec.filled<u8>(n, 0)
+    if AssetNDK.decode(decoder, mut rgba, stride, n) != 0 { return [] }
+    w = width
+    h = height
+    rgba
+}
+
+pub layer ApkImages(manager: u64): ImageHost needs { AssetNDK } {
+    fn bytes(path: str) -> Vec<u8> { asset_bytes(manager, path) }
+    fn image(path: str, mut w: i32, mut h: i32) -> Vec<u8> { asset_image(manager, path, mut w, mut h) }
+}
+
+pub fn apk_bytes(path: str) -> Vec<u8> needs { ImageHost } {
+    ImageHost.bytes(path)
+}
+
+pub fn load_rgba(path: str, mut w: i32, mut h: i32) -> Vec<u8> needs { ImageHost } {
+    ImageHost.image(path, mut w, mut h)
+}
+
+test "APK paths are relative to the assets tree" {
+    let expected = asset_name("type/journal.uaf")
+    assert expected.len() == 17 && expected[16] == 0
+    assert asset_name("../assets/type/journal.uaf") == expected
+    assert asset_name("assets\\type\\journal.uaf") == expected
+    assert asset_name("assets/../file").is_empty()
+    assert asset_name("/data/local").is_empty()
+    assert asset_name("assets/").is_empty()
+}

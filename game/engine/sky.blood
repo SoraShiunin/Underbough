@@ -13,27 +13,12 @@ priv fn spell(seed: u32, cycle: f64) -> (f64, f64, f64) {
     (start_time, end, 0.70 + 0.12 * random(mut rng))
 }
 
-@export("ub_storm")
-pub fn storm(mut out: [f64], seed: u32, cycle: f64) -> i32 {
-    if out.len() != 3 || !cycle.is_finite() || cycle < -1.0 { return -1 }
-    let (a, b, power) = spell(seed, cycle)
-    out[0] = a
-    out[1] = b
-    out[2] = power
-    0
-}
-
 priv fn shower(time: f64, seed: u32) -> f64 {
     let cycle = (time / RAIN_CYCLE).floor()
     let phase = time - cycle * RAIN_CYCLE
     let (a, b, power) = spell(seed, cycle)
     if phase <= a || phase >= b { return 0.0 }
     power * smooth(a, a + 4.0, phase) * (1.0 - smooth(b - 5.0, b, phase))
-}
-
-@export("ub_rain")
-pub fn rain(time: f64, seed: u32) -> f64 {
-    shower(std.f64.max(0.0, finite(time, 0.0)), seed)
 }
 
 priv fn wetness(mut out: [f64], time: f64, seed: u32, wet: f64) {
@@ -54,14 +39,6 @@ priv fn canopy(mut out: [f64], distance: f64, wet: f64) {
     let clearing = smooth(6.0, 72.0, t) * (1.0 - smooth(255.0, 455.0, t))
     out[2] = opening * (1.0 - 0.83 * wet)
     out[3] = std.f64.max(0.78 - 0.68 * clearing, wet * 0.94)
-}
-
-@export("ub_moisture")
-pub fn moisture(mut out: [f64], time: f64, distance: f64, seed: u32, wet: f64) -> i32 {
-    if out.len() != SKY || !time.is_finite() || !distance.is_finite() || !wet.is_finite() { return -1 }
-    wetness(mut out, std.f64.max(0.0, time), seed, wet)
-    canopy(mut out, distance, wet)
-    0
 }
 
 priv fn palette(mut out: [f64], t: f64) {
@@ -98,7 +75,6 @@ priv fn direction_z(x: f64, y: f64) -> f64 {
     std.f64.max(0.02, 1.0 - x * x - y * y).sqrt()
 }
 
-@export("ub_weather")
 pub fn weather(mut out: [f64], time: f64, distance: f64, seed: u32, fixed: i32,
                solar_time: f64) -> i32 {
     if out.len() != SKY || !time.is_finite() || !distance.is_finite() || !solar_time.is_finite() { return -1 }

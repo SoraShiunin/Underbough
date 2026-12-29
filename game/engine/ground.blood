@@ -1,0 +1,453 @@
+/// Continuous terrain in route coordinates. Both levels of detail keep
+/// the same cross section at cell edges, including any interrupted throat.
+namespace underbough
+
+// Each side has twelve tread lanes, closely spaced shoreline samples and
+// a shelf that spans the far plane. The two sides split at hollow mouths.
+priv const GROUND_TREAD: u64 = 12
+priv const GROUND_LANES: u64 = 37
+priv const GROUND_INNER: [f64; 13] = [
+    0.0, 0.52, 1.07, 1.63, 2.19, 2.79, 3.43, 3.99, 4.45, 4.90, 5.32, 5.82, 6.40
+]
+priv const GROUND_OUTER: [f64; 12] = [
+    38.0, 47.0, 59.0, 76.0, 99.0, 130.0, 173.0, 226.0, 292.0, 374.0, 468.0, 580.0
+]
+
+// Tread, weathered margin, soil, outcrop and stream. These are albedo
+// swatches before tile modulation, sunlight and atmosphere.
+priv const GROUND_TONES: [u32; 85] = [
+    0xdd8549, 0x834328, 0x657733, 0x685340, 0x408d89,
+    0xb9a664, 0x687a3a, 0x608531, 0x6f784c, 0x48a794,
+    0xe7c68a, 0xaa884a, 0x9ca849, 0x88816a, 0x58999a,
+    0xb8b8b2, 0x85897d, 0x939b65, 0x808694, 0x4a879c,
+    0xdd914e, 0xbd5724, 0x955725, 0x875937, 0x6b9795,
+    0xa18455, 0x677644, 0x4e704e, 0x536554, 0x3e8478,
+    0xd78145, 0xb75f31, 0xb96437, 0x99512f, 0x579e9d,
+    0xecfaff, 0xd5ebfb, 0xe5f5ff, 0x8899b9, 0x518ca9,
+    0xc3ac6f, 0x7d7939, 0x6d8d35, 0x5e663e, 0x52906e,
+    0xb79a72, 0x888853, 0x79854c, 0x7d7581, 0x398e9c,
+    0x8e829f, 0x6d5379, 0x4d4a73, 0x736e9b, 0x6576bc,
+    0xc6985f, 0x755a34, 0x6a7644, 0x706748, 0x387e75,
+    0x758289, 0x454954, 0x566251, 0x414d5b, 0x268e8c,
+    0xbbebe2, 0x78bdb5, 0x68aea6, 0x42737e, 0x40b8b6,
+    0xffc777, 0xeba75d, 0xf3b160, 0xb36537, 0x84a8a2,
+    0xe88e5b, 0xbe603c, 0xd37750, 0x9f4b39, 0x66aba2,
+    0xe3eff8, 0xcdc6c2, 0xd8dce2, 0x9d8b8d, 0x95c1d1
+]
+
+@derive(Copy)
+priv struct GroundPigment {
+    heart: u32
+    edge: u32
+    soil: u32
+    rock: u32
+    stream: u32
+    water: f64
+    west: f64
+    coast: f64
+    width: f64
+}
+
+priv fn ground_flow(id: i32) -> f64 {
+    if id == 6 || id == 7 || id >= 13 { 0.0 } else { 1.0 }
+}
+
+priv fn ground_coast(id: i32) -> f64 {
+    if id == 9 || id == 12 { 1.0 } else { 0.0 }
+}
+
+priv fn ground_estuary(id: i32) -> f64 {
+    if id == 5 || id == 11 { 1.0 } else { 0.0 }
+}
+
+priv fn ground_width(id: i32) -> f64 {
+    let span: [f64; 17] = [2.42, 2.88, 2.32, 3.22, 2.72, 2.91, 2.52, 2.61,
+        2.67, 2.98, 2.67, 2.91, 2.92, 2.68, 2.91, 2.66, 2.61]
+    span[id.to_u64()]
+}
+
+priv fn ground_pigment(line: TrailLine) -> GroundPigment {
+    let a = line.left
+    let b = line.right
+    let t = line.t
+    let i = a.to_u64()*5
+    let j = b.to_u64()*5
+    GroundPigment {
+        heart: blend_rgb(GROUND_TONES[i], GROUND_TONES[j], t),
+        edge: blend_rgb(GROUND_TONES[i+1], GROUND_TONES[j+1], t),
+        soil: blend_rgb(GROUND_TONES[i+2], GROUND_TONES[j+2], t),
+        rock: blend_rgb(GROUND_TONES[i+3], GROUND_TONES[j+3], t),
+        stream: blend_rgb(GROUND_TONES[i+4], GROUND_TONES[j+4], t),
+        water: mix(ground_flow(a), ground_flow(b), t),
+        west: mix(ground_estuary(a), ground_estuary(b), t),
+        coast: mix(ground_coast(a), ground_coast(b), t),
+        width: mix(ground_width(a), ground_width(b), t)
+    }
+}
+
+@derive(Copy)
+priv struct GroundMouth {
+    x: f64
+    z: f64
+    radius: f64
+    reach: f64
+}
+
+// The contact windows keep adjacent openings more than a cell apart.
+// Include the two-metre re-centering apron in both neighboring queries.
+priv fn ground_mouth(m: TrailMap, start_z: f64) -> GroundMouth {
+    let contacts = contact_rows(m, start_z-6.0, start_z+22.0)
+    for p in contacts {
+        if p.kind == 2 && p.radius > 0.0 {
+            return GroundMouth { x: p.x, z: p.z, radius: p.radius,
+                reach: if p.length > 0.0 { p.length } else { 2.9 } }
+        }
+    }
+    GroundMouth { x: 0.0, z: 0.0, radius: 0.0, reach: 1.0 }
+}
+
+// Include a row at each sample of the cave's 48-point ring. Keep exact
+// cell endpoints when a ring crosses them, regardless of detail level.
+priv fn ground_rows(h: GroundMouth, start_z: f64, near: bool) -> Vec<f64> {
+    let n: u64 = if near { 20 } else { 4 }
+    let rows: Vec<f64> = Vec.with_capacity(48)
+    rows.push(start_z)
+    let finish = start_z+16.0
+    for i in 1..n {
+        let z = start_z + 16.0*i.to_f64()/n.to_f64()
+        if h.radius <= 0.0 || (z-h.z).abs() > h.reach+0.00001 { rows.push(z) }
+    }
+    if h.radius > 0.0 {
+        for i in 0..25 {
+            let z = h.z - h.reach*(TAU*i.to_f64()/48.0).cos()
+            if z > start_z+0.00001 && z < finish-0.00001 { rows.push(z) }
+        }
+        rows.sort()
+    }
+    rows.push(finish)
+    rows
+}
+
+priv fn ground_split(h: GroundMouth, z: f64, side: f64) -> f64 {
+    if h.radius <= 0.0 { return 0.0 }
+    let d = (z-h.z).abs()
+    if d >= h.reach-0.0000001 {
+        return h.x * (1.0 - smooth(h.reach, h.reach+2.0, d))
+    }
+    let t = d/h.reach
+    h.x + side*h.radius*(1.0-t*t).sqrt()
+}
+
+// Preserve the same lane count when the right channel widens to open sea.
+// Clamp the intermediate stations before interpolating to keep their order.
+priv fn ground_lane(i: u64, side: f64, split_x: f64, a: f64, b: f64) -> f64 {
+    if i == 0 { return split_x }
+    if i < GROUND_TREAD { return mix(split_x, side*6.4, GROUND_INNER[i]/6.4) }
+    if i == GROUND_TREAD { return side*6.4 }
+    if i <= 15 { return side*mix(6.4, a, (i-12).to_f64()/3.0) }
+    if i <= 20 { return side*mix(a, b, (i-15).to_f64()/5.0) }
+    if i == 21 { return side*(b+0.55) }
+    if i == 22 { return side*(b+1.42) }
+    if i == 23 { return side*(b+3.06) }
+    if i == 24 { return side*(b+41.06)*0.5 }
+    side*GROUND_OUTER[i-25]
+}
+
+priv fn ground_color(line: TrailLine, paint: GroundPigment, h: GroundMouth,
+                      p: Point, normal: Point, x: f64, edge: f64, width: f64) -> u32 {
+    let d = x.abs()
+    let z = line.z
+    let coarse = trail_grain(z*0.49, x*0.77)
+    let wear = trail_wear(z,x)
+    let slope = smooth(0.06,0.44,1.0-normal.y)
+    let high = smooth(6.0,23.0,p.y-line.altitude)
+    let fleck = 0.24*smooth(0.14,0.75,coarse+wear*0.33)
+    let rock = bound(slope*0.75+high*0.69+fleck,0.0,1.0)
+    let soil = blend_rgb(paint.soil, paint.rock, rock)
+    let drift = edge + 0.3*coarse
+    let to_edge = smooth(drift-width, drift+0.67, d)
+    let border = blend_rgb(paint.edge, soil, smooth(drift-0.76,drift+1.48,d))
+    let color = blend_rgb(paint.heart, border, to_edge)
+    let stain = 0.10*coarse + 0.08*wear + 0.036*(x*3.0-z*0.94).sin()
+    let light = 1.04 + stain - 0.08*to_edge - 0.06*slope
+    if h.radius > 0.0 && d <= 6.4 {
+        let dx = (x-h.x)/h.radius
+        let dz = (z-h.z)/h.reach
+        let occlusion = 1.0-smooth(1.0,1.57,dx*dx+dz*dz)
+        light *= 1.0-0.43*occlusion
+    }
+    if d > 5.4 {
+        let wet = if x < 0.0 { paint.west } else { paint.water }
+        let silt = (1.0-smooth(-0.2,0.41,p.y-line.pond))*wet
+        color = blend_rgb(color, paint.stream, 0.41*silt)
+        light *= 1.0 - 0.33*silt
+    }
+    tint(color,light)
+}
+
+@derive(Copy)
+priv struct GroundVertex {
+    p: Point
+    n: Point
+    color: u32
+    u: f32
+    v: f32
+}
+
+priv fn ground_put(mut out: Vec<f32>, a: GroundVertex) {
+    vert(mut out, a.p, a.n, a.color, 1.0, a.u.to_f64(), a.v.to_f64())
+}
+
+priv fn ground_face(mut out: Vec<f32>, a: GroundVertex, b: GroundVertex,
+                    c: GroundVertex, d: GroundVertex) {
+    ground_put(mut out,a)
+    ground_put(mut out,b)
+    ground_put(mut out,c)
+    ground_put(mut out,c)
+    ground_put(mut out,b)
+    ground_put(mut out,d)
+}
+
+@derive(Copy)
+priv struct GroundKnot {
+    x: f64
+    p: Point
+}
+
+// Beyond the bank edge the origin of every distant ridge is the same
+// soil sample, even as the side eases out of the trail's normal frame.
+priv fn ground_distant(line: TrailLine, x: f64, shore: f64) -> Point {
+    let p = map_basis(line,x)
+    let low = road_ridge(line.z,x,line.seed,line.left)
+    let height = if line.left == line.right { low } else {
+        mix(low,road_ridge(line.z,x,line.seed,line.right),line.t)
+    }
+    pt(p.x,shore+height,p.z)
+}
+
+priv fn ground_ring(mut knots: [GroundKnot], base: u64, line: TrailLine, hole: GroundMouth) {
+    let coast = mix(ground_coast(line.left),ground_coast(line.right),line.t)
+    for side_index in 0..2 {
+        let side: f64 = if side_index == 0 { -1.0 } else { 1.0 }
+        let first = base + side_index*GROUND_LANES
+        let inner = ground_split(hole,line.z,side)
+        let a = if side < 0.0 { 8.52 } else { bound(line.a,6.98,17.0) }
+        let b = if side < 0.0 { 18.5 } else { bound(mix(line.b,a+9.0,coast),a+1.8,28.0) }
+        let edge: f64 = if side < 0.0 { -52.0 } else { 54.0 }
+        let shore = map_at(line,edge).y
+        for i in 0..GROUND_LANES {
+            let x = ground_lane(i,side,inner,a,b)
+            let p = if x.abs() > edge.abs() { ground_distant(line,x,shore) }
+                else { map_at(line,x) }
+            knots[first+i] = GroundKnot { x, p }
+        }
+    }
+}
+
+/// Reuse three adjacent rows to compute normals in the cell interior.
+/// A fixed stencil at the two shared boundaries prevents lighting seams
+/// even if the neighboring cell was built at a different detail level.
+pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
+                     start_z: f64, near: bool) {
+    let hole = ground_mouth(m,start_z)
+    let rows = ground_rows(hole,start_z,near)
+    let empty = GroundVertex { p: pt(0.0,0.0,0.0), n: pt(0.0,1.0,0.0), color: 0, u: 0.0, v: 0.0 }
+    let prev: [GroundVertex; 74] = [empty; 74]
+    let knots: [GroundKnot; 222] = [GroundKnot {x: 0.0, p: empty.p}; 222]
+    let origin = (start_z/1536.0).floor()*1536.0
+    let start_low = map_line(m,start_z-0.27)
+    let start_high = map_line(m,start_z+0.27)
+    let end_low = map_line(m,start_z+16.0-0.27)
+    let end_high = map_line(m,start_z+16.0+0.27)
+    let line = map_line(m,start_z)
+    ground_ring(mut knots,0,line,hole)
+    for row_index in 0..rows.len() {
+        let z = rows[row_index]
+        let back = ((row_index+2)%3)*74
+        let here = (row_index%3)*74
+        let next = ((row_index+1)%3)*74
+        let ahead = map_line(m,rows[if row_index+1 < rows.len() { row_index+1 } else { row_index }])
+        if row_index+1 < rows.len() {
+            ground_ring(mut knots,next,ahead,hole)
+        }
+        let paint = ground_pigment(line)
+        let grain = 0.19*(z*0.19).sin()+0.12*(z*0.39+0.73).sin()
+        for side_index in 0..2 {
+            let side: f64 = if side_index == 0 { -1.0 } else { 1.0 }
+            let base_index = side_index*GROUND_LANES
+            let edge = verge(z,side)
+            let drift = 0.61*(z*0.131+side*2.7).sin()+0.29*(z*0.41-side*3.1).sin()
+            let width = bound(paint.width+drift+0.68*(trail_habitat(z,side)-0.5),1.15,4.0)
+            let old = empty
+            let current = empty
+            for i in 0..GROUND_LANES {
+                let k = base_index+i
+                let x = knots[here+k].x
+                let p = knots[here+k].p
+                let across = if i == 0 {
+                    minus(map_at(line,x+0.18),map_at(line,x-0.18))
+                } else if i+1 == GROUND_LANES {
+                    times(minus(p,knots[here+k-1].p),side)
+                } else {
+                    times(minus(knots[here+k+1].p,knots[here+k-1].p),side)
+                }
+                let along = if row_index==0 {
+                    minus(map_at(start_high,x),map_at(start_low,x))
+                } else if row_index+1==rows.len() {
+                    minus(map_at(end_high,x),map_at(end_low,x))
+                } else {
+                    minus(knots[next+k].p,knots[back+k].p)
+                }
+                let n = unit3(cross3(along,across))
+                let c = ground_color(line,paint,hole,p,n,x,edge,width)
+                let vertex = GroundVertex { p: p, n: n, color: c, u: ((x+grain)/6.0).to_f32(),
+                    v: ((z-origin)/6.0 + x*0.013).to_f32() }
+                let before = prev[k]
+                if row_index > 0 && i > 0 {
+                    if i <= GROUND_TREAD {
+                        if side > 0.0 { ground_face(mut surface,old,current,before,vertex) }
+                        else { ground_face(mut surface,before,vertex,old,current) }
+                    } else {
+                        if side > 0.0 { ground_face(mut bank,old,current,before,vertex) }
+                        else { ground_face(mut bank,before,vertex,old,current) }
+                    }
+                }
+                old = before
+                current = vertex
+                prev[k] = vertex
+            }
+        }
+        line = ahead
+    }
+}
+
+// Shore lanes carry broken foam and reflected sky. Only the two coastal
+// regions extend the outer edge to the horizon. An incoming channel can
+// appear or dry out part way through a cell without an abrupt end wall.
+priv const GROUND_SURF: [f64; 17] = [
+    0.0, 0.05, 0.13, 0.27, 0.43, 0.61, 0.80, 0.94, 1.0,
+    2.0, 5.0, 11.0, 23.0, 49.0, 108.0, 235.0, 550.0
+]
+
+@derive(Copy)
+priv struct GroundWave {
+    p: Point
+    n: Point
+    color: u32
+    alpha: f64
+}
+
+priv fn ground_wave(line: TrailLine, paint: GroundPigment, west: bool, i: u64) -> GroundWave {
+    let z = line.z
+    let a = if west { -18.66 } else { line.a-0.44 }
+    let b = if west { -8.13-0.66*(z*0.264).sin() } else { line.b+0.52 }
+    let sea = if west { 0.0 } else { paint.coast }
+    let t = GROUND_SURF[i]
+    let x = if i <= 8 { mix(a,b,t) } else { b+t-1.0 }
+    let crest = (z*0.91+x*2.39+line.phase).sin()
+    let ripple = (z*1.83-x*0.76+line.phase*0.32).cos()
+    let wave = 0.012*crest+0.017*ripple+sea*0.062*(z*0.56+x*0.36).sin()
+    let basis = map_basis(line,x)
+    let position = pt(basis.x,line.pond+wave,basis.z)
+    let normal = unit3(pt(0.083*crest,1.0,0.12+0.11*ripple))
+    let bank = std.f64.min(x-a,mix(b-x,100.0,sea))
+    let rim = 1.0-smooth(0.2,1.4,bank)
+    let glint = smooth(0.17,1.0,0.49*crest+0.51*ripple)
+    let foam = rim*(0.21+0.64*glint)*(0.52+0.48*sea)
+    let distance = smooth(9.0,115.0,x)
+    let pigment = blend_rgb(paint.stream, 0x285979, distance*0.69)
+    let highlight = blend_rgb(pigment,0xaccfe8,0.17+glint*0.35)
+    let color = blend_rgb(highlight,0xf6fff9,foam)
+    let flow = if west { paint.west } else {
+        mix(paint.water*smooth(0.045,0.30,line.rill),1.0,sea)
+    }
+    let cover = if i >= 8 { sea } else if i == 0 { 0.0 } else { flow }
+    GroundWave { p: position, n: normal, color, alpha: cover*(0.75+0.12*glint+0.10*distance) }
+}
+
+priv fn ground_wave_put(mut surface: Vec<f32>, a: GroundWave) {
+    vert(mut surface,a.p,a.n,a.color,a.alpha,a.p.x/6.0,a.p.z/6.0)
+}
+
+/// Render this stream after the terrain with translucent depth testing.
+pub fn native_water(mut surface: Vec<f32>, m: TrailMap, start_z: f64, near: bool) {
+    // At most one seam occurs within a cell. Keep even fully faded rows
+    // on either side of that seam so the next row always has a real edge.
+    let first = ground_pigment(map_line(m,start_z))
+    let last = ground_pigment(map_line(m,start_z+16.0))
+    if first.water+last.water <= 0.0 { return }
+    let ocean = first.coast+last.coast > 0.0
+    let left = first.west+last.west > 0.0
+    let empty = GroundWave { p: pt(0.0,0.0,0.0), n: pt(0.0,1.0,0.0), color: 0, alpha: 0.0 }
+    let prev: [GroundWave; 34] = [empty; 34]
+    let steps: u64 = if near { 20 } else { 4 }
+    for j in 0..=steps {
+        let z = start_z+16.0*j.to_f64()/steps.to_f64()
+        let line = map_line(m,z)
+        let paint = ground_pigment(line)
+        for side in 0..2 {
+            let west = side == 1
+            if west && !left { continue }
+            let count: u64 = if west || !ocean { 9 } else { 17 }
+            let base_index = side*17
+            let old = empty
+            let current = empty
+            for i in 0..count {
+                let k = base_index+i
+                let before = prev[k]
+                let vertex = ground_wave(line,paint,west,i)
+                if j > 0 && i > 0 && (vertex.alpha+current.alpha+before.alpha+old.alpha) > 0.001 {
+                    ground_wave_put(mut surface,old)
+                    ground_wave_put(mut surface,current)
+                    ground_wave_put(mut surface,before)
+                    ground_wave_put(mut surface,before)
+                    ground_wave_put(mut surface,current)
+                    ground_wave_put(mut surface,vertex)
+                }
+                old = before
+                current = vertex
+                prev[k] = vertex
+            }
+        }
+    }
+}
+
+test "native ground shares the exact bank and tread seams through the Redwood drop" {
+    let plan: [f64; 19] = [0.0; 19]
+    plan[1] = 1.0
+    let m = make_map(137,0,3,false,10000.0,0.0,plan)
+    let h = ground_mouth(m,208.0)
+    assert h.radius > 0.0 && (h.z-224.0).abs() < h.reach
+    let west = ground_split(h,224.0,-1.0)
+    let east = ground_split(h,224.0,1.0)
+    assert east > west && ((west+east)*0.5-h.x).abs() < 0.000001
+    let dx = (east-h.x)/h.radius
+    let dz = (224.0-h.z)/h.reach
+    assert (dx*dx+dz*dz-1.0).abs() < 0.000001
+
+    let tread_a: Vec<f32> = []
+    let bank_a: Vec<f32> = []
+    let tread_b: Vec<f32> = []
+    let bank_b: Vec<f32> = []
+    native_ground(mut tread_a,mut bank_a,m,208.0,true)
+    native_ground(mut tread_b,mut bank_b,m,224.0,false)
+    let band = GROUND_TREAD*2*72
+    assert tread_a.len()%band == 0 && tread_b.len()%band == 0
+    assert bank_a.len() == tread_a.len()*2 && bank_b.len() == tread_b.len()*2
+    for i in 0..band/72 {
+        let k = i*72
+        let a = tread_a.len()-band+k
+        for j in 0..12 {
+            assert tread_a[a+12+j] == tread_b[k+j]
+            assert tread_a[a+60+j] == tread_b[k+24+j]
+        }
+    }
+    for i in 0..(2*band)/72 {
+        let k = i*72
+        let a = bank_a.len()-2*band+k
+        for j in 0..12 {
+            assert bank_a[a+12+j] == bank_b[k+j]
+            assert bank_a[a+60+j] == bank_b[k+24+j]
+        }
+    }
+}

@@ -1,0 +1,771 @@
+/// Atmosphere native to the route. Weather, sun and camera are independent
+/// clocks so that a frozen Freecam can keep changing the light. The sky and
+/// particle fields have separate seeded streams and never advance the ride.
+namespace underbough
+
+@derive(Copy)
+pub struct SkyLight {
+    pub sky: u32,
+    pub horizon: u32,
+    pub sun: Point,
+    pub light: f64,
+    pub night: f64,
+    pub wet: f64,
+}
+
+priv fn air_index(id: i32) -> u64 {
+    if id < 0 || id >= 17 { 0 } else { id.to_u64() }
+}
+
+/// The same 258-second day, storm envelopes and fixed, dry trial as the rider.
+/// The celestial key rolls over to moonlight while the sun is below the land.
+pub fn native_sky_clock(id: i32, seed: u32, seconds: f64, distance: f64, trial: bool, solar: f64) -> SkyLight {
+    let a: [f64; 19] = [0.0; 19]
+    let t = finite(solar, 0.0) % SUN_CYCLE
+    let phase = if t < 0.0 { t + SUN_CYCLE } else { t }
+    let fixed = if trial { 1 } else { 0 }
+    let _ = weather(mut a, finite(seconds, 0.0), finite(distance, 0.0), seed, fixed, phase)
+    let i = air_index(id)
+    let day_rim: [u32; 17] = [
+        0xb2cbdb, 0xb0d0bf, 0xd9d9ab, 0xb0c4e3, 0xe3c9a3, 0xa6c9cc,
+        0xdfb994, 0xc7dcec, 0xc7dbad, 0xb4d1ed, 0xaab9e3, 0xbfd9d9,
+        0xb5d7eb, 0x126881, 0xdfd2c7, 0xe1c5be, 0xd2d5ee
+    ]
+    let day_top: [u32; 17] = [
+        0x376fae, 0x387e91, 0x638dba, 0x346ab0, 0x527fb9, 0x568b9e,
+        0x6a8bb5, 0x316eb5, 0x488b9e, 0x3478bb, 0x544d9e, 0x468f9e,
+        0x396fa4, 0x54dcd9, 0x4c79ba, 0x6373ae, 0x5087bd
+    ]
+    let submerged = id == 13
+    let sky: [u32; 4] = if submerged { [day_top[i], 0x52a4a8, 0x0b4364, 0x629ca8] }
+        else { [day_top[i], 0x384a7a, 0x070f22, 0x2f4b83] }
+    let rim: [u32; 4] = if submerged { [day_rim[i], 0x124b65, 0x061b36, 0x1b5469] }
+        else { [day_rim[i], 0xcf7d59, 0x25364d, 0xe39970] }
+    let brightness: [f64; 4] = [1.0, 0.66, 0.25, 0.63]
+    let darkness: [f64; 4] = [0.0, 0.12, 1.0, 0.10]
+    let p = a[5].to_u64()
+    let q = a[6].to_u64()
+    let u = a[7]
+    let night = mix(darkness[p], darkness[q], u)
+    let lunar = smooth(0.25, 0.92, night)
+    let sx = mix(a[9], a[12], lunar)
+    let sy = mix(std.f64.max(0.085, a[10]), a[13] + 0.16, lunar)
+    let sz = mix(a[11], a[14], lunar)
+    let sun = unit3(pt(sx, sy + (if submerged { 0.43 } else { 0.0 }), sz))
+    let cover = if submerged { 0.0 } else { a[4] }
+    let dust = id == 6 || id == 14 || id == 15
+    let front = if dust { 0xb8764c } else if id == 7 { 0xaac6de } else { 0x506075 }
+    let overcast = tint(front, 1.0 - 0.72 * night)
+    let clear = mix(brightness[p], brightness[q], u)
+    let light = clear * (1.0 - 0.43 * cover) * (if submerged { 0.77 } else { 1.0 })
+    SkyLight {
+        sky: blend_rgb(blend_rgb(sky[p], sky[q], u), overcast, cover * 0.81),
+        horizon: blend_rgb(blend_rgb(rim[p], rim[q], u), overcast, cover * 0.63),
+        sun: sun, light: light, night: night, wet: cover,
+    }
+}
+
+pub fn native_sky(id: i32, seed: u32, seconds: f64, distance: f64, trial: bool) -> SkyLight {
+    native_sky_clock(id, seed, seconds, distance, trial, seconds)
+}
+
+priv fn air_v(mut v: Vec<f32>, p: Point, c: u32, opacity: f64) {
+    vert(mut v, p, pt(0.0, 1.0, 0.0), c, opacity, 0.0, 0.0)
+}
+
+priv fn air_tri(mut v: Vec<f32>, a: Point, b: Point, c: Point, color: u32, opacity: f64) {
+    air_v(mut v, a, color, opacity)
+    air_v(mut v, b, color, opacity)
+    air_v(mut v, c, color, opacity)
+}
+
+/// Ribbon from a,b to c,d. The two edges can have different transmission.
+priv fn air_strip(mut v: Vec<f32>, a: Point, b: Point, c: Point, d: Point,
+                  top: u32, bottom: u32, left: f64, right: f64, tail: f64) {
+    air_v(mut v, a, top, left)
+    air_v(mut v, b, top, right)
+    air_v(mut v, d, bottom, right * tail)
+    air_v(mut v, a, top, left)
+    air_v(mut v, d, bottom, right * tail)
+    air_v(mut v, c, bottom, left * tail)
+}
+
+priv fn air_offset(c: Point, r: Point, u: Point, angle: f64) -> Point {
+    plus(c, plus(times(r, angle.cos()), times(u, angle.sin())))
+}
+
+priv fn air_disc(mut v: Vec<f32>, c: Point, r: Point, u: Point, color: u32,
+                 alpha: f64, rim: f64, steps: u64) {
+    let a = plus(c,r)
+    for i in 1..=steps {
+        let b = air_offset(c, r, u, TAU * i.to_f64() / steps.to_f64())
+        air_v(mut v, c, color, alpha)
+        air_v(mut v, a, color, rim)
+        air_v(mut v, b, color, rim)
+        a = b
+    }
+}
+
+priv fn air_pole(d: Point) -> Point {
+    if d.y.abs() > 0.98 { pt(1.0, 0.0, 0.0) } else { pt(0.0, 1.0, 0.0) }
+}
+
+priv fn air_glow(mut v: Vec<f32>, c: Point, facing: Point, radius: f64, color: u32,
+                 alpha: f64, steps: u64) {
+    let r = times(unit3(cross3(air_pole(facing),facing)),radius)
+    air_disc(mut v, c, r, cross3(facing,r), color, alpha, 0.0, steps)
+}
+
+priv fn air_azimuth(angle: f64, height: f64) -> Point {
+    pt(angle.sin(), height, angle.cos())
+}
+
+priv fn air_sun(mut v: Vec<f32>, eye: Point, sky: SkyLight, underwater: bool) {
+    let c = plus(eye,times(sky.sun,391.0))
+    let lunar = smooth(0.28, 0.85, sky.night)
+    let warmth = smooth(0.11, 0.39, sky.sun.y)
+    let solar = blend_rgb(0xff9a5c,0xffedbd,warmth)
+    let glow = if underwater { 0xb4ffed } else { blend_rgb(solar,0x93bdff,lunar) }
+    let a = 1.0 - sky.wet * 0.78
+    air_glow(mut v,c,sky.sun,132.0,glow,a * 0.21,26)
+    air_glow(mut v,c,sky.sun,66.0,glow,a * 0.34,26)
+    air_glow(mut v,c,sky.sun,29.0,glow,a * 0.63,26)
+    if underwater { return }
+    let r = times(unit3(cross3(pt(0.0,1.0,0.0), sky.sun)), 8.1)
+    let u = cross3(sky.sun, r)
+    air_disc(mut v, c, r, u, blend_rgb(0xfffedc,0xe2edff,lunar), a, a*0.94,28)
+    if lunar > 0.1 {
+        air_disc(mut v, plus(c,times(r,0.28)), times(r,0.43), times(u,0.67), 0x7e96b8, lunar*0.42, 0.0, 10)
+        air_disc(mut v, minus(c,times(u,0.32)), times(r,0.62), times(u,0.23), 0x899fbe, lunar*0.27, 0.0, 10)
+    }
+}
+
+test "native sky uses the route weather and independent solar time" {
+    let day = native_sky(0,137,182.0,80.0,true)
+    let dusk = native_sky_clock(0,137,182.0,80.0,false,70.0)
+    let moon = native_sky_clock(0,137,182.0,80.0,false,127.0)
+    let water = native_sky(13,137,182.0,80.0,false)
+    assert day.light == 1.0 && day.wet == 0.0 && day.night == 0.0
+    assert moon.wet == dusk.wet && moon.wet > 0.0
+    assert moon.night == 1.0 && moon.light < dusk.light
+    assert water.wet == 0.0 && water.sky != day.sky
+    assert moon.sun.y > 0.0 && day.sun.y > 0.0
+}
+
+
+/// Sparkle intensity changes at sub-Hz speeds so a frozen camera holds all
+/// positions. The star colors are deliberately cooler than the fireflies.
+priv fn air_stars(mut v: Vec<f32>, eye: Point, sky: SkyLight, seed: u32, t: f64) {
+    let a = smooth(0.18, 0.95, sky.night) * (1.0 - sky.wet)
+    if a < 0.002 { return }
+    let rng = seed ^ 0x753a91ce
+    for _i in 0..148 {
+        let az = random(mut rng) * TAU
+        let y = pick(mut rng,0.07,0.98)
+        let h = (1.0 - y*y).sqrt()
+        let n = pt(h*az.sin(),y,h*az.cos())
+        let up = unit3(cross3(n,air_pole(n)))
+        let shine = random(mut rng)
+        let size = 0.26 + 0.54*shine*shine
+        let b = a * (0.63 + 0.27*(az*24.0+t*(1.1 + shine)).sin())
+        let c = plus(eye,times(n,405.0))
+        let color = if shine < 0.32 { 0xffe6c6 } else { 0xd5edff }
+        air_disc(mut v,c,times(up,size),times(cross3(n,up),size),color,b,0.0,4)
+    }
+}
+
+/// A cloud bank contains a veiled base, separated lobes, and a thin warm
+/// shoulder at the sunward edge. The world directions wrap at 2 pi.
+priv fn air_clouds(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u32, t: f64) {
+    let rng = seed ^ 0x42c19a30
+    let low = blend_rgb(sky.horizon,sky.sky,0.32)
+    let lit = blend_rgb(0xffc28f,0xfffbeb,smooth(0.53,1.0,sky.light))
+    let white = blend_rgb(lit,0x40587e,smooth(0.11,1.0,sky.night))
+    let bright = blend_rgb(white,low,sky.wet*0.74)
+    let desert = id == 14 || id == 15 || id == 6
+    let wind = if desert || id == 9 || id == 12 { 0.0026 } else { 0.0013 }
+    let deck = if desert { 0.36 } else { 0.60 }
+    for _i in 0..13 {
+        let az = random(mut rng)*TAU + t*wind
+        let direction = air_azimuth(az,pick(mut rng,0.10,0.69))
+        let r = pt(az.cos(),0.0,-az.sin())
+        let rim = direction.x*sky.sun.x + direction.z*sky.sun.z
+        let c = plus(eye,times(direction,315.0))
+        let width = pick(mut rng,45.0,137.0)
+        let height = pick(mut rng,6.0,23.0)
+        let depth = pick(mut rng,0.35,0.78)
+        let a = depth * mix(deck,0.92,sky.wet)
+        let up = pt(0.0,height,0.0)
+        air_disc(mut v,c,times(r,width*1.14),times(up,0.80),low,a*0.82,0.0,12)
+        for j in 0..5 {
+            let f = j.to_f64() * 0.45 - 0.90
+            let side = times(r,f*width)
+            let h = (1.0 - f*f*0.78)*pick(mut rng,0.67,1.42)
+            let p = plus(plus(c,side),times(up,h*0.59))
+            let e = times(r,width*pick(mut rng,0.31,0.57))
+            let color = blend_rgb(bright,low,bound(0.33 - rim*0.27 + f*0.17,0.0,0.62))
+            air_disc(mut v,p,e,times(up,h),color,a,0.0,10)
+            air_disc(mut v,plus(p,times(up,h*0.47)),times(e,0.79),times(up,h*0.51),bright,a*0.55,0.0,9)
+        }
+    }
+}
+
+priv fn air_curtain(mut v: Vec<f32>, eye: Point, t: f64, id: i32, sky: SkyLight) {
+    let water = id == 13
+    let power = if water { 0.22 + 0.44*sky.light } else { smooth(0.42,0.97,sky.night) }
+    if power < 0.001 { return }
+    let color = if water { 0x87f8eb } else if id == 10 { 0x98b9ff } else { 0x57f9bb }
+    let tip = if water { 0x0698bb } else { 0xad72fa }
+    for j in 0..3 {
+        let phase = t*0.23 + j.to_f64()*2.57
+        let y = if water { 0.45 + 0.38*j.to_f64() } else { 0.14 + 0.085*j.to_f64() }
+        let a = pt(0.0,0.0,0.0)
+        let b = a
+        let last = 0.0
+        for i in 0..=96 {
+            let az = TAU*i.to_f64()/96.0
+            let swirl = 0.064*(az*4.0 - phase).cos() + 0.035*(az*7.0 + phase*0.59).sin()
+            let fold = (az*15.0 + phase*2.0).sin()
+            let h = 0.28 + 0.11*fold + (az*5.0 - phase).sin()*0.10
+            let strength = (0.26 + 0.14*fold) * (0.68 + 0.29*(az*3.0 - phase).sin()) * power
+            let u = plus(eye,times(air_azimuth(az,y + swirl),227.0))
+            let w = plus(u,pt(0.0,227.0*(if water { -h } else { h }),0.0))
+            if i > 0 {
+                air_strip(mut v,a,u,b,w,color,tip,last,strength,0.0)
+                let offset = pt(0.0,if water { 11.0 } else { -5.0 },0.0)
+                air_strip(mut v,a,u,plus(a,offset),plus(u,offset),color,color,last,strength,0.0)
+            }
+            a = u
+            b = w
+            last = strength
+        }
+    }
+}
+
+/// Low, atmospheric watersheds behind the photographed skyline. Every
+/// sample shares its tint with the next, including the wrap at north.
+/// Height follows the descent and dissolves into the terrain's fog colour.
+priv fn air_crest(id: i32, az: f64, phase: f64) -> f64 {
+    let swell = 0.46 + 0.19*(az*3.0 - phase).cos() + 0.14*(az*7.0 + phase).sin()
+    let ridge = 1.0 - (az*8.0 + phase + 1.32*(az*3.0+phase).cos()).sin().abs()
+    let detail = 0.046*(az*22.0 - phase).sin() + 0.021*(az*43.0 + phase*2.0).cos()
+    if id == 14 { return 0.066*swell + 0.004*(az*19.0 + phase).sin() }
+    let rough = swell + 0.21*ridge + detail
+    if id == 6 || id == 15 { return 0.067*swell + 0.051*smooth(0.39,0.73,rough) + detail*0.17 }
+    if id == 3 || id == 7 || id == 16 {
+        return rough * (if id == 7 { 0.18 } else if id == 3 { 0.15 } else { 0.12 })
+    }
+    if id == 9 || id == 11 || id == 12 || id == 5 {
+        let coast = if id == 9 || id == 12 { 1.0-smooth(-0.15,0.45,az.sin()) } else { 1.0 }
+        return 0.08*rough*coast
+    }
+    if id == 13 { return 0.087*swell + 0.012*(az*11.0+phase).cos() }
+    rough*0.12 + detail*0.07
+}
+
+priv fn air_ridges(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u32, near: bool) {
+    let stone: [u32; 17] = [
+        0x364837,0x417259,0x6a7742,0x565e73,0x996145,0x40655c,0xa05637,
+        0x535f77,0x42664d,0x615c71,0x474266,0x475a4a,0x354157,0x073a50,
+        0xba7441,0x93492d,0x785775
+    ]
+    let az0 = if near { 1.13 } else { 3.9 }
+    let phase = (seed%8192).to_f64()*0.00073 + az0
+    let distance = if near { 187.0 } else { 288.0 }
+    let water = id == 13
+    let depth = if water { 0.73 } else if near { 0.45 } else { 0.26 }
+    let hue = blend_rgb(sky.horizon,tint(stone[air_index(id)],0.37 + 0.63*sky.light),depth)
+    let opacity = if water { 0.39 } else if near { 0.49 } else { 0.34 }
+    let count: u64 = if near { 144 } else { 196 }
+    let da = TAU/count.to_f64()
+    let cap = eye
+    let slope = eye
+    let floor = eye
+    let previous = hue
+    for j in 0..=count {
+        let az = da*j.to_f64() + az0
+        let crest = air_crest(id,az,phase)
+        let coast = az.cos()
+        let grade = 0.135*coast
+        let level = crest-grade-(if near { 0.068 } else { 0.033 })
+        let d = air_azimuth(az,level)
+        let rim = plus(eye,times(d,distance))
+        let middle = plus(eye,times(air_azimuth(az,level-0.034),distance))
+        let foot = plus(eye,times(air_azimuth(az,-0.23-grade),distance))
+        let facing = sky.sun.x*d.x+sky.sun.z*d.z
+        let c = blend_rgb(hue,sky.horizon,bound(0.13+0.11*facing+0.09*(az*8.0+phase).sin(),0.0,0.42))
+        if j > 0 {
+            air_strip(mut v,slope,middle,cap,rim,hue,sky.horizon,opacity,opacity,0.0)
+            air_v(mut v,slope,previous,opacity)
+            air_v(mut v,middle,c,opacity)
+            air_v(mut v,foot,sky.horizon,0.0)
+            air_v(mut v,slope,previous,opacity)
+            air_v(mut v,foot,sky.horizon,0.0)
+            air_v(mut v,floor,sky.horizon,0.0)
+        }
+        cap = rim
+        slope = middle
+        floor = foot
+        previous = c
+    }
+}
+
+/// Broad filtered shafts travel under the moving surface. Fade both edges
+/// across the ray and its foot into open water before the course begins.
+priv fn air_waterlight(mut v: Vec<f32>, eye: Point, sky: SkyLight, seed: u32, t: f64) {
+    let rng = seed ^ 0x73fa601c
+    let light = blend_rgb(0xa6fff6,0x487bc9,sky.night)
+    for i in 0..31 {
+        let wave = t*pick(mut rng,0.071,0.157) + random(mut rng)*TAU
+        let az = i.to_f64()*TAU/31.0+pick(mut rng,-0.12,0.12)+wave.sin()*0.031
+        let side = pt(az.cos(),0.0,-az.sin())
+        let move_x = 0.17*(sky.sun.x*side.x+sky.sun.z*side.z)
+        let start = plus(eye,times(air_azimuth(az,0.68),192.0))
+        let lower = air_azimuth(az-move_x,pick(mut rng,-0.19,0.018))
+        let end = plus(eye,times(lower,192.0))
+        let width = times(side,pick(mut rng,2.4,11.8))
+        let base = times(width,2.7)
+        let opacity = sky.light*(0.122+0.049*wave.cos())*(0.78+0.35*az.cos())
+        for sign_id in 0..2 {
+            let s = if sign_id == 0 { -1.0 } else { 1.0 }
+            let a = plus(start,times(width,s))
+            let b = plus(end,times(base,s))
+            air_strip(mut v,start,a,end,b,light,light,opacity,0.0,0.0)
+        }
+    }
+}
+
+/// Draw first, over the horizon gradient. No atmosphere triangles participate
+/// in depth writes, so they cannot cut into streamed terrain at a long zoom.
+pub fn native_dome(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight) {
+    let t = finite(time,0.0)
+    if id != 13 { air_stars(mut v,eye,sky,seed,t) }
+    air_sun(mut v,eye,sky,id == 13)
+    if id == 7 || id == 10 || id == 13 { air_curtain(mut v,eye,t,id,sky) }
+    if id != 13 { air_clouds(mut v,id,eye,sky,seed,t) } else { air_waterlight(mut v,eye,sky,seed,t) }
+    air_ridges(mut v,id,eye,sky,seed,false)
+    air_ridges(mut v,id,eye,sky,seed,true)
+}
+
+/// Wrap only beyond the fading margins. Horizontal coordinates are tied to
+/// the route in metres. The relative eye position only selects the copy of
+/// each particle, preventing white trails sweeping up out of the ground.
+priv fn air_wrap(x: f64, span: f64) -> f64 {
+    x - span*(x/span + 0.5).floor()
+}
+
+priv fn air_bubble(mut v: Vec<f32>, center: Point, d: Point, radius: f64, tint_color: u32, opacity: f64) {
+    let r = times(unit3(cross3(air_pole(d),d)),radius)
+    let u = cross3(d,r)
+    let a = plus(center,r)
+    let w = 0.37
+    for i in 1..=8 {
+        let angle = TAU*i.to_f64()/8.0
+        let b = air_offset(center,r,u,angle)
+        let h = 0.37+0.52*std.f64.max(0.0,(angle-0.26).sin())
+        air_strip(mut v,a,b,lerp3(center,a,0.64),lerp3(center,b,0.64),tint_color,tint_color,
+                  opacity*w,opacity*h,0.0)
+        a = b
+        w = h
+    }
+    let shine = plus(center,minus(times(u,0.43),times(r,0.34)))
+    air_disc(mut v,shine,times(r,0.31),times(u,0.19),0xe2ffff,opacity,0.0,5)
+}
+
+priv fn air_petal(mut v: Vec<f32>, id: i32, center: Point, phase: f64, radius: f64,
+                  color: u32, opacity: f64) {
+    let r = times(air_azimuth(phase,0.21*(phase*1.63).cos()),radius)
+    let f = pt(r.z,radius*0.49,-r.x)
+    let light = blend_rgb(color,0xffefb8,0.24)
+    let detail = tint(color,0.64)
+    if id == 4 {
+        // Paired maple seeds share the small darker knot at their centre.
+        for j in 0..2 {
+            let axis = times(r,if j == 0 { -1.0 } else { 1.0 })
+            let tip = plus(center,plus(times(axis,0.79),times(f,0.66)))
+            let left = plus(center,times(axis,0.57))
+            let right = plus(center,plus(times(axis,0.20),times(f,0.55)))
+            air_tri(mut v,center,left,right,detail,opacity)
+            air_tri(mut v,left,tip,right,color,opacity)
+            air_tri(mut v,right,tip,plus(tip,times(f,0.14)),light,opacity)
+        }
+    } else if id == 8 {
+        let tip = plus(center,times(r,1.31))
+        let middle = plus(center,plus(times(r,0.52),pt(0.0,radius*0.29,0.0)))
+        let near = plus(middle,times(f,0.21))
+        let far = minus(middle,times(f,0.17))
+        air_tri(mut v,center,near,tip,color,opacity)
+        air_tri(mut v,center,far,tip,light,opacity)
+    } else {
+        let top = plus(center,times(f,0.46))
+        let end = minus(center,times(f,0.42))
+        let blade = times(r,if id == 11 { 0.43 } else { 0.24 })
+        air_tri(mut v,top,plus(center,blade),end,color,opacity)
+        air_tri(mut v,top,end,minus(center,blade),light,opacity)
+    }
+}
+
+priv fn air_station(samples: [Point], z: f64) -> Point {
+    let p = bound((z-samples[0].z)/8.0,0.0,18.999999)
+    let i = p.floor().to_u64()
+    lerp3(samples[i],samples[i+1],p-i.to_f64())
+}
+
+priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight, samples: [Point]) {
+    let colors: [u32; 17] = [
+        0xffe4a0,0xcced9a,0xfff4cb,0xddf5ff,0xe98a32,0xccf3a5,0xe4ab70,0xf4faff,
+        0xc6db75,0xd6f1ff,0x80ffe7,0xdde589,0xc0f1f5,0xb2fbff,0xffdc8a,0xf19268,0xfffbef
+    ]
+    let rise: [f64; 17] = [0.32,1.22,-3.8,-0.75,-4.91,0.54,0.49,-6.1,-4.3,1.63,2.45,-2.64,2.29,5.38,0.32,0.69,-0.62]
+    let span: [f64; 17] = [2.1,1.3,3.8,4.7,3.1,1.1,6.6,3.2,3.1,4.4,0.82,1.82,5.3,0.94,8.2,6.91,5.71]
+    let scale: [f64; 17] = [0.049,0.051,0.087,0.027,0.094,0.079,0.16,0.046,0.11,0.093,0.11,0.089,0.094,0.068,0.158,0.191,0.033]
+    let i = air_index(id)
+    let ash = id == 6 || id == 14 || id == 15
+    let surf = id == 9 || id == 12
+    let warm = id == 0 || id == 1 || id == 5 || id == 8 || id == 11
+    let luminous = id == 10 || (warm && sky.night > 0.25)
+    let rain_allowed = !ash && id != 7 && id != 13 && id != 16
+    let count: u64 = if id == 7 { 140 } else if id == 13 { 42 } else if ash { 74 } else { 71 }
+    let color = if id == 10 { colors[i] } else if warm { blend_rgb(colors[i],0xffe370,sky.night) }
+        else { tint(colors[i],0.46 + 0.54*sky.light) }
+    let rng = seed ^ salt(i.to_u32(),0x24ad67d1) ^ 0x7c31444c
+    let rain_count: u64 = if rain_allowed && sky.wet > 0.015 { 138 } else { 0 }
+    for j in 0..count+rain_count {
+        let drop = j >= count
+        let frequency = pick(mut rng,0.64,1.38)
+        let phase = random(mut rng)*TAU
+        let sway = phase + time*frequency
+        let x0 = pick(mut rng,-13.0,13.0)
+        let y0 = pick(mut rng,-6.0,6.0)
+        let z0 = pick(mut rng,-32.0,32.0)
+        let size = pick(mut rng,0.42,1.08)
+        let breeze = if drop { 0.95 } else { span[i]*(0.17 + sky.wet*0.24)*frequency }
+        let velocity = if drop { -11.3*frequency } else { rise[i]*0.22*frequency }
+        let x = air_wrap(x0 + time*breeze + (if drop { 0.0 } else { 0.57*sway.sin() }) - eye.x,26.0)
+        let z = air_wrap(z0 + 0.49*(sway*0.51).cos() - eye.z,64.0)
+        let h = air_wrap(y0 + time*velocity - (eye.y+eye.z*0.23) - 3.4,12.0) + 3.4
+        let y = h - z*0.23
+        let on_station = 1.0 - smooth(23.0,31.5,z.abs())
+        let w = (1.0 - smooth(10.0,12.9,x.abs())) * smooth(-2.51,-0.78,h) * (1.0-smooth(5.2,9.3,h))
+        let range = norm3(x,y,z)
+        let floor = air_station(samples,eye.z+z)
+        let edge = (eye.x+x-floor.x).abs()
+        let clearance = eye.y+y - floor.y - 0.72*smooth(1.0,5.0,edge)
+        let weight = on_station*w*smooth(4.2,7.8,range)*smooth(0.39,1.63,clearance)
+        if weight < 0.012 { continue }
+        let center = plus(eye,pt(x,y,z))
+        let d = times(pt(x,y,z),1.0/range)
+        if drop {
+            let shaft = pt(-0.005,0.044*size,0.0)
+            let side = times(unit3(cross3(d,pt(0.0,1.0,0.0))),0.012)
+            air_disc(mut v,center,side,shaft,tint(0xb9cfe3,0.6+0.40*sky.light),weight*sky.wet*0.62,0.0,4)
+            continue
+        }
+        let radius = scale[i]*size
+        let alpha = weight*(0.78 + 0.21*(sway*1.7).cos())
+        if id == 13 {
+            air_bubble(mut v,center,d,radius,color,alpha*0.82)
+        } else if id == 7 {
+            let snow = alpha*mix(0.51,1.0,sky.wet)
+            air_glow(mut v,center,d,radius*1.54,color,snow*0.56,5)
+            air_glow(mut v,center,d,radius*0.67,color,snow,4)
+        } else if luminous {
+            air_glow(mut v,center,d,radius*3.1,color,alpha*0.32,6)
+            air_glow(mut v,center,d,radius*0.71,blend_rgb(color,0xfffef0,0.55),alpha,5)
+        } else if ash || surf {
+            let low = (1.0-smooth(0.0,5.0,h))*alpha
+            let wind = mix(0.27,0.69,sky.wet)
+            if low <= 0.01 { continue }
+            let r = times(unit3(cross3(air_pole(d),d)),radius)
+            air_disc(mut v,center,times(r,if ash { 2.15 } else { 1.12 }),times(cross3(d,r),0.73),
+                     color,low*wind,0.0,7)
+            if surf { air_glow(mut v,center,d,radius*0.43,color,low*0.60,5) }
+        } else if id == 2 || id == 4 || id == 5 || id == 8 || id == 11 {
+            air_petal(mut v,id,center,sway*2.35,radius,color,alpha)
+        } else {
+            air_glow(mut v,center,d,radius*1.14,color,alpha*0.80,5)
+        }
+    }
+}
+
+/// Local visitor frame. A bank rotates the wings and body together. Relative
+/// wing motion is zero at the shoulders, even with frame stepping in Freecam.
+priv struct AirFrame {
+    priv center: Point
+    priv right: Point
+    priv up: Point
+    priv forward: Point
+}
+
+priv fn air_frame(c: Point, travel: Point, scale: f64, bank: f64) -> AirFrame {
+    let f = unit3(travel)
+    let side = unit3(cross3(air_pole(f),f))
+    let u = cross3(f,side)
+    let r = plus(times(side,bank.cos()),times(u,bank.sin()))
+    AirFrame { center: c, right: times(r,scale), up: times(cross3(f,r),scale), forward: times(f,scale) }
+}
+
+priv fn air_pos(frame: AirFrame, x: f64, y: f64, z: f64) -> Point {
+    plus(frame.center,plus(plus(times(frame.right,x),times(frame.up,y)),times(frame.forward,z)))
+}
+
+/// Elliptic body around a cross section, with a separate back and belly.
+priv fn air_body(mut v: Vec<f32>, g: AirFrame, head: f64, tail: f64, width: f64, height: f64,
+                 back: u32, belly: u32, opacity: f64) {
+    let nose = air_pos(g,0.0,0.042,head)
+    let end = air_pos(g,0.0,-0.01,-tail)
+    let spine = air_pos(g,0.0,height,head*0.15)
+    let low = air_pos(g,0.0,-height,head*0.12)
+    for k in 0..2 {
+        let side = air_pos(g,if k == 0 { width } else { -width },0.0,0.0)
+        air_tri(mut v,nose,side,spine,back,opacity)
+        air_tri(mut v,side,end,spine,tint(back,0.88),opacity)
+        air_tri(mut v,nose,low,side,belly,opacity)
+        air_tri(mut v,end,side,low,tint(belly,0.87),opacity)
+    }
+}
+
+priv fn air_manta(mut v: Vec<f32>, g: AirFrame, phase: f64, opacity: f64) {
+    let back: u32 = 0x1c344b
+    let edge: u32 = 0x34708b
+    let belly: u32 = 0xb7d5cd
+    let distance: [f64;7] = [0.02,0.39,0.83,1.29,1.77,2.16,2.45]
+    let leading: [f64;7] = [1.04,1.14,0.93,0.62,0.27,-0.02,-0.29]
+    let trailing: [f64;7] = [-0.99,-0.96,-0.79,-0.54,-0.36,-0.26,-0.32]
+    let thickness: [f64;7] = [0.18,0.21,0.138,0.12,0.06,0.035,0.008]
+    for k in 0..2 {
+        let side = if k == 0 { -1.0 } else { 1.0 }
+        let previous: [Point; 4] = [g.center; 4]
+        for j in 0..7 {
+            let span = distance[j]
+            let x = span*side
+            let y = 0.11*(span*2.7).cos() + 0.32*span*(phase-0.66*span).sin()
+            let mid = 0.5*(leading[j]+trailing[j])
+            let d = thickness[j]
+            let next: [Point;4] = [
+                air_pos(g,x,y,leading[j]),air_pos(g,x,y+d,mid+0.14),
+                air_pos(g,x,y+0.39*d,trailing[j]),air_pos(g,x,y-0.69*d,mid)
+            ]
+            if j != 0 {
+                for n in 0..4 {
+                    let m = (n+1)%4
+                    let a = if n >= 2 { belly } else if j == 2 { edge } else { back }
+                    let b = if n == 0 { edge } else { a }
+                    air_strip(mut v,previous[n],next[n],previous[m],next[m],a,b,opacity,opacity,1.0)
+                }
+            }
+            previous = next
+        }
+        let fin = air_pos(g,side*0.52,0.06,1.11)
+        let tip = air_pos(g,side*0.36,-0.09,1.49)
+        let inner = air_pos(g,side*0.29,0.01,0.87)
+        air_tri(mut v,inner,fin,tip,edge,opacity)
+        air_tri(mut v,fin,air_pos(g,side*0.47,-0.09,1.27),tip,belly,opacity)
+        for j in 0..4 {
+            let z = 0.40 - j.to_f64()*0.19
+            air_tri(mut v,air_pos(g,side*0.12,-0.12,z),air_pos(g,side*0.42,-0.105,z-0.074),
+                    air_pos(g,side*0.28,-0.16,z-0.11),back,opacity*0.63)
+        }
+    }
+    let a = air_pos(g,-0.10,0.055,-0.73)
+    let b = air_pos(g,0.10,0.055,-0.73)
+    for j in 1..=5 {
+        let t = j.to_f64()/5.0
+        let x = t*0.17*(phase-2.2*t).sin()
+        let y = 0.055 + t*0.16
+        let r = mix(0.097,0.014,t)
+        let c = air_pos(g,x-r,y,-0.73-t*2.13)
+        let d = air_pos(g,x+r,y,-0.73-t*2.13)
+        air_strip(mut v,a,b,c,d,back,edge,opacity,opacity,1.0)
+        a = c
+        b = d
+    }
+}
+
+priv fn air_insect(mut v: Vec<f32>, g: AirFrame, id: i32, phase: f64, opacity: f64) {
+    let lantern = id == 0 || id == 8
+    let moth = id == 10
+    let dark: u32 = 0x203546
+    let color: u32 = if moth { 0xf2defa } else if lantern { 0xffd56b } else if id == 1 { 0x6cdece } else { 0x26a7d1 }
+    air_body(mut v,g,0.49,0.82,0.12,0.09,dark,color,opacity)
+    let beat = 0.60*phase.sin()
+    for k in 0..2 {
+        let s = if k == 0 { -1.0 } else { 1.0 }
+        for j in 0..2 {
+            let wing = j.to_f64()
+            let start = 0.56 - wing*1.03
+            let end = start - (if moth { 0.49 } else { 0.21 })
+            let root = air_pos(g,0.0,0.034,0.21-wing*0.21)
+            let outside = air_pos(g,s*(1.12-0.24*wing),0.21+beat,start)
+            let tip = air_pos(g,s*(1.16-0.24*wing),0.18+beat,end)
+            let middle = air_pos(g,s*0.57,0.09+0.48*beat,end-0.064)
+            air_tri(mut v,root,outside,tip,color,opacity)
+            air_tri(mut v,root,middle,tip,blend_rgb(color,0xffffff,0.48),opacity)
+        }
+    }
+    if lantern {
+        let c = air_pos(g,0.0,0.0,-0.51)
+        air_glow(mut v,c,unit3(g.forward),0.16,color,opacity*0.71,7)
+        air_glow(mut v,c,unit3(g.forward),0.045,0xffefac,opacity,6)
+    }
+}
+
+priv fn air_bird(mut v: Vec<f32>, g: AirFrame, id: i32, phase: f64, opacity: f64, light: f64) {
+    let kite = id == 3 || id == 6
+    let swift = id == 2 || id == 12
+    let heron = id == 11
+    let gain = 0.59+0.41*light
+    let dark = tint(if kite { 0x583728 } else { 0x243341 },gain)
+    let back = tint(if kite { 0x9f622e } else if swift { 0x25435b } else { 0xb4c5d2 },gain)
+    let belly = tint(if kite { 0xc68a46 } else if swift { 0xe5cbaa } else { 0xf5f2e4 },gain)
+    air_body(mut v,g,0.46,if heron { 0.67 } else { 0.43 },0.16,0.13,back,belly,opacity)
+    let head = if heron { 0.96 } else { 0.38 }
+    let h = if heron { 0.22 } else { 0.081 }
+    let beak = air_pos(g,0.0,h-0.025,head+(if heron { 0.55 } else { 0.26 }))
+    let flight = if kite { 0.10 } else if heron { 0.37 } else { 0.31 }
+    let beat = flight * phase.sin()
+    for k in 0..2 {
+        let s = if k == 0 { -1.0 } else { 1.0 }
+        let face = air_pos(g,0.095*s,h,head)
+        let crest = air_pos(g,0.0,h+0.10,head)
+        let chin = air_pos(g,0.0,h-0.095,head)
+        let neck = air_pos(g,s*0.098,0.081,0.19)
+        air_tri(mut v,face,beak,chin,tint(0xdd9032,gain),opacity)
+        air_tri(mut v,face,crest,beak,belly,opacity)
+        air_tri(mut v,face,crest,neck,back,opacity)
+        air_tri(mut v,face,chin,neck,belly,opacity)
+        if heron {
+            air_tri(mut v,air_pos(g,s*0.049,-0.06,-0.39),air_pos(g,s*0.088,-0.06,-0.39),
+                    air_pos(g,s*0.09,-0.15,-1.16),dark,opacity)
+        }
+        let depth = if swift { 0.84 } else { 0.61 }
+        air_tri(mut v,air_pos(g,0.0,0.021,-0.11),air_pos(g,s*0.21,0.07,-depth),air_pos(g,0.0,0.04,-0.48),back,opacity)
+        let root = air_pos(g,0.0,0.03,0.20)
+        let joint = air_pos(g,s*0.61,0.21+beat*0.61,0.32)
+        let elbow = air_pos(g,s*0.48,0.18+beat*0.48,-0.04)
+        let wrist = air_pos(g,s*0.79,0.105+beat*0.79,-0.18)
+        let shoulder = air_pos(g,s*0.03,0.0,-0.26)
+        air_tri(mut v,root,joint,elbow,back,opacity)
+        air_tri(mut v,elbow,joint,wrist,belly,opacity)
+        air_tri(mut v,root,elbow,shoulder,belly,opacity)
+        air_tri(mut v,shoulder,elbow,wrist,back,opacity)
+        let n: u64 = if kite { 7 } else { 5 }
+        let sweep = if kite { 0.47 } else if swift { 0.21 } else { 0.35 }
+        for j in 0..n {
+            let t = j.to_f64()/n.to_f64()
+            let r = 1.36 + (if kite { 0.13 } else { 0.31 }) * (t*1.39).cos() - 0.33*t
+            let z = if swift { -0.76 + sweep*t } else { 0.14 - sweep*t - 0.21*t*t }
+            let tip = air_pos(g,s*r,0.16-0.17*t + r*flight*(phase-0.39).sin(),z)
+            let a = lerp3(joint,wrist,t)
+            let b = lerp3(joint,wrist,std.f64.min(1.0,t+1.57/n.to_f64()))
+            air_tri(mut v,a,tip,b,if j+2 >= n { dark } else { back },opacity)
+        }
+    }
+}
+
+
+/// Wildlife lives in fixed stations with overlap at the margins. Entering
+/// a new station never moves a visible manta, wing or insect to a new slot.
+priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
+                     sky: SkyLight, samples: [Point]) {
+    let marine = id == 13
+    let lantern = id == 0 || id == 8
+    let bug = lantern || id == 1 || id == 5 || id == 10
+    let solitary = marine || id == 3 || id == 6 || id == 11
+    if !marine && !bug && !solitary && id != 9 && id != 12 && id != 16 && id != 2 { return }
+    let factor = if lantern { smooth(0.19,0.74,sky.night) } else if marine || id == 10 { 1.0 } else { 1.0-0.81*sky.night }
+    if factor < 0.02 { return }
+    let spacing = if marine { 83.0 } else if bug { 23.0 } else { 71.0 }
+    let height = if marine { 4.65 } else if bug { 1.55 } else { 7.65 }
+    let size = if marine { 0.97 } else if lantern { 0.097 } else if bug { 0.217 }
+        else if id == 16 { 0.41 } else if id == 2 { 0.55 } else if id == 11 { 1.13 } else { 0.85 }
+    let beat = if marine { 1.86 } else if bug { 18.0 } else if id == 11 { 3.2 } else { 4.7 }
+    let count: u64 = if solitary { 1 } else { 3 }
+    let nearest = (eye.z/spacing).floor()
+    for slot in 0..5 {
+        let i = nearest+slot.to_f64()-2.0
+        let origin = spacing*i + (if marine { 29.0 } else if bug { 12.0 } else { 34.0 })
+        if origin < 0.0 || (origin-eye.z).abs() > (if bug { 38.0 } else { 79.0 }) { continue }
+        let side = if i%2.0 == 0.0 { -1.0 } else { 1.0 }
+        for j in 0..count {
+            let phase = (seed%191).to_f64()+i*1.381+j.to_f64()*1.61
+            let t = phase + time*(if marine { 0.24 } else if bug { 1.13 } else { 0.35 })
+            let z = origin + (if bug { 2.36 } else { 7.72 }) * (t*0.82).cos()+j.to_f64()*(if bug { 1.40 } else { 2.79 })
+            let dz = (z-eye.z).abs()
+            if dz > (if bug { 32.0 } else { 64.0 }) { continue }
+            let x = if bug { side*(3.46+1.49*(t*0.94).sin()) } else { side*(1.68+5.23*t.sin())+j.to_f64()*1.18 }
+            let y = if marine { 0.56*(t*0.96).cos() } else if bug { 0.84*(t*0.92).sin()*(t*0.92).sin() }
+                else { 2.86*(t*0.64).cos()+0.82*j.to_f64() }
+            let base = air_station(samples,z)
+            let center = plus(base,pt(x,height+y,0.0))
+            let rel = minus(center,eye)
+            let range = norm3(rel.x,rel.y,rel.z)
+            let fade = if bug { smooth(2.0,5.0,range)*(1.0-smooth(18.0,31.0,range)) }
+                else { smooth(5.5,10.0,range)*(1.0-smooth(44.0,63.0,range)) }
+            let alpha = fade*factor*(1.0-sky.wet*0.51)
+            if alpha < 0.009 { continue }
+            let dz_dt = (if bug { -1.94 } else { -6.33 })*(t*0.82).sin()
+            let dx_dt = if bug { 1.40*side*(t*0.94).cos() } else { 5.23*side*t.cos() }
+            let tangent = minus(air_station(samples,z+0.5),air_station(samples,z-0.5))
+            let travel = plus(times(tangent,dz_dt),pt(dx_dt,-0.16*t.sin(),0.0))
+            let g = air_frame(center,travel,size,0.12*(t*0.72).cos())
+            if marine { air_manta(mut v,g,time*beat+phase,alpha) }
+            else if bug { air_insect(mut v,g,id,time*beat+phase,alpha) }
+            else { air_bird(mut v,g,id,time*beat+phase,alpha,sky.light) }
+        }
+    }
+}
+
+/// A shared, station-aligned strip follows hills and forks. It bounds work
+/// per frame regardless of precipitation count or camera speed.
+pub fn native_air_map(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
+                      sky: SkyLight, m: TrailMap) {
+    let samples: [Point;20] = [eye;20]
+    let begin = 8.0*(eye.z/8.0).floor()-72.0
+    for i in 0..20 {
+        let z = begin+i.to_f64()*8.0
+        let line = map_line(m,z)
+        samples[i] = pt(line.center,line.altitude,z)
+    }
+    let t = finite(time,0.0)
+    air_visitors(mut v,id,seed,t,eye,sky,samples)
+    air_field(mut v,id,seed,t,eye,sky,samples)
+}
+
+/// Single-biome view for tools without an active trail.
+pub fn native_air(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight) {
+    let plan: [f64;19] = [0.0;19]
+    plan[1] = 1.0
+    plan[2] = air_index(id).to_f64()
+    let m = make_map(seed,0,3,false,0.0,0.0,plan)
+    native_air_map(mut v,id,seed,time,eye,sky,m)
+}
+
+test "native air and dome emit bounded interleaved vertices across all habitats" {
+    let v: Vec<f32> = Vec.with_capacity(205000)
+    for h in 0..17 {
+        let id = h.to_i32()
+        let plan: [f64;19] = [0.0;19]
+        plan[1] = 1.0
+        plan[2] = id.to_f64()
+        let m = make_map(137,0,3,false,0.0,0.0,plan)
+        let line = map_line(m,76.0)
+        let eye = pt(line.center,line.altitude+2.35,76.0)
+        let light = native_sky_clock(id,137,182.0,76.0,false,127.0)
+        v.clear()
+        native_air_map(mut v,id,137,182.0,eye,light,m)
+        assert v.len()>0 && v.len()<=2000*36 && v.len()%36==0
+        let count = v.len()
+        v.clear()
+        native_air(mut v,id,137,182.0,eye,light)
+        assert count==v.len()
+        v.clear()
+        native_dome(mut v,id,137,182.0,eye,light)
+        assert v.len()>0 && v.len()<=5700*36 && v.len()%36==0
+        for j in 0..v.len()/12 {
+            let a = 12*j
+            assert v[a+5]>=0.0 && v[a+5]<=1.0
+            assert v[a+9].is_finite() && v[a+10].is_finite() && v[a+11].is_finite()
+        }
+    }
+}

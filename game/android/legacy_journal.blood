@@ -1,0 +1,183 @@
+/// Read-only snapshot of a previous installation's own Chromium local storage.
+/// The file selector limits total input. Only seven exact game keys can survive
+/// the record scan. Their newest sequence wins across logs and tables.
+namespace underbough
+
+priv struct LegacyEntry {
+    priv seq: u64 = 0
+    priv value: str = ""
+}
+
+priv struct LegacyDb {
+    priv values: Vec<LegacyEntry>
+    priv tables: Vec<u64>
+    priv log: u64 = 0
+    priv prev: u64 = 0
+    priv budget: u64 = 8388608
+}
+
+priv fn legacy_empty() -> LegacyDb {
+    let v = Vec.with_capacity<LegacyEntry>(7)
+    for i in 0..7 { v.push(LegacyEntry {}) }
+    LegacyDb { values: move v, tables: [] }
+}
+
+priv fn legacy_field(slot: u64) -> str {
+    match slot {
+        0 => "underbough.biomes.v1",
+        1 => "underbough.biomes.v2",
+        2 => "underbough.biomes.v3",
+        3 => "underbough.discoveries.v1",
+        4 => "underbough.hud.v1",
+        5 => "underbough.ball.v1",
+        6 => "underbough.motion.v1",
+        _ => ""
+    }
+}
+
+/// A string starts with a format byte, 1 for Latin-1 or 0 for UTF-16LE.
+/// All persisted game fields we accept are ASCII. No fallback text search.
+priv fn legacy_string(b: [u8]) -> str {
+    if b.len() < 2 || b.len() > 16385 || b[0] > 1 { return "" }
+    let stride: u64 = if b[0] == 1 { 1 } else { 2 }
+    if (b.len()-1) % stride != 0 { return "" }
+    let s = std.bytes.Bytes.with_capacity((b.len()-1)/stride)
+    let i: u64 = 1
+    while i < b.len() {
+        if b[i] == 0 || b[i] > 127 || (stride == 2 && b[i+1] != 0) { return "" }
+        s.push_byte(b[i])
+        i += stride
+    }
+    s.to_str() ?? ""
+}
+
+priv fn legacy_slot(key: [u8]) -> u64 {
+    let origin = "_https://underbough.safirey.com"
+    if key.len() <= origin.len()+1 || key.len() > 96 || key[origin.len()] != 0 { return 7 }
+    for i in 0..origin.len() { if key[i] != origin.byte(i) { return 7 } }
+    let field = legacy_string(key[origin.len()+1..key.len()])
+    for k in 0..7 { if field == legacy_field(k) { return k } }
+    7
+}
+
+priv fn legacy_accept(mut db: LegacyDb, seq: u64, slot: u64, bytes: [u8]) {
+    if slot >= 7 || seq <= db.values[slot].seq { return }
+    // A tombstone or malformed value still supersedes older records.
+    db.values[slot] = LegacyEntry { seq, value: legacy_string(bytes) }
+}
+
+priv fn legacy_var(mut r: std.bytes.Reader) -> u64 {
+    let n: u64 = 0
+    for i in 0..9 {
+        let .Some(byte) = r.u8() else { return std.u64.MAX }
+        n |= (byte & 127).to_u64() << (7*i)
+        if byte < 128 { return n }
+    }
+    std.u64.MAX
+}
+
+priv fn legacy_skip(mut r: std.bytes.Reader) -> bool {
+    let n = legacy_var(mut r)
+    r.skip(n).is_some()
+}
+
+priv fn legacy_batch(mut db: LegacyDb, bytes: [u8]) -> bool {
+    let r = std.bytes.Reader.new(bytes)
+    let seq = r.u64_le() ?? 0
+    let count = (r.u32_le() ?? 0xffffffff).to_u64()
+    if seq == 0 || seq > 0xffffffffffffff || count > 32768 || seq+count > 0x100000000000000 { return false }
+    for i in 0..count {
+        let kind = r.u8() ?? 255
+        if kind > 1 { return false }
+        let kn = legacy_var(mut r)
+        let .Some(k) = r.take(kn) else { return false }
+        let slot = legacy_slot(k)
+        let vn = if kind == 1 { legacy_var(mut r) } else { 0 }
+        let .Some(v) = r.take(vn) else { return false }
+        legacy_accept(mut db,seq+i,slot,v)
+    }
+    r.is_empty()
+}
+
+/// LevelDB VersionEdit. Only live table numbers and the two log numbers
+/// are needed. An unknown dialect cancels the import instead of guessing.
+priv fn legacy_edit(mut db: LegacyDb, bytes: [u8]) -> bool {
+    let r = std.bytes.Reader.new(bytes)
+    while !r.is_empty() {
+        let tag = legacy_var(mut r)
+        if tag == 1 {
+            if !legacy_skip(mut r) { return false }
+        } else if tag == 2 || tag == 3 || tag == 4 || tag == 9 {
+            let n = legacy_var(mut r)
+            if n == std.u64.MAX { return false }
+            if tag == 2 { db.log = n }
+            if tag == 9 { db.prev = n }
+        } else if tag == 5 {
+            if legacy_var(mut r) > 6 || !legacy_skip(mut r) { return false }
+        } else if tag == 6 || tag == 7 {
+            let level = legacy_var(mut r)
+            let n = legacy_var(mut r)
+            if level > 6 || n == 0 || n > 999999999 { return false }
+            if tag == 6 {
+                for i in 0..db.tables.len() {
+                    if db.tables[i] == n { db.tables[i] = 0 }
+                }
+            } else {
+                if legacy_var(mut r) > 4194304 || !legacy_skip(mut r) || !legacy_skip(mut r) { return false }
+                let hole = db.tables.len()
+                for i in 0..db.tables.len() {
+                    if db.tables[i] == n { return false }
+                    if db.tables[i] == 0 { hole = i }
+                }
+                if hole < db.tables.len() { db.tables[hole] = n } else {
+                    if db.tables.len() >= 64 { return false }
+                    db.tables.push(n)
+                }
+            }
+        } else { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn legacy_crc(data: [u8]) -> u32 {
+    let v = std.hash.crc32c(data)
+    ((v >> 15) | (v << 17)) + 0xa282ead8
+}
+
+/// Records are CRC-32C protected and may span 32 KiB blocks. Stop on any
+/// invalid chain so a damaged deletion cannot resurrect a stale entry.
+priv fn legacy_log(mut db: LegacyDb, b: [u8], manifest: bool) -> bool {
+    let pos: u64 = 0
+    let joining = false
+    let record = std.bytes.Bytes.new()
+    while pos < b.len() {
+        let limit = std.num.min(b.len(),pos+32768-pos%32768)
+        if limit-pos < 7 {
+            for i in pos..limit { if b[i] != 0 { return false } }
+            pos = limit
+            continue
+        }
+        let r = std.bytes.Reader.new(b[pos..pos+7])
+        let crc = r.u32_le() ?? 0
+        let n = (r.u16_le() ?? 0).to_u64()
+        let tag = b[pos+6]
+        if tag == 0 && n == 0 && crc == 0 {
+            for i in pos+7..limit { if b[i] != 0 { return false } }
+            pos = limit
+            continue
+        }
+        let end = pos+7+n
+        if tag < 1 || tag > 4 || end > limit || joining != (tag >= 3) { return false }
+        if legacy_crc(b[pos+6..end]) != crc || record.len()+n > 1048576 { return false }
+        record.push_bytes(b[pos+7..end])
+        joining = tag == 2 || tag == 3
+        if !joining {
+            let valid = if manifest { legacy_edit(mut db,record.view_of()) } else { legacy_batch(mut db,record.view_of()) }
+            if !valid { return false }
+            record.clear()
+        }
+        pos = end
+    }
+    !joining
+}

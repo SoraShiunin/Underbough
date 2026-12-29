@@ -1,20 +1,12 @@
 # Field recordings
 
-The hosted game uses 52 short edits from 28 recordings on Freesound. Each source page listed **Creative Commons Zero 1.0** when reviewed on 16 December 2026. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) allows copying, commercial use, editing and redistribution. Credits are included to make the sources easy to review. These recordings are nonexclusive.
+The optional field sound pack uses 52 short edits from 28 recordings on Freesound. Each source page listed **Creative Commons Zero 1.0** when reviewed on 16 December 2026. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) allows copying, commercial use, editing and redistribution. Credits are included to make the sources easy to review. These recordings are nonexclusive.
 
-The public build uses procedural audio by default. The recordings below are credited for reference. To include a local recording you have rights to use, save a mono, 16-bit PCM WAV at 24 kHz with the corresponding filename under `game/assets/foley/`. Use 20 ms to 2 seconds of audio. The builder embeds local files into the game and Git ignores them.
+The public build uses procedural audio by default. The recordings below are credited for reference. To include a local recording you have rights to use, save a mono, 16-bit PCM WAV at 24 kHz with the corresponding filename under `game/assets/foley/`. Use 20 ms to 2 seconds of audio. The APK packer includes these local files. Public Git ignores them.
 
-## Where to make changes
+## Mixer
 
-- **One object** — In [Workshop](WORKSHOP.md), choose **Scenes → Objects**. Select the biome and contact, then switch takes, tune a material or import a replacement for just that object.
-- **A material** — Under **Project → Impact sounds**, choose a biome. Each contact has a main recording pair and a detail pair. The two takes alternate on repeated hits. Speed and pitch variation apply during play.
-- **A shared recording** — Choose **Project → Field recordings**, listen to an edit, then replace it. The change follows that file into every material using it. Update this register if you replace a recording. Preview a draft before saving.
-
-## Source and build
-
-The following filenames describe the optional WAV inputs. The table gives the selected windows in seconds in each high-quality MP3 preview, before trimming leading silence, filtering, fades and level adjustments. The rolling ball uses a crossfaded loop. The [source register](assets/foley/sources.json) records the source links, processing settings, and SHA-256 digests of the downloads and edited WAVs.
-
-Run `python -B build-multi.py` from this checkout. The builder reads the WAVs in a fixed order, validates duration and format, and packs logarithmic 8-bit samples into the client. No remote audio requests are needed. [habitat-audio.js](src/habitat-audio.js) decodes individual recordings on demand and mixes short layers into a single buffer per hit. [sound.js](src/sound.js) controls rolling, water, music and playback.
+The [Blood sound stage](engine/soundstage.blood) selects materials and alternates takes by biome and contact. Change the sample mapping in `sound_bank` and the layer choices in `sound_habitat`. Missing cuts use procedural voices. See [the source register](assets/foley/sources.json) for file names, processing records and digests. The table gives the selected windows in seconds before trimming, filtering, fades and level adjustments.
 
 | Recording | Creator | Edit and source window in seconds |
 | --- | --- | --- |

@@ -1,13 +1,11 @@
 # Generated packages and local tool state
 /outputs/
 /game/dist/
-/game/engine/.blood/
-/android/build/
-/android/scratch/
-.checks/
-node_modules/
-__pycache__/
-*.py[cod]
+.blood/
+/game/build/
+*.exe
+*.so
+*.pdb
 *.apk
 *.aab
 *.idsig
@@ -29,7 +27,7 @@ local.properties
 *.db-shm
 
 # Signing material and developer secrets
-/android/private/
+/game/android/private/
 secrets/
 credentials.json
 *.p12

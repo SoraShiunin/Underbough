@@ -4,10 +4,8 @@
 namespace underbough
 
 @overflow(wrap)
-@export("ub_decor")
 pub fn decor(s: u32) -> u32 { s * 1664525 + 1013904223 }
 
-@export("ub_warp")
 pub fn route_warp(z: f64, theta: f64, amount: f64, axis: i32) -> f64 {
     warp_at(z,theta,amount,axis)
 }
@@ -17,7 +15,6 @@ priv fn warp_at(z: f64, theta: f64, amount: f64, axis: i32) -> f64 {
     else { amount*(0.49*(z*0.056+theta).sin()+0.22*(z*0.132-theta*0.81).sin()) }
 }
 
-@export("ub_ridge")
 pub fn ridge(z: f64, x: f64, theta: f64, strength: f64, shape: f64, depth: f64) -> f64 {
     ridge_at(z,x,theta,strength,shape,depth)
 }
@@ -29,7 +26,6 @@ priv fn ridge_at(z: f64, x: f64, theta: f64, strength: f64, shape: f64, depth: f
         smooth(19.0,53.0,x.abs())*strength*(1.0+0.67*(z*0.047+x*0.081+sign(x)*theta).sin())
 }
 
-@export("ub_profile")
 pub fn route_profile(r: [f64], z: f64, warp: f64, axis: i32) -> f64 {
     profile_at(r,z,warp,axis)
 }
@@ -53,7 +49,6 @@ priv fn profile_at(r: [f64], z: f64, warp: f64, axis: i32) -> f64 {
     if lower { h*smooth(31.0,90.0,z) } else { h }
 }
 
-@export("ub_creek")
 pub fn creek(z: f64) -> f64 { creek_at(z) }
 
 priv fn creek_at(z: f64) -> f64 {
@@ -70,40 +65,10 @@ priv fn channel_width(z: f64, opening: f64, water: f64) -> f64 {
     3.45+0.73*(z*0.087).sin()+opening*(1.72+0.65*(z*0.119-0.7).sin())+water
 }
 
-@export("ub_banks")
-pub fn creek_banks(mut edges: [f64], z: f64, water: f64) -> i32 {
-    if edges.len() != 2 { return -1 }
-    let opening = creek_at(z)
-    edges[0] = inside_bank(z,opening)
-    edges[1] = edges[0]+channel_width(z,opening,water)
-    0
-}
-
-@export("ub_terrain")
-pub fn terrain(z: f64, x: f64, water: f64, relief: f64) -> f64 {
-    if x <= 0.0 { return terrain_at(z,x,relief,0.0,0.0,0.0) }
-    let opening = creek_at(z)
-    let a = inside_bank(z,opening)
-    let b = a+channel_width(z,opening,water)
-    terrain_at(z,x,relief,a,b,creek_bed(z,opening))
-}
-
 priv fn creek_bed(z: f64, opening: f64) -> f64 {
     -2.91+2.10*opening+0.11*(z*0.095).cos()
 }
 
-priv fn terrain_at(z: f64, x: f64, relief: f64, a: f64, b: f64, bed: f64) -> f64 {
-    let d = x.abs()
-    let shoulder = -0.72+0.24*(z*0.17+0.61*x).sin()
-    let upland = -1.75+0.48*(z*0.042+x*0.25).sin()
-    if x <= 0.0 { return mix(shoulder,upland,smooth(5.35,15.0,d))+relief }
-    if d < a { return mix(shoulder,bed,smooth(5.25,a,d))+relief*(1.0-smooth(a-3.0,a,d)) }
-    if d <= b { return bed }
-    let bank = std.f64.max(upland,bed+0.82+0.31*(z*0.13).sin())
-    bed+(bank-bed+relief)*smooth(b,b+2.8,d)
-}
-
-@export("ub_litter")
 pub fn litter(z: f64) -> f64 {
     let first = smooth(2.0,12.0,z)*(1.0-smooth(36.0,51.0,z))
     let rain = smooth(343.0,359.0,z)*(1.0-smooth(390.0,404.0,z))
@@ -112,81 +77,12 @@ pub fn litter(z: f64) -> f64 {
         (3.65+0.54*(z*0.163+0.6).sin()+0.28*(z*0.341).cos())
 }
 
-@export("ub_grain")
 pub fn trail_grain(z: f64, x: f64) -> f64 { grain_at(z,x) }
 
 priv fn grain_at(z: f64, x: f64) -> f64 {
     0.52*(z*0.189+x*0.73).sin()+0.29*(z*0.773-x*0.31+0.7).sin()+0.19*(z*1.41+x*2.7+0.3).sin()
 }
 
-priv fn bank_floor(q: [f64], z: f64, x: f64, a: f64, b: f64, bed: f64) -> f64 {
-    if x > 0.0 && x >= a && x <= b { return bed }
-    let relief = if q[1] == 0.0 && q[3] == 0.0 { 0.0 }
-        else { ridge_at(z,x,q[0],q[1],q[2],q[3]) }
-    terrain_at(z,x,relief,a,b,bed)
-}
-
-/// One side of a bank. Input: ridge phase, strength, shape, depth, water
-/// and 8 or 16 lateral coordinates. Output: burial depth and backwater cut,
-/// then floor, soil variation, surface grain and dry wash grain per lane.
-@budget(max_heap_allocs: 0)
-@export("ub_bank_row")
-pub fn bank_row(q: [f64], mut dst: [f64], z: f64, side: f64, mid: f64,
-                edge: f64, earth: i32, crust: i32, dry: f64, back: f64) -> i32 {
-    let east = side > 0.0
-    if dst.len() != 66 || (q.len() != 21 && (east || q.len() != 13)) { return -1 }
-    let n = q.len()-5
-    let opening = if east { creek_at(z) } else { 0.0 }
-    let a = if east { inside_bank(z,opening) } else { 0.0 }
-    let b = if east { a+channel_width(z,opening,q[4]) } else { 0.0 }
-    let bed = if east { creek_bed(z,opening) } else { 0.0 }
-    let base = if earth != 0 { 0.59*grain_at(z*0.73,side*3.1) } else { 0.0 }
-    dst[0] = 1.30+0.24*grain_at(z,side)
-    dst[1] = if back > 0.0 { bank_floor(q,z,-13.1,a,b,bed)-1.11 } else { 0.0 }
-    // The seven carved stream lanes all replace their local floor with
-    // the same sample from the meandering channel's centre.
-    let middle = if east { bank_floor(q,z,mid,a,b,bed) } else { 0.0 }
-    for i in 0..n {
-        if (east && i == 0) || (!east && i+1 == n) { continue }
-        let x = q[5+i]
-        let k = 2+4*i
-        let cut = east && i >= 3 && i <= 9
-        dst[k+1] = if earth != 0 { base+0.41*grain_at(z*0.31,side*2.7+x*0.73) } else { 0.0 }
-        // The playa bypasses the rest of the profile. Preserve the two
-        // endpoints used to interpolate dry washes on the other lanes.
-        if crust != 0 && x.abs()-edge >= 0.65 && x.abs() <= 28.0 &&
-           !(east && dry > 0.001 && (i == 2 || i == 10)) { continue }
-        dst[k] = if cut { middle } else { bank_floor(q,z,x,a,b,bed) }
-        dst[k+2] = if earth != 0 || (east && (i == 3 || i == 9)) { grain_at(z,x) } else { 0.0 }
-        dst[k+3] = if cut && dry > 0.001 { grain_at(z*0.9,x) } else { 0.0 }
-    }
-    0
-}
-
-test "bank kernel preserves asymmetric terrain, stream and dry wash samples" {
-    let q: [f64; 21] = [0.0; 21]
-    let out: [f64; 66] = [0.0; 66]
-    q[0] = 0.43
-    q[1] = 1.24
-    q[2] = 0.29
-    q[3] = 0.47
-    q[4] = -0.32
-    let z = 84.2
-    for i in 0..16 { q[5+i] = 4.65+i.to_f64()*0.92 }
-    assert bank_row(q,mut out,z,1.0,12.4,4.65,1,0,0.3,0.0) == 0
-    for i in 1..16 {
-        let x = if i >= 3 && i <= 9 { 12.4 } else { q[5+i] }
-        let r = ridge(z,x,q[0],q[1],q[2],q[3])
-        assert out[2+4*i] == terrain(z,x,q[4],r)
-    }
-    assert out[5+4*5] == trail_grain(z*0.9,q[10])
-    for i in 0..16 { q[5+i] = -q[5+i] }
-    assert bank_row(q,mut out,z,-1.0,12.4,4.65,0,0,0.0,0.7) == 0
-    assert out[1] == terrain(z,-13.1,0.0,ridge(z,-13.1,q[0],q[1],q[2],q[3]))-1.11
-    assert out[3] == 0.0 && out[4] == 0.0
-}
-
-@export("ub_tread")
 pub fn tread(z: f64, x: f64, rise: f64) -> f64 { tread_at(z,x,rise) }
 
 priv fn tread_at(z: f64, x: f64, rise: f64) -> f64 {
@@ -195,14 +91,12 @@ priv fn tread_at(z: f64, x: f64, rise: f64) -> f64 {
         (0.029*grain_at(z,x)+0.018*(0.28*z-1.6*x).sin())*roll
 }
 
-@export("ub_verge")
 pub fn verge(z: f64, side: f64) -> f64 { verge_at(z,side) }
 
 priv fn verge_at(z: f64, side: f64) -> f64 {
     4.77+0.23*grain_at(z*0.73,7.3*side)+0.17*(z*0.195+side*2.7).sin()
 }
 
-@export("ub_wear")
 pub fn trail_wear(z: f64, x: f64) -> f64 { wear_at(z,x) }
 
 priv fn wear_at(z: f64, x: f64) -> f64 {
@@ -211,70 +105,11 @@ priv fn wear_at(z: f64, x: f64) -> f64 {
         0.31*(z*0.153-x*1.17+0.8).sin()*(0.454*z+0.71*x).cos()+0.20*(0.53*z+x*2.08).sin()
 }
 
-@export("ub_habitat")
 pub fn trail_habitat(z: f64, side: f64) -> f64 { habitat_at(z,side) }
 
 priv fn habitat_at(z: f64, side: f64) -> f64 {
     smooth(-0.24,0.53,0.59*(z*0.189+side*0.92).sin()+0.40*(z*0.42-side*0.57).sin()+
         0.21*(z*0.79+side*2.85).sin())
-}
-
-// Seven values per station: split strength, distance from site, side,
-// distance from lip, jump height, bank scale and curvature. A zero side
-// denotes a plain road or a station before the start of the first section.
-priv fn road_sample(q: [f64], i: u64, z: f64, x: f64) -> f64 {
-    let side = q[i+2]
-    if side == 0.0 { return tread_at(z,x,0.0) }
-    let y = channel_at(q[i],side,z,x)
-    tread_at(z,x,rise_at(y,q[i+1],x,side,q[i+3],q[i+4],q[i+5],q[i+6]))
-}
-
-/// One regular cross-section. Evaluate both sides in drawing order, sharing
-/// the three longitudinal stations and their exact elevations. Preserve the
-/// finite differences used by the single-point normal and puddle samplers.
-@budget(max_heap_allocs: 0)
-@export("ub_tread_row")
-pub fn tread_row(q: [f64], mut dst: [f64], z: f64, above: f64, below: f64) -> i32 {
-    if q.len() != 21 || dst.len() != 60 { return -1 }
-    for s in 0..2 {
-        let side = if s == 0 { -1.0 } else { 1.0 }
-        let edge = side*verge_at(z,side)
-        let damp = habitat_at(z,side)
-        for j in 0..5 {
-            let k = (s*5+j)*6
-            let x = if j == 0 { 0.0 } else { edge*(j.to_f64()*0.25) }
-            dst[k] = x
-            dst[k+1] = road_sample(q,0,z,x)
-            dst[k+2] = (road_sample(q,0,z,x+0.18)-road_sample(q,0,z,x-0.18))/0.36
-            dst[k+3] = (above+road_sample(q,7,z+0.18,x)-below-road_sample(q,14,z-0.18,x))/0.36
-            dst[k+4] = if j == 4 { grain_at(z*0.46,side*5.0) } else { wear_at(z,x) }
-            dst[k+5] = damp
-        }
-    }
-    0
-}
-
-test "tread kernel keeps scalar elevations and normals at section seams" {
-    let q: [f64; 21] = [0.0; 21]
-    let out: [f64; 60] = [0.0; 60]
-    let z = 180.0
-    // Banked jump on this row, split ahead and an unmodified row behind.
-    q[2] = -1.0
-    q[4] = 0.35
-    q[5] = 0.4
-    q[6] = 0.38
-    q[7] = 0.76
-    q[9] = 1.0
-    assert tread_row(q,mut out,z,-24.3,-24.1) == 0
-    for j in 0..10 {
-        let k = j*6
-        let x = out[k]
-        assert out[k+1] == tread(z,x,rise(0.0,0.0,x,-1.0,0.0,0.35,0.4,0.38))
-        let h = tread(z+0.18,x,channel(0.76,1.0,z+0.18,x))
-        assert out[k+3] == (-24.3+h+24.1-tread(z-0.18,x,0.0))/0.36
-    }
-    assert out[24] == -verge(z,-1.0) && out[54] == verge(z,1.0)
-    assert out[1] == out[31] && out[2] == out[32] && out[3] == out[33]
 }
 
 test "render terrain joins the trail with a level lower entry" {
@@ -285,7 +120,12 @@ test "render terrain joins the trail with a level lower entry" {
     assert route_profile(profile,30.0,0.6,1) == 0.0
     assert route_profile(profile,95.0,0.0,1) < -23.0
     assert tread(47.0,0.0,0.2) == 0.2
-    let edges: [f64; 2] = [0.0; 2]
-    assert creek_banks(mut edges,20.0,0.0) == 0 && edges[0] < edges[1]
-    assert terrain(20.0,edges[0],0.0,0.0) == terrain(20.0,edges[1],0.0,0.0)
+    // Sample the same riverbanks used to generate native ground. The
+    // river bed now carries grain, but both banks must still meet water.
+    let plan: [f64; 19] = [0.0; 19]
+    plan[1] = 1.0
+    let m = make_map(137,0,3,false,10000.0,0.0,plan)
+    let line = map_line(m,20.0)
+    assert line.a > 4.65 && line.a < line.b
+    assert map_at(line,line.a).y < line.pond && map_at(line,line.b).y < line.pond
 }

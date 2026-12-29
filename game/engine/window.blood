@@ -1,0 +1,453 @@
+/// Native Win64 window, keyboard, mouse and WGL context. The pointer-sized
+/// handles are released on the thread that created them.
+namespace underbough
+
+priv fn device_tier() -> i32 { display_tier(0,0.0,0.0) }
+
+@repr(C)
+pub struct WindowClass {
+    pub style: u32
+    pub callback: u64
+    pub class_extra: i32
+    pub window_extra: i32
+    pub instance: u64
+    pub icon: u64
+    pub cursor: u64
+    pub background: u64
+    pub menu: u64
+    pub name: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WindowRect {
+    pub left: i32
+    pub top: i32
+    pub right: i32
+    pub bottom: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WindowPoint {
+    pub x: i32
+    pub y: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WindowMessage {
+    pub hwnd: u64
+    pub code: u32
+    pub wp: u64
+    pub lp: u64
+    pub time: u32
+    pub x: i32
+    pub y: i32
+    pub reserved: u32
+}
+
+pub extern service WinHost {
+    fn process_ids(@ptr mut slots: [u32], count: u32) -> u32 = "GetConsoleProcessList"
+    fn release_console() -> i32 = "FreeConsole"
+    fn resolution() -> i32 = "SetProcessDPIAware"
+    fn executable(module: u64, @ptr mut dest: [u16], size: u32) -> u32 = "GetModuleFileNameW"
+    fn encode(page: u32, flags: u32, @ptr input: [u16], chars: i32, @ptr mut dest: [u8], size: i32, alt: u64, replaced: u64) -> i32 = "WideCharToMultiByte"
+    fn module(name: u64) -> u64 = "GetModuleHandleA"
+    fn procedure(handle: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn cursor(instance: u64, name: u64) -> u64 = "LoadCursorA"
+    fn register(desc: WindowClass) -> u16 = "RegisterClassA"
+    fn unregister(name: std.ffi.CStr, instance: u64) -> i32 = "UnregisterClassA"
+    fn adjust(mut rect: WindowRect, style: u32, menu: i32) -> i32 = "AdjustWindowRect"
+    fn create(ex: u32, kind: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
+    fn dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn show(hwnd: u64, command: i32) -> i32 = "ShowWindow"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn valid(hwnd: u64) -> i32 = "IsWindow"
+    fn iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn peek(mut msg: WindowMessage, hwnd: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageA"
+    fn translate(msg: WindowMessage) -> i32 = "TranslateMessage"
+    fn dispatch(msg: WindowMessage) -> i64 = "DispatchMessageA"
+    fn front() -> u64 = "GetForegroundWindow"
+    fn client(hwnd: u64, mut r: WindowRect) -> i32 = "GetClientRect"
+    fn mouse(mut p: WindowPoint) -> i32 = "GetCursorPos"
+    fn local(hwnd: u64, mut p: WindowPoint) -> i32 = "ScreenToClient"
+    fn capture(hwnd: u64) -> u64 = "SetCapture"
+    fn release() -> i32 = "ReleaseCapture"
+    fn clock(@ptr mut n: [i64]) -> i32 = "QueryPerformanceCounter"
+    fn frequency(@ptr mut n: [i64]) -> i32 = "QueryPerformanceFrequency"
+    fn utc(@ptr mut fields: [u16]) = "GetSystemTime"
+    fn sleep(ms: u32) = "Sleep"
+    fn choose(dc: u64, @ptr descriptor: [u8]) -> i32 = "ChoosePixelFormat"
+    fn set_format(dc: u64, index: i32, @ptr descriptor: [u8]) -> i32 = "SetPixelFormat"
+    fn swap(dc: u64) -> i32 = "SwapBuffers"
+    fn context(dc: u64) -> u64 = "wglCreateContext"
+    fn current(dc: u64, gl: u64) -> i32 = "wglMakeCurrent"
+    fn dispose(gl: u64) -> i32 = "wglDeleteContext"
+}
+
+/// One byte per virtual key. Bit 0 holds the physical state, bit 1 survives a
+/// press and release between frames. Mouse buttons share the same interface.
+pub struct Window {
+    pub hwnd: u64 = 0
+    pub dc: u64 = 0
+    pub width: i32 = 1280
+    pub height: i32 = 720
+    pub focus: bool = false
+    pub minimized: bool = false
+    pub dt: f64 = 0.0
+    pub mx: f64 = 0.0
+    pub my: f64 = 0.0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub wheel: i32 = 0
+    pub stick: bool = false
+    pub stick_x: f64 = 0.0
+    pub stick_y: f64 = 0.0
+    pub stick_radius: f64 = 72.0
+    pub stick_dx: f64 = 0.0
+    pub stick_dy: f64 = 0.0
+    pub tap: bool = false
+    priv rc: u64 = 0
+    priv owner: u64 = 0
+    priv hidden: bool = false
+    priv held: Vec<u8>
+    priv ticks: Vec<i64>
+    priv previous: i64 = 0
+    priv frequency: f64 = 1.0
+    priv wheel_rest: i32 = 0
+    priv press_time: u32 = 0
+    priv dragged: bool = false
+}
+
+/// SYSTEMTIME places the day of the week at index 2 and the date at 3.
+pub fn wall_date(mut out: [i32]) needs { WinHost } {
+    if out.len() < 3 { return }
+    let t: [u16; 8] = [0; 8]
+    WinHost.utc(mut t)
+    out[0] = t[0].to_i32()
+    out[1] = t[1].to_i32()
+    out[2] = t[3].to_i32()
+    if out.len() >= 4 { out[3] = t[4].to_i32() }
+}
+
+/// New trails may differ even when restarted during the same millisecond.
+/// Saved rides use the stored seed directly and never consult the clock.
+@overflow(wrap)
+priv fn window_seed(t: [u16], ticks: u64) -> u32 {
+    let x = ((ticks ^ (ticks >> 32)) & 0xffffffff).to_u32()
+    for v in t { x = (x ^ v.to_u32()) * 16777619 }
+    x ^= x >> 16
+    x *= 2246822519
+    x ^= x >> 13
+    x *= 3266489917
+    x ^= x >> 16
+    if x == 0 { 1 } else { x }
+}
+
+pub fn fresh_seed() -> u32 needs { WinHost } {
+    let t: [u16; 8] = [0; 8]
+    let ticks: [i64; 1] = [0; 1]
+    WinHost.utc(mut t)
+    let _ = WinHost.clock(mut ticks)
+    window_seed(t, std.num.max(0, ticks[0]).to_u64())
+}
+
+pub fn key_down(w: Window, vk: i32) -> bool {
+    vk >= 0 && vk < 256 && (w.held[vk.to_u64()] & 1) != 0
+}
+
+pub fn key_hit(w: Window, vk: i32) -> bool {
+    vk >= 0 && vk < 256 && (w.held[vk.to_u64()] & 2) != 0
+}
+
+/// Right, left, brake, accelerate. Unpressed keys leave the floating
+/// joystick in control. A resting joystick starts at the slowest speed.
+pub fn window_axes(w: Window, mut axes: [f64]) -> i32 {
+    let buttons: i32 = 0
+    if key_down(w, 39) || key_down(w, 68) { buttons += 1 }
+    if key_down(w, 37) || key_down(w, 65) { buttons += 2 }
+    if key_down(w, 40) || key_down(w, 83) { buttons += 4 }
+    if key_down(w, 38) || key_down(w, 87) { buttons += 8 }
+    controls(mut axes, buttons, w.stick_dx, -w.stick_dy)
+}
+
+/// Clear any pointer held over a menu when changing to a ride.
+pub fn window_reset_stick(mut w: Window) {
+    w.stick = false
+    w.stick_dx = 0.0
+    w.stick_dy = 0.0
+    w.tap = false
+}
+
+priv fn stick_axis(distance: f64, radius: f64) -> f64 {
+    let dead = radius * 0.105
+    sign(distance) * bound((distance.abs() - dead) / (radius - dead), 0.0, 1.0)
+}
+
+priv fn stick_point(mut w: Window, x: f64, y: f64) {
+    if !w.stick { return }
+    w.stick_dx = stick_axis(x - w.stick_x, w.stick_radius)
+    w.stick_dy = stick_axis(y - w.stick_y, w.stick_radius)
+    if w.stick_dx != 0.0 || w.stick_dy != 0.0 { w.dragged = true }
+}
+
+priv fn stick_coord(word: u64) -> f64 {
+    let low = (word & 65535).to_i32()
+    if low > 32767 { (low - 65536).to_f64() } else { low.to_f64() }
+}
+
+/// Message times wrap roughly every 49 days. Unsigned subtraction keeps
+/// fast taps valid across that boundary.
+@overflow(wrap)
+priv fn stick_action(mut w: Window, code: u32, coords: u64, time: u32) {
+    let x = stick_coord(coords)
+    let y = stick_coord(coords >> 16)
+    if code == 0x201 {
+        window_reset_stick(mut w)
+        w.stick = true
+        w.stick_x = x
+        w.stick_y = y
+        w.stick_radius = bound(std.num.min(w.width,w.height).to_f64() * 0.11, 48.0, 116.0)
+        w.press_time = time
+        w.dragged = false
+    } else if w.stick {
+        stick_point(mut w, x, y)
+        if code == 0x202 {
+            window_reset_stick(mut w)
+            w.tap = !w.dragged && time - w.press_time <= 280
+        }
+    }
+}
+
+pub fn window_wait(ms: u32) needs { WinHost } {
+    WinHost.sleep(ms)
+}
+
+pub fn present_window(w: Window) needs { WinHost } {
+    if w.dc != 0 && !w.minimized { let _ = WinHost.swap(w.dc) }
+}
+
+pub fn close_window(mut w: Window) needs { WinHost } {
+    if w.rc != 0 {
+        WinHost.current(0, 0)
+        WinHost.dispose(w.rc)
+        w.rc = 0
+    }
+    if w.hwnd != 0 && WinHost.valid(w.hwnd) != 0 {
+        if w.dc != 0 { let _ = WinHost.release_dc(w.hwnd, w.dc) }
+        let _ = WinHost.destroy(w.hwnd)
+    }
+    if w.owner != 0 { let _ = WinHost.unregister(c"Underbough.Blood.View", w.owner) }
+    w.hwnd = 0
+    w.dc = 0
+    w.owner = 0
+    w.focus = false
+}
+
+priv fn attach_window(mut w: Window) -> bool needs { WinHost } {
+    let instance = WinHost.module(0)
+    let user = WinHost.module(c"user32.dll".as_ptr())
+    if instance == 0 || user == 0 { return false }
+    let procedure = WinHost.procedure(user, c"DefWindowProcA")
+    if procedure == 0 { return false }
+    // CS_OWNDC. The system handles non-client messages, title-bar drag,
+    // resizing and accelerator menus. Input stays in the queue below.
+    let class_name = c"Underbough.Blood.View"
+    let wc = WindowClass {
+        style: 32, callback: procedure, class_extra: 0, window_extra: 0,
+        instance, icon: 0, cursor: WinHost.cursor(0, 32512), background: 0,
+        menu: 0, name: class_name.as_ptr()
+    }
+    if WinHost.register(wc) == 0 { return false }
+    w.owner = instance
+    // WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+    let style: u32 = 0x06cf0000
+    let sw = std.num.max(320, WinHost.metric(0))
+    let sh = std.num.max(240, WinHost.metric(1))
+    let width = std.num.min(1280, std.num.min(sw - 32, (sh - 80) * 16 / 9))
+    let height = width * 9 / 16
+    let r = WindowRect { left: 0, top: 0, right: width, bottom: height }
+    if WinHost.adjust(mut r, style, 0) == 0 { return false }
+    let outer_x = r.right - r.left
+    let outer_y = r.bottom - r.top
+    w.hwnd = WinHost.create(0, class_name, c"Underbough", style, (sw - outer_x) / 2,
+        (sh - outer_y) / 2, outer_x, outer_y, 0, 0, instance, 0)
+    if w.hwnd == 0 { return false }
+    w.dc = WinHost.dc(w.hwnd)
+    if w.dc == 0 { return false }
+    // PIXELFORMATDESCRIPTOR (40 bytes): double buffered RGBA8,
+    // PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL, depth 24, stencil 8.
+    let pixel: Vec<u8> = [
+        40,0, 1,0, 37,0,0,0, 0,32, 8,0, 8,0, 8,0, 8,0,
+        0,0,0,0,0, 24,8, 0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+    ]
+    let index = WinHost.choose(w.dc, pixel)
+    if index == 0 || WinHost.set_format(w.dc, index, pixel) == 0 { return false }
+    w.rc = WinHost.context(w.dc)
+    if w.rc == 0 || WinHost.current(w.dc, w.rc) == 0 { return false }
+    if !w.hidden { let _ = WinHost.show(w.hwnd, 5) }
+    if WinHost.client(w.hwnd, mut r) == 0 { return false }
+    w.width = r.right
+    w.height = r.bottom
+    if WinHost.frequency(mut w.ticks) == 0 || w.ticks[0] <= 0 { return false }
+    w.frequency = w.ticks[0].to_f64()
+    if WinHost.clock(mut w.ticks) == 0 { return false }
+    w.previous = w.ticks[0]
+    true
+}
+
+pub fn open_window(hidden: bool) -> Window needs { WinHost } {
+    let w = Window { hidden, held: Vec.filled<u8>(256, 0), ticks: [0] }
+    if !attach_window(mut w) { close_window(mut w) }
+    w
+}
+
+priv fn window_button(mut keys: [u8], vk: u64, down: bool) {
+    if vk >= keys.len() { return }
+    if down {
+        if (keys[vk] & 1) == 0 { keys[vk] = 3 }
+    } else {
+        keys[vk] = keys[vk] & 2
+    }
+}
+
+priv fn window_start_input(mut keys: [u8], active: bool) {
+    let keep: u8 = if active { 1 } else { 0 }
+    for key in mut keys { key = key & keep }
+}
+
+priv fn window_wheel(mut rest: i32, word: u64) -> i32 {
+    let units = ((word >> 16) & 65535).to_i32()
+    rest += if units > 32767 { units - 65536 } else { units }
+    let ticks = rest / 120
+    rest -= ticks * 120
+    ticks
+}
+
+priv fn window_input(mut w: Window, m: WindowMessage) needs { WinHost } {
+    let code = m.code
+    if code >= 0x200 && code <= 0x202 { stick_action(mut w, code, m.lp, m.time) }
+    // WM_KEYDOWN and WM_SYSKEYDOWN. Ignore repeat messages, even after a
+    // focus change between the original press and this dispatch.
+    if code == 0x100 || code == 0x104 {
+        if (m.lp & 0x40000000) == 0 { window_button(mut w.held, m.wp, true) }
+    } else if code == 0x101 || code == 0x105 {
+        window_button(mut w.held, m.wp, false)
+    } else if code >= 0x201 && code <= 0x209 {
+        let group = (code - 0x201) / 3
+        let button: u64 = if group == 0 { 1 } else if group == 1 { 2 } else { 4 }
+        let down = (code - 0x201) % 3 != 1
+        window_button(mut w.held, button, down)
+        if down {
+            let _ = WinHost.capture(w.hwnd)
+        } else if !key_down(w,1) && !key_down(w,2) && !key_down(w,4) {
+            let _ = WinHost.release()
+        }
+    } else if code == 0x20a {
+        let ticks = window_wheel(mut w.wheel_rest, m.wp)
+        w.wheel += ticks
+    }
+}
+
+/// One message drain per frame. Read only messages addressed to this window.
+/// The UI can use key_hit for a tap or key_down for continuous steering.
+pub fn poll_window(mut w: Window) -> bool needs { WinHost } {
+    if w.hwnd == 0 { return false }
+    let was_focused = w.focus
+    window_start_input(mut w.held, was_focused)
+    w.dx = 0.0
+    w.dy = 0.0
+    w.wheel = 0
+    w.tap = false
+    let m = WindowMessage { hwnd: 0, code: 0, wp: 0, lp: 0, time: 0, x: 0, y: 0, reserved: 0 }
+    while WinHost.peek(mut m, 0, 0, 0, 1) != 0 {
+        if m.code == 0x12 { return false }
+        if m.hwnd == w.hwnd {
+            if m.code == 0x10 { return false }
+            if !w.hidden { window_input(mut w, m) }
+        }
+        let _ = WinHost.translate(m)
+        let _ = WinHost.dispatch(m)
+    }
+    if WinHost.valid(w.hwnd) == 0 { return false }
+    let r = WindowRect { left: 0, top: 0, right: 0, bottom: 0 }
+    if WinHost.client(w.hwnd, mut r) == 0 { return false }
+    w.minimized = WinHost.iconic(w.hwnd) != 0 || r.right <= 0 || r.bottom <= 0
+    if !w.minimized {
+        w.width = r.right
+        w.height = r.bottom
+    }
+    w.focus = !w.minimized && (w.hidden || WinHost.front() == w.hwnd)
+    if !w.focus {
+        if was_focused && (key_down(w,1) || key_down(w,2) || key_down(w,4)) {
+            let _ = WinHost.release()
+        }
+        window_start_input(mut w.held, false)
+        window_reset_stick(mut w)
+        w.wheel_rest = 0
+        w.wheel = 0
+    } else if !w.hidden {
+        let p = WindowPoint { x: 0, y: 0 }
+        if WinHost.mouse(mut p) != 0 && WinHost.local(w.hwnd, mut p) != 0 {
+            if was_focused {
+                w.dx = p.x.to_f64() - w.mx
+                w.dy = p.y.to_f64() - w.my
+            }
+            w.mx = p.x.to_f64()
+            w.my = p.y.to_f64()
+        }
+    }
+    if WinHost.clock(mut w.ticks) == 0 { return false }
+    let delta = (w.ticks[0] - w.previous).to_f64() / w.frequency
+    w.previous = w.ticks[0]
+    // Discard elapsed time while minimized or refocusing, and cap long
+    // frame gaps caused by native resize or window drag operations.
+    w.dt = if w.focus && was_focused { bound(delta, 0.0, 0.1) } else { 0.0 }
+    true
+}
+
+test "native key edge latch survives fast taps without repeated starts" {
+    let w = Window { held: Vec.filled<u8>(256, 0), ticks: [0] }
+    window_button(mut w.held, 13, true)
+    assert key_hit(w, 13) && key_down(w, 13)
+    window_start_input(mut w.held, true)
+    window_button(mut w.held, 13, true)
+    assert !key_hit(w, 13) && key_down(w, 13)
+    window_start_input(mut w.held, false)
+    assert !key_hit(w, 13) && !key_down(w, 13)
+    window_button(mut w.held, 1, true)
+    window_button(mut w.held, 1, false)
+    assert key_hit(w, 1) && !key_down(w, 1)
+    window_start_input(mut w.held, true)
+    assert !key_hit(w, 1) && !key_hit(w, -1) && !key_down(w, 256)
+}
+
+test "native high resolution wheel keeps sub-notch distance" {
+    let remainder: i32 = 0
+    assert window_wheel(mut remainder, 60 << 16) == 0
+    assert window_wheel(mut remainder, 60 << 16) == 1
+    assert window_wheel(mut remainder, 65416 << 16) == -1
+    assert remainder == 0
+}
+
+test "native touch tap, joystick dead zone, diagonal and keyboard priority" {
+    let w = Window { held: Vec.filled<u8>(256, 0), ticks: [0] }
+    let axes: [f64; 2] = [0.0; 2]
+    assert window_axes(w, mut axes) == 0 && axes[0] == 0.0 && axes[1] == -1.0
+    stick_action(mut w, 0x201, 140 | (160 << 16), 0xffffffc0)
+    stick_action(mut w, 0x202, 142 | (162 << 16), 40)
+    assert w.tap && !w.stick
+    stick_action(mut w, 0x201, 520 | (340 << 16), 60)
+    stick_action(mut w, 0x200, 524 | (337 << 16), 90)
+    assert w.stick && !w.tap && w.stick_dx == 0.0 && w.stick_dy == 0.0
+    stick_action(mut w, 0x200, 635 | (210 << 16), 110)
+    assert window_axes(w, mut axes) == 0 && axes[0] == 1.0 && axes[1] == 1.0
+    window_button(mut w.held, 65, true)
+    window_button(mut w.held, 40, true)
+    assert window_axes(w, mut axes) == 0 && axes[0] == -1.0 && axes[1] == -1.0
+    stick_action(mut w, 0x202, 520 | (340 << 16), 130)
+    assert !w.tap && !w.stick && w.stick_dx == 0.0 && w.stick_dy == 0.0
+}

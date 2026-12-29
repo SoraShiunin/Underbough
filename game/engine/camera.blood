@@ -1,0 +1,416 @@
+/// Native cameras share the road evaluator and the same 11-number pose.
+/// Eye, aim and ball are world positions. Field of view and roll use radians.
+namespace underbough
+
+pub struct NativeLens {
+    pub reduced: bool = false
+    pub hide_ball: bool = false
+    pub zoom: f64 = 52.0
+    pub pixels: f64 = 720.0
+    pub radius: f64 = 0.0
+    priv valid: bool = false
+    priv flying: bool = false
+    priv seed: u32 = 0
+    priv depth: u32 = 0
+    priv last_z: f64 = 0.0
+    priv age: f64 = 0.0
+    priv side: f64 = 0.0
+    priv yaw: f64 = 0.0
+    priv arc: f64 = 0.0
+    priv clearance: f64 = 0.0
+    priv rig: [f64; 56]
+    priv nav: [f64; 16]
+}
+
+pub fn native_lens() -> NativeLens {
+    let rig: [f64; 56] = [0.0; 56]
+    rig[4] = 0.058
+    rig[5] = 0.074
+    rig[6] = 12.0
+    rig[7] = 3.42
+    rig[8] = 5.25
+    rig[9] = 0.86
+    rig[10] = 1.56
+    rig[11] = 3.99
+    rig[12] = 1.01
+    rig[13] = 1.30
+    rig[14] = 0.0
+    rig[15] = 1.22
+    NativeLens { rig, nav: [0.0; 16] }
+}
+
+priv fn cam_put(mut v: [f64], i: u64, p: Point) {
+    v[i] = p.x
+    v[i+1] = p.y
+    v[i+2] = p.z
+}
+
+priv fn cam_point(v: [f64], i: u64) -> Point {
+    pt(v[i], v[i+1], v[i+2])
+}
+
+priv fn cam_ball(line: TrailLine, rider: [f64]) -> Point {
+    let top = map_at(line, rider[X])
+    pt(top.x, top.y+RADIUS+rider[HOP], top.z)
+}
+
+priv fn cam_direction(yaw: f64, pitch: f64) -> Point {
+    let cp = pitch.cos()
+    pt(cp*yaw.sin(), pitch.sin(), cp*yaw.cos())
+}
+
+/// Keep the entire sphere inside each frustum plane even during a hard turn
+/// in a narrow window. Begin steering the lens a little before the limit, so
+/// a handoff between free tracking and the safety margin has no hard stop.
+priv fn cam_overhang(distance: f64, half_width: f64, axial: f64) -> f64 {
+    let spare = 0.94*half_width*axial-(RADIUS+0.025)*(1.0+half_width*half_width).sqrt()
+    let margin = std.f64.max(0.0,spare)
+    let excess = distance.abs()-0.78*margin
+    if excess <= 0.0 { return 0.0 }
+    let soft = std.f64.max(0.00001,0.22*margin)
+    sign(distance)*excess*excess/(excess+soft)
+}
+
+priv fn cam_guard(mut view: [f64], aspect: f64) {
+    let eye = cam_point(view,0)
+    let d = minus(cam_point(view,6),eye)
+    let f = unit3(minus(cam_point(view,3),eye))
+    let r0 = unit3(pt(f.z,0.0,-f.x))
+    let r = plus(times(r0,view[10].cos()),times(cross3(f,r0),view[10].sin()))
+    let u = cross3(f,r)
+    let z = d.x*f.x+d.y*f.y+d.z*f.z
+    let x = d.x*r.x+d.y*r.y+d.z*r.z
+    let y = d.x*u.x+d.y*u.y+d.z*u.z
+    if z <= 0.001 { return }
+    let tangent = (RADIUS+0.045)/(std.f64.max(0.01,z*z-RADIUS*RADIUS).sqrt()*aspect*0.94)
+    view[9] = std.f64.max(view[9],std.f64.min(1.76,2.0*tangent.atan()))
+    let half = (view[9]*0.5).tan()
+    let ox = cam_overhang(x,half*aspect,z)
+    let oy = cam_overhang(y,half,z)
+    if ox == 0.0 && oy == 0.0 { return }
+    let delta = plus(times(r,ox/z),times(u,oy/z))
+    let aim = plus(eye,times(unit3(plus(f,delta)),10.5))
+    cam_put(mut view,3,aim)
+}
+
+/// Solve the vertical and horizontal camera angles from an exact desired
+/// optical ray. This also keeps tall windows from hiding the marble behind UI.
+priv fn cam_aim(eye: Point, ball: Point, vfov: f64, aspect: f64, u: f64, v: f64) -> Point {
+    let t = (vfov*0.5).tan()
+    let x = (2.0*u-1.0)*t*aspect
+    let y = (1.0-2.0*v)*t
+    let d = unit3(minus(ball,eye))
+    let s = ((1.0+x*x+y*y)/(1.0+y*y)).sqrt()
+    let pitch = bound(d.y*s,-1.0,1.0).asin()-y.atan()
+    let yaw = d.x.atan2(d.z)-x.atan2(pitch.cos()-y*pitch.sin())
+    plus(eye,times(cam_direction(yaw,pitch),10.5))
+}
+
+/// The editor renders the actual ceramic mesh. Keep its silhouette inside
+/// the same safe area as the palette on both sides of the layout breakpoint.
+pub fn frame_glaze(mut view: [f64], aspect: f64) {
+    if view.len() < 11 { return }
+    let ratio = bound(aspect,0.28,4.0)
+    let wide = ratio >= 1.15
+    let u = if wide { 0.69 } else { 0.50 }
+    let v = if wide { 0.46 } else { 0.24 }
+    let diameter = if wide { 0.35 } else { 0.24 }
+    let vfov = 0.74
+    let hw = (vfov*0.5).tan()
+    let sx = (2.0*u-1.0)*ratio*hw
+    let sy = (1.0-2.0*v)*hw
+    let distance = RADIUS*(1.0+sx*sx+sy*sy).sqrt()*(1.0+1.0/(diameter*diameter*hw*hw)).sqrt()
+    let ball = cam_point(view,6)
+    let toward = minus(ball,cam_point(view,0))
+    let ray = cam_direction(toward.x.atan2(toward.z),-0.44)
+    let eye = minus(ball,times(ray,distance))
+    cam_put(mut view,0,eye)
+    cam_put(mut view,3,cam_aim(eye,ball,vfov,ratio,u,v))
+    view[9] = vfov
+    view[10] = 0.0
+}
+
+/// Pull back from close or orbit views before a hollow. Read exactly the
+/// rider's section stream with a fixed local buffer; no allocations per view.
+priv fn cam_room(m: TrailMap, z: f64, age: f64) -> f64 {
+    let room = if m.depth > 0 { smooth(12.0,40.0,z) } else { smooth(0.0,0.82,age) }
+    if room == 0.0 { return 0.0 }
+    let rows: [f64; 24] = [0.0; 24]
+    let first = ((z-9.0)/SECTION).floor()
+    let last = ((z+43.0)/SECTION).floor()
+    for k in 0..2 {
+        let n = first+k.to_f64()
+        if n > last { break }
+        let count = hazards(mut rows,m.seed,m.depth,m.edition,n,m.limit,0)
+        if count <= 0 { continue }
+        for i in 0..count.to_u64() {
+            let j = i*STRIDE
+            let dz = rows[j+2]-z
+            if rows[j] == 2.0 && dz > -9.0 && dz < 43.0 {
+                room = std.f64.min(room,smooth(7.0,39.0,dz.abs()))
+            }
+        }
+    }
+    room
+}
+
+priv fn cam_ground(m: TrailMap, x: f64, z: f64) -> f64 {
+    map_clearance_at(m,x,z)
+}
+
+/// A split in the tread can place a raised spine between the camera and
+/// the ball. Move the eye up immediately, then settle it over several ticks.
+priv fn cam_lift(m: TrailMap, eye: Point, ball: Point) -> f64 {
+    let needed = 0.0
+    for i in 1..=5 {
+        let t = i.to_f64()/5.0
+        let p = lerp3(ball,eye,t)
+        let floor = cam_ground(m,p.x,p.z)+0.25
+        needed = std.f64.max(needed,(floor-p.y)/t)
+    }
+    needed
+}
+
+priv fn cam_glide(mut rig: [f64], line: TrailLine, ball: Point, yaw: f64,
+                  amount: f64, age: f64, aspect: f64) {
+    if amount <= 0.0001 { return }
+    let frame: [f64; 48] = [0.0; 48]
+    frame[7] = yaw
+    cam_put(mut frame,10,ball)
+    let phase = 0.50+0.46*(age*0.46).sin()
+    let _ = orbit(mut frame,phase,0.57,6.65,line.split,aspect)
+    let eye = cam_point(frame,13)
+    let aim = cam_aim(eye,ball,frame[8],aspect,0.50,0.64)
+    for i in 0..3 {
+        rig[30+i] = mix(rig[30+i],frame[13+i],amount)
+    }
+    let next = lerp3(cam_point(rig,33),aim,amount)
+    cam_put(mut rig,33,next)
+    rig[21] = mix(rig[21],frame[8],amount)
+    rig[20] *= 1.0-amount
+}
+
+/// 0 Follow, 1 Low, 2 Cinematic, 3 Trailhead, 4 First Person.
+@budget(max_heap_allocs: 0)
+pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [f64],
+                   aspect: f64, dt: f64, mode: i32, reduced: bool) {
+    if view.len() < 11 || rider.len() < 11 { return }
+    let elapsed = bound(dt,0.0,0.25)
+    let ratio = bound(aspect,0.28,4.0)
+    let z = rider[Z]
+    let x = rider[X]
+    let hop = rider[HOP]
+    let title = mode == 3
+    let yaw = road_slope(m,z+2.7).atan()
+    let side = x*0.65
+    let reset = !state.valid || state.seed != m.seed || state.depth != m.depth ||
+        (state.last_z-z).abs() > 14.0
+    if reset {
+        state.valid = true
+        state.seed = m.seed
+        state.depth = m.depth
+        state.age = 0.0
+        state.side = side
+        state.yaw = yaw
+        state.clearance = 0.0
+        state.arc = 0.0
+        for i in 0..4 { state.rig[i] = 0.0 }
+    }
+    state.reduced = reduced
+    state.flying = false
+    state.hide_ball = false
+    state.last_z = z
+    state.side = mix(state.side,side,1.0-(-3.4*elapsed).exp())
+    state.yaw = mix(state.yaw,yaw,1.0-(-5.0*elapsed).exp())
+    state.age += elapsed
+    let line = map_line(m,z)
+    let ball = cam_ball(line,rider)
+    let narrow_view = 0.30*std.f64.max(0.0,1.22-ratio)
+    let vfov = narrow_view+(if title { 0.84 } else { 0.86 })
+    let portrait = ratio < 1.04
+    let back = if !title { 5.25 } else if portrait { 6.65 } else { 4.85 }
+    let rear = map_point(m,z-back,state.side-(if title { 0.68 } else { 0.0 }))
+    let height = if title { 2.54 } else { 3.42 }
+    let ey = std.f64.max(line.altitude+height,rear.y+0.90)+hop*(if reduced { 0.08 } else { 0.14 })
+    let initial = pt(rear.x,ey,rear.z)
+    let aim = if title {
+        let u = if portrait { 0.50 } else { 0.50+std.f64.min(0.193,0.43/ratio) }
+        cam_aim(initial,ball,vfov,ratio,u,if portrait { 0.365 } else { 0.595 })
+    } else {
+        let heading = state.yaw
+        let depth = std.f64.max(2.4,(ball.x-rear.x)*heading.sin()+(ball.z-rear.z)*heading.cos())
+        let pitch = (ey-ball.y+hop).atan2(depth)-(0.48*(vfov*0.5).tan()).atan()
+        plus(initial,pt(heading.sin()*10.5,-pitch.tan()*10.5,heading.cos()*10.5))
+    }
+    cam_put(mut state.rig,30,initial)
+    cam_put(mut state.rig,33,aim)
+    cam_put(mut state.rig,36,ball)
+    state.rig[21] = vfov
+    state.rig[20] = 0.0
+    if !title {
+        let room = cam_room(m,z,state.age)
+        let bank = bound((road_slope(m,z+6.0)-road_slope(m,z-6.0))*4.1,-1.0,1.0)
+        let recipe = if mode == 1 { 1 } else if mode == 4 { 2 } else { 0 }
+        let reduction = if reduced { 1 } else { 0 }
+        let _ = lens(mut state.rig,recipe,reduction,elapsed,room,rider[SPEED],x,rider[VX],
+                     bank,line.split,state.side,vfov)
+        let ahead = map_point(m,z+state.rig[22],state.rig[24])
+        let follow = map_point(m,z-state.rig[8],state.rig[25])
+        let low = map_point(m,z-state.rig[11],state.rig[26])
+        let fy = std.f64.max(line.altitude+state.rig[7],follow.y+0.93)
+        let ly = std.f64.max(ball.y-RADIUS+state.rig[10]-hop*0.76,low.y+0.68)
+        let ny = ball.y-RADIUS+state.rig[13]+(state.rig[27]-1.0)*hop
+        cam_put(mut state.rig,42,pt(ahead.x,ahead.y+0.52,ahead.z))
+        cam_put(mut state.rig,45,pt(follow.x,fy,follow.z))
+        cam_put(mut state.rig,48,pt(low.x,ly,low.z))
+        cam_put(mut state.rig,51,pt(ball.x,ny,ball.z))
+        state.rig[54] = 0.17*((state.rig[12]+narrow_view)*0.5).tan()
+        state.rig[55] = hop
+        state.hide_ball = pose(mut state.rig) == 1
+        let blend = if mode == 2 && !reduced { 1.0 } else { 0.0 }
+        state.arc = mix(state.arc,blend,1.0-(-6.0*elapsed).exp())
+        cam_glide(mut state.rig,line,ball,state.yaw,state.arc*room,state.age,ratio)
+    }
+    let eye = cam_point(state.rig,30)
+    let lift = if state.hide_ball { 0.0 } else { cam_lift(m,eye,ball) }
+    state.clearance = std.f64.max(lift,state.clearance*(-7.0*elapsed).exp())
+    state.rig[31] += state.clearance
+    for i in 0..9 { view[i] = state.rig[30+i] }
+    view[9] = state.rig[21]
+    view[10] = state.rig[20]
+    if !title && !state.hide_ball {
+        cam_guard(mut view,ratio)
+        for i in 3..6 { state.rig[30+i] = view[i] }
+    }
+}
+
+/// Project the observer onto the floor and spherical cap together. The last
+/// safe point is retained if a very steep bank prevents convergence.
+priv fn cam_project(mut c: [f64], m: TrailMap, prev: Point) {
+    for _ in 0..6 {
+        let floor = cam_ground(m,c[0],c[2])+0.23
+        if skim(mut c,floor) == 1 { return }
+    }
+    cam_put(mut c,0,prev)
+    for i in 3..6 { c[i] = 0.0 }
+    let _ = limit_flight(mut c)
+}
+
+/// Pointer drags use pixels. Translation axes are signed and frame-rate
+/// independent. No caller-owned rider state or progress is changed here.
+@budget(max_heap_allocs: 0)
+pub fn flight_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [f64],
+                   aspect: f64, dt: f64, forward: f64, strafe: f64, up: f64,
+                   dx: f64, dy: f64, fast: bool) {
+    if view.len() < 11 || rider.len() < 11 { return }
+    let ball = cam_ball(map_line(m,rider[Z]),rider)
+    if !state.valid || state.seed != m.seed || state.depth != m.depth ||
+            (state.last_z-rider[Z]).abs() > 0.001 || (state.hide_ball && !state.flying) {
+        let reduced = state.reduced
+        follow_view(mut state,mut view,m,rider,aspect,0.0,0,reduced)
+    }
+    if !state.flying {
+        state.flying = true
+        let eye = cam_point(state.rig,30)
+        let d = minus(cam_point(state.rig,33),eye)
+        cam_put(mut state.nav,0,eye)
+        for i in 3..6 { state.nav[i] = 0.0 }
+        cam_put(mut state.nav,6,ball)
+        state.nav[10] = d.x.atan2(d.z)
+        state.nav[11] = d.y.atan2(norm(d.x,d.z))
+        let _ = limit_flight(mut state.nav)
+    }
+    state.zoom = bound(state.zoom,20.0,100.0)
+    let gain = (state.zoom/60.0)*2.65/std.f64.max(440.0,state.pixels)
+    state.nav[10] += dx*gain
+    state.nav[11] = bound(state.nav[11]-dy*gain,-1.567,1.567)
+    let prev = cam_point(state.nav,0)
+    let speed = if fast { 20.0 } else { 8.0 }
+    let reduced = if state.reduced { 1 } else { 0 }
+    let _ = fly(mut state.nav,bound(dt,0.0,0.25),state.zoom,0.0,0.0,
+                forward,strafe,up,speed,reduced)
+    cam_project(mut state.nav,m,prev)
+    for i in 0..3 {
+        view[i] = state.nav[i]
+        view[3+i] = state.nav[i]+state.nav[12+i]
+    }
+    cam_put(mut view,6,ball)
+    view[9] = state.zoom*std.f64.PI/180.0
+    view[10] = 0.0
+    state.radius = state.nav[9]
+    state.hide_ball = state.radius < RADIUS+0.10
+}
+
+test "native camera projects the editor marble into the wide and narrow safe areas" {
+    let plan: [f64; 0] = []
+    let road = make_map(137,0,3,false,std.f64.INFINITY,0.0,plan)
+    let state = native_lens()
+    let view: [f64; 11] = [0.0; 11]
+    let rider: [f64; 24] = [0.0; 24]
+    let ratios: [f64; 2] = [1.7777778,0.625]
+    for k in 0..2 {
+        follow_view(mut state,mut view,road,rider,ratios[k],0.0,3,false)
+        frame_glaze(mut view,ratios[k])
+        let eye = cam_point(view,0)
+        let ball = minus(cam_point(view,6),eye)
+        let f = unit3(minus(cam_point(view,3),eye))
+        let r = unit3(cross3(pt(0.0,1.0,0.0),f))
+        let u = cross3(f,r)
+        let h = (f.x*ball.x+f.y*ball.y+f.z*ball.z)*(view[9]*0.5).tan()
+        let x = 0.5+0.5*(r.x*ball.x+r.y*ball.y+r.z*ball.z)/(h*ratios[k])
+        let y = 0.5-0.5*(u.x*ball.x+u.y*ball.y+u.z*ball.z)/h
+        assert (x-(if k == 0 { 0.69 } else { 0.50 })).abs() < 0.00001
+        assert (y-(if k == 0 { 0.46 } else { 0.24 })).abs() < 0.00001
+    }
+}
+
+test "native camera free flight respects the fork, ground and closed 40 metre cap" {
+    let plan: [f64; 19] = [0.0; 19]
+    plan[1] = 1.0
+    plan[2] = 7.0
+    let road = make_map(137,0,3,false,std.f64.INFINITY,0.0,plan)
+    let state = native_lens()
+    let view: [f64; 11] = [0.0; 11]
+    let rider: [f64; 24] = [0.0; 24]
+    rider[Z] = 290.0
+    rider[X] = 2.45
+    rider[SPEED] = 24.0
+    let subject = map_point(road,rider[Z],rider[X])
+    for k in 0..160 {
+        let side = if k < 80 { 1.0 } else { -1.0 }
+        flight_view(mut state,mut view,road,rider,1.75,0.05,0.4,side,-0.5,2.0,0.0,true)
+        let d = minus(cam_point(view,0),cam_point(view,6))
+        assert norm3(d.x,d.y,d.z) <= 40.00001
+        assert view[1] >= cam_ground(road,view[0],view[2])+0.22999
+        assert view[6] == subject.x && view[8] == subject.z && view[9] > 0.0
+    }
+}
+
+test "native camera keeps the whole ball between the four portrait clip planes" {
+    let plan: [f64; 19] = [0.0; 19]
+    plan[1] = 1.0
+    plan[2] = 7.0
+    let road = make_map(137,0,3,false,std.f64.INFINITY,0.0,plan)
+    let state = native_lens()
+    let view: [f64; 11] = [0.0; 11]
+    let rider: [f64; 24] = [0.0; 24]
+    let frustum: [f64; 69] = [0.0; 69]
+    rider[SPEED] = 35.0
+    for k in 84..145 {
+        let z = k.to_f64()*1.75
+        rider[Z] = z
+        rider[X] = 4.65*(z*0.045).sin()
+        rider[VX] = 4.65*0.045*35.0*(z*0.045).cos()
+        follow_view(mut state,mut view,road,rider,0.46,0.05,0,false)
+        for i in 0..6 { frustum[i] = view[i] }
+        frustum[13] = 1.0
+        assert render_view(mut frustum,460.0,1000.0,view[10],0.0,view[9],0.08,640.0,1024.0)==0
+        for plane in 0..4 {
+            let d = 0.0
+            for i in 0..3 {
+                d += (view[6+i]-view[i])*frustum[21+plane*3+i]
+            }
+            assert d > RADIUS*frustum[19+plane/2]
+        }
+    }
+}

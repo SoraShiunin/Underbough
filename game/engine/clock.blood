@@ -4,7 +4,6 @@ namespace underbough
 
 priv const CLOCK: u64 = 6
 
-@export("ub_reset_clock")
 pub fn reset_clock(mut clock: [f64], limit: f64) -> i32 {
     if clock.len() != CLOCK || !limit.is_finite() || limit < 0.0 { return -1 }
     for i in 0..CLOCK { clock[i] = 0.0 }
@@ -13,7 +12,6 @@ pub fn reset_clock(mut clock: [f64], limit: f64) -> i32 {
 }
 
 /// Action 0 ground, 1 shaft, 2 rewind to aperture, 3 pickup, 4 landing.
-@export("ub_progress")
 pub fn progress(mut clock: [f64], action: i32, distance: f64, seconds: f64) -> i32 {
     if clock.len() != CLOCK || !distance.is_finite() || !seconds.is_finite() { return -1 }
     let limit = clock[4]
@@ -36,19 +34,16 @@ pub fn progress(mut clock: [f64], action: i32, distance: f64, seconds: f64) -> i
     0
 }
 
-@export("ub_split_time")
 pub fn split_time(index: u32, gap: f64, limit: f64, d0: f64, d1: f64, t0: f64, t1: f64) -> f64 {
     let distance = (index.to_f64() + 1.0) * gap
     if !(d1 > d0 && t1 >= t0 && gap > 0.0 && distance < limit && distance <= d1) { return -1.0 }
     mix(t0, t1, bound((distance - d0) / (d1 - d0), 0.0, 1.0))
 }
 
-@export("ub_keep_best")
 pub fn keep_best(previous: f64, current: f64, splits: i32) -> i32 {
     if previous < current || (previous == current && splits != 0) { 1 } else { 0 }
 }
 
-@export("ub_input")
 pub fn controls(mut dst: [f64], buttons: i32, steer: f64, gas: f64) -> i32 {
     if dst.len() != 2 { return -1 }
     let keys = (buttons & 1) - ((buttons >> 1) & 1)

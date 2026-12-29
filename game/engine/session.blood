@@ -1,4 +1,4 @@
-/// Single-writer session lifecycle. Browser actions are requests. Permission
+/// Single-writer session lifecycle. Input actions are requests. Permission
 /// to advance a ride, save a solo result or enter Freecam is decided here.
 namespace underbough
 
@@ -15,7 +15,6 @@ priv const FREECAM: i32 = 6
 /// edition, and whether solo time-trial recording is enabled.
 /// Commands: home 1, start 2, prepared 3, pause 4, resume 5, finish 6,
 /// fly 7, leave fly 8 and visibility loss while warming 9.
-@export("ub_command")
 pub fn command(mut s: [f64], action: i32, timed: i32, competition: i32, hidden: i32,
                edition: i32, record_edition: i32, retry: i32) -> i32 {
     if s.len() != SESSION { return -1 }
@@ -57,8 +56,7 @@ pub fn command(mut s: [f64], action: i32, timed: i32, competition: i32, hidden: 
 }
 
 /// Preserve the original scheduler's fractional final slice. Producing the
-/// complete time plan in one call keeps the browser in charge of just one RAF.
-@export("ub_slices")
+/// complete time plan in one call keeps one presentation per display frame.
 pub fn slices(s: [f64], mut steps: [f64], dt: f64) -> i32 {
     if s.len() != SESSION || steps.len() != 30 { return -1 }
     if s[0] != PLAYING.to_f64() || !dt.is_finite() { return 0 }

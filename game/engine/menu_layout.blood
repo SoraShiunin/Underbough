@@ -1,0 +1,254 @@
+/// One layout shared by keyboard traversal, pointer hit tests and paint.
+/// Distances here are in design pixels. Only the outer edges of the UI
+/// convert to physical window pixels, including the floating touch stick.
+namespace underbough
+
+@derive(Copy)
+priv struct Tableau {
+    priv w: f64
+    priv h: f64
+    priv scale: f64
+    priv narrow: bool
+    priv left: f64
+    priv wide: f64
+    priv cy: f64
+}
+
+@derive(Copy)
+priv struct UiZone {
+    priv id: i32
+    priv x: f64
+    priv y: f64
+    priv w: f64
+    priv h: f64
+    priv enabled: bool = true
+}
+
+priv fn ui_frame(width: i32, height: i32) -> Tableau {
+    let a = std.num.max(1,width).to_f64()
+    let b = std.num.max(1,height).to_f64()
+    let narrow = a < b*1.15
+    let scale = if narrow { std.f64.min(a/410.0,b/788.0) } else { std.f64.min(a/1080.0,b/720.0) }
+    let w = a/scale
+    let h = b/scale
+    let wide = if narrow { 354.0 } else { 392.0 }
+    let left = if narrow { (w-wide)*0.5 } else { std.f64.min(w*0.082,190.0) }
+    Tableau { w, h, scale, narrow, left, wide, cy: h*0.5 }
+}
+
+priv fn ui_add(mut rows: Vec<UiZone>, id: i32, x: f64, y: f64, w: f64, h: f64) {
+    rows.push(UiZone { id, x, y, w, h })
+}
+
+priv fn ui_row(mut rows: Vec<UiZone>, r: Tableau, id: i32, y: f64, h: f64) {
+    ui_add(mut rows,id,r.left,y,r.wide,h)
+}
+
+priv fn ui_gallery_first(id: i32) -> i32 { std.num.clamp(id-2,0,12) }
+
+priv fn ui_sheet_x(r: Tableau) -> f64 {
+    if r.narrow { r.left } else { (r.w-1010.0)*0.5 }
+}
+
+priv fn ui_editor_y(r: Tableau) -> f64 {
+    if r.narrow { r.h*0.41 } else { r.cy-102.0 }
+}
+
+priv fn ui_bit(mask: u32, i: i32) -> bool {
+    i >= 0 && i < 17 && ((mask >> i.to_u32()) & 1) != 0
+}
+
+priv fn ui_unlocked(u: Menu, id: i32) -> bool {
+    id >= 0 && id < u.unlocked && id < 17
+}
+
+priv fn ui_toggle_ok(u: Menu, id: i32) -> bool {
+    ui_unlocked(u,id) && (!ui_bit(u.enabled,id) || (u.enabled & (u.enabled-1)) != 0)
+}
+
+priv fn ui_gallery(u: Menu, r: Tableau, mut z: Vec<UiZone>) {
+    let x = ui_sheet_x(r)
+    if r.narrow {
+        let start = ui_gallery_first(u.biome)
+        for k in 0..5 {
+            ui_add(mut z, 100+start+k.to_i32(), x, r.cy-46.0+k.to_f64()*43.0, r.wide, 41.0)
+        }
+        let y = r.cy+195.0
+        if u.page == 8 {
+            ui_row(mut z,r,4,y+11.0,60.0)
+        } else {
+            if ui_unlocked(u,u.biome) {
+                ui_add(mut z,15,x,y,172.0,48.0)
+                z.push(UiZone { id: 14, x: x+182.0, y, w: 172.0, h: 48.0, enabled: ui_toggle_ok(u,u.biome) })
+            }
+            ui_row(mut z,r,16,y+53.0,44.0)
+        }
+        ui_row(mut z,r,25,r.cy+310.0,46.0)
+        return
+    }
+    for k in 0..17 {
+        ui_add(mut z,100+k.to_i32(),x+(k/9).to_f64()*248.0,r.cy-180.0+(k%9).to_f64()*49.0,238.0,46.0)
+    }
+    let detail = x+548.0
+    if u.page == 8 {
+        ui_add(mut z,4,detail,r.cy+184.0,424.0,64.0)
+    } else {
+        if ui_unlocked(u,u.biome) {
+            ui_add(mut z,15,detail,r.cy+162.0,199.0,48.0)
+            z.push(UiZone { id: 14, x: detail+208.0,y: r.cy+162.0,w: 220.0,h: 48.0,enabled: ui_toggle_ok(u,u.biome) })
+        }
+        ui_add(mut z,16,detail,r.cy+216.0,428.0,44.0)
+    }
+    ui_add(mut z,25,x,r.cy+277.0,132.0,44.0)
+}
+
+priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
+    let z = Vec.with_capacity<UiZone>(22)
+    let cy = r.cy
+    let x = r.left
+    if u.page == 0 {
+        let y = cy - 74.0
+        ui_row(mut z,r,1,y,65.0)
+        ui_row(mut z,r,2,y+71.0,54.0)
+        ui_row(mut z,r,24,y+126.0,54.0)
+        ui_row(mut z,r,21,y+181.0,54.0)
+        ui_row(mut z,r,23,y+236.0,54.0)
+        if r.narrow {
+            ui_add(mut z,22,r.w*0.5-116.0,y-57.0,232.0,44.0)
+        } else {
+            ui_add(mut z,22,r.w*0.69-114.0,r.h*0.815,228.0,48.0)
+        }
+        ui_add(mut z,26,r.w-136.0,26.0,48.0,48.0)
+        ui_add(mut z,20,r.w-78.0,26.0,48.0,48.0)
+        ui_add(mut z,13,r.w-109.0,r.h-64.0,79.0,42.0)
+    } else if u.page == 1 {
+        if u.network && u.room.len() > 0 {
+            ui_add(mut z,7,r.w-143.0,26.0,113.0,48.0)
+        } else if menu_confirming(u) {
+            ui_row(mut z,r,25,cy-5.0,62.0)
+            if !u.trial { ui_row(mut z,r,55,cy+63.0,53.0) }
+            ui_row(mut z,r,7,if u.trial { cy+63.0 } else { cy+119.0 },53.0)
+        } else if u.reveal > 0.05 || u.pinned {
+            ui_add(mut z,8,r.w-84.0,24.0,52.0,52.0)
+            ui_add(mut z,57,r.w-142.0,24.0,52.0,52.0)
+        }
+    } else if u.page == 2 {
+        let y = cy-44.0
+        ui_row(mut z,r,6,y,64.0)
+        let step = y+72.0
+        if !u.trial && !u.multi && !u.falling {
+            ui_row(mut z,r,5,step,54.0)
+            step += 55.0
+        }
+        if u.multi && !u.trial {
+            ui_row(mut z,r,55,step,54.0)
+            step += 55.0
+        }
+        if u.can_replay {
+            ui_row(mut z,r,56,step,54.0)
+            step += 55.0
+        }
+        if !u.multi {
+            ui_row(mut z,r,10,step,54.0)
+            step += 55.0
+        }
+        ui_row(mut z,r,20,step,54.0)
+        ui_row(mut z,r,7,step+55.0,54.0)
+    } else if u.page == 3 {
+        if u.panel == 1 || u.panel == 2 {
+            ui_add(mut z,if u.panel == 1 { 34 } else { 54 },r.w*0.5-94.0,cy+260.0,188.0,48.0)
+        } else {
+            let step = cy+26.0
+            if !u.network {
+                ui_row(mut z,r,10,step,64.0)
+                step += 74.0
+            }
+            if u.can_replay {
+                ui_row(mut z,r,56,step,53.0)
+                step += 55.0
+            }
+            if u.splits.len() > 0 {
+                ui_row(mut z,r,34,step,53.0)
+                step += 55.0
+            }
+            if u.multi && !u.network && u.board.len() > 0 {
+                ui_row(mut z,r,54,step,53.0)
+                step += 55.0
+            }
+            if u.has_best && !u.multi && !u.network {
+                ui_row(mut z,r,3,step,53.0)
+                step += 55.0
+            }
+            ui_row(mut z,r,7,step,53.0)
+        }
+    } else if u.page == 4 {
+        let toolbar = r.w*0.5 - 177.0
+        let y = r.h-84.0
+        ui_add(mut z,32,toolbar,y,115.0,45.0)
+        ui_add(mut z,33,toolbar+121.0,y,123.0,45.0)
+        ui_add(mut z,9,toolbar+250.0,y,104.0,45.0)
+    } else if u.page == 5 {
+        let y = cy-151.0
+        ui_row(mut z,r,26,y,57.0)
+        ui_row(mut z,r,27,y+58.0,57.0)
+        ui_row(mut z,r,28,y+116.0,65.0)
+        ui_row(mut z,r,29,y+182.0,57.0)
+        ui_row(mut z,r,30,y+240.0,57.0)
+        ui_row(mut z,r,31,y+298.0,57.0)
+        ui_row(mut z,r,25,y+385.0,56.0)
+    } else if u.page == 6 || u.page == 8 {
+        ui_gallery(u,r,mut z)
+    } else if u.page == 7 {
+        let y = ui_editor_y(r)
+        if u.panel == 0 {
+            ui_row(mut z,r,40,y,56.0)
+            ui_row(mut z,r,41,y+58.0,53.0)
+            ui_row(mut z,r,42,y+113.0,53.0)
+            ui_row(mut z,r,43,y+168.0,53.0)
+            ui_row(mut z,r,44,y+223.0,53.0)
+            ui_add(mut z,25,x,y+293.0,r.wide*0.61,52.0)
+            ui_add(mut z,45,x+r.wide*0.64,y+293.0,r.wide*0.36,52.0)
+        } else {
+            ui_row(mut z,r,46,y,54.0)
+            ui_row(mut z,r,47,y+65.0,54.0)
+            ui_row(mut z,r,48,y+130.0,54.0)
+            ui_row(mut z,r,49,y+195.0,49.0)
+            ui_row(mut z,r,50,y+270.0,54.0)
+        }
+    } else if u.page == 9 && u.panel == 3 {
+        let valid = ui_lan_ready(u)
+        let half = (r.wide-14.0)*0.5
+        let key = (r.wide-16.0)/3.0
+        ui_add(mut z,82,x+r.wide-76.0,cy-151.0,76.0,51.0)
+        for k in 0..12 {
+            let id = match k { 9 => 80, 10 => 70, 11 => 81, _ => 71+k.to_i32() }
+            ui_add(mut z,id,x+(k%3).to_f64()*(key+8.0),cy-83.0+(k/3).to_f64()*54.0,key,48.0)
+        }
+        ui_row(mut z,r,51,cy+141.0,50.0)
+        z.push(UiZone { id: 58, x, y: cy+210.0, w: half, h: 54.0, enabled: valid })
+        z.push(UiZone { id: 59, x: x+half+14.0, y: cy+210.0, w: half, h: 54.0, enabled: valid })
+        ui_row(mut z,r,25,cy+276.0,49.0)
+    } else if u.page == 9 {
+        let y = cy-164.0
+        ui_row(mut z,r,11,y,54.0)
+        ui_row(mut z,r,12,y+59.0,52.0)
+        ui_row(mut z,r,51,y+119.0,47.0)
+        ui_row(mut z,r,52,y+168.0,47.0)
+        ui_row(mut z,r,53,y+217.0,47.0)
+        ui_row(mut z,r,60,y+272.0,52.0)
+        if u.has_best {
+            ui_row(mut z,r,3,y+329.0,50.0)
+            ui_row(mut z,r,31,y+381.0,45.0)
+        }
+        ui_row(mut z,r,25,if u.has_best { y+433.0 } else { y+350.0 },50.0)
+    }
+    z
+}
+
+priv fn ui_hot(rows: [UiZone], x: f64, y: f64) -> i32 {
+    for k in 0..rows.len() {
+        let zone = rows[k]
+        if zone.enabled && x >= zone.x && x < zone.x+zone.w && y >= zone.y && y < zone.y+zone.h { return zone.id }
+    }
+    0
+}

@@ -1,0 +1,252 @@
+/// Ten seconds of riding in the current trail layer. The ring stores
+/// 30 samples per second, plus an interpolation guard on each side.
+/// Playback never needs access to a clock, journal, audio device or save.
+namespace underbough
+
+priv const REEL_HZ: f64 = 30.0
+priv const REEL_LENGTH: f64 = 10.0
+priv const REEL_CAPACITY: u64 = 302
+
+@derive(Copy)
+priv struct ReelMark {
+    priv at: f64 = 0.0
+    priv z: f64 = 0.0
+    priv x: f64 = 0.0
+    priv rise: f64 = 0.0
+    priv angle: f64 = 0.0
+    priv speed: f64 = 0.0
+    priv vx: f64 = 0.0
+}
+
+pub struct NativeReplay {
+    pub z: f64 = 0.0
+    pub x: f64 = 0.0
+    pub rot: f64 = 0.0
+    pub hop: f64 = 0.0
+    pub speed: f64 = 0.0
+    pub age: f64 = 0.0
+    pub span: f64 = 0.0
+    pub reduced: bool = false
+    pub rate: f64 = 0.65
+    pub playing: bool = false
+    priv path: Vec<ReelMark>
+    priv latest: ReelMark
+    priv head: u64 = 0
+    priv used: u64 = 0
+    priv cursor: u64 = 0
+    priv seed: u32 = 0
+    priv depth: u32 = 0
+    priv edition: i32 = 0
+    priv trial: bool = false
+    priv started: bool = false
+    priv offset: f64 = 0.0
+    priv next_at: f64 = 0.0
+    priv lift: f64 = 0.0
+    priv camera: NativeLens
+}
+
+pub fn replay_new() -> NativeReplay {
+    NativeReplay {
+        path: Vec.filled(REEL_CAPACITY, ReelMark {}),
+        latest: ReelMark {},
+        camera: native_lens()
+    }
+}
+
+priv fn reel_matches(reel: NativeReplay, m: TrailMap) -> bool {
+    reel.seed == m.seed && reel.depth == m.depth && reel.edition == m.edition &&
+        reel.trial == m.trial && reel.offset == m.offset
+}
+
+priv fn reel_push(mut reel: NativeReplay, mark: ReelMark) {
+    reel.path[reel.head] = mark
+    reel.head = (reel.head+1)%REEL_CAPACITY
+    if reel.used < REEL_CAPACITY { reel.used += 1 }
+}
+
+/// Read old-to-new across the wrap. The final unsampled slice always ends
+/// at the exact position where the player paused or crossed the finish.
+priv fn reel_at(reel: NativeReplay, index: u64) -> ReelMark {
+    if index >= reel.used { return reel.latest }
+    reel.path[(REEL_CAPACITY+reel.head-reel.used+index)%REEL_CAPACITY]
+}
+
+/// Record on physics updates or once after a batch. Recover complete turns
+/// from travel when a slow display submits more than one rotation at a time.
+@budget(max_heap_allocs: 0)
+pub fn replay_record(mut reel: NativeReplay, m: TrailMap, rider: [f64], falling: bool, dt: f64) {
+    reel.playing = false
+    if falling || rider.len() < 11 || !dt.is_finite() || dt < 0.0 {
+        reel.used = 0
+        return
+    }
+    let prev = reel.latest
+    let dz = rider[Z]-prev.z
+    let reset = reel.used == 0 || !reel_matches(reel,m) || dz < -0.00001 ||
+        dt > 0.50 || dz > 2.0+dt*50.0
+    let mark = ReelMark {
+        at: if reset { 0.0 } else { prev.at+dt },
+        z: rider[Z], x: rider[X], rise: rider[HOP],
+        angle: (rider[ROLL]%TAU+TAU)%TAU, speed: rider[SPEED], vx: rider[VX]
+    }
+    if reset {
+        reel.used = 0
+        reel.head = 0
+        reel.next_at = 1.0/REEL_HZ
+        reel.seed = m.seed
+        reel.depth = m.depth
+        reel.edition = m.edition
+        reel.trial = m.trial
+        reel.offset = m.offset
+        reel_push(mut reel,mark)
+    } else if dt > 0.0 && mark.at >= reel.next_at {
+        let advance = (mark.angle-prev.angle+TAU)%TAU
+        let estimate = dz/(if m.trial { 0.52 } else { RADIUS })
+        let turn = advance+TAU*std.f64.max(0.0,((estimate-advance)/TAU+0.5).floor())
+        while reel.next_at <= mark.at {
+            let t = bound((reel.next_at-prev.at)/dt,0.0,1.0)
+            let mid = ReelMark {
+                at: reel.next_at,
+                z: mix(prev.z,mark.z,t), x: mix(prev.x,mark.x,t),
+                rise: mix(prev.rise,mark.rise,t), angle: (prev.angle+t*turn)%TAU,
+                speed: mix(prev.speed,mark.speed,t), vx: mix(prev.vx,mark.vx,t)
+            }
+            reel_push(mut reel,mid)
+            reel.next_at += 1.0/REEL_HZ
+        }
+    }
+    reel.latest = mark
+}
+
+priv fn reel_pack(mut f: [f64], k: u64, p: ReelMark) {
+    f[k] = p.at
+    f[k+1] = p.vx
+    f[k+2] = p.z
+    f[k+3] = p.x
+    f[k+4] = p.rise
+    f[k+5] = p.angle
+    f[k+6] = p.speed
+}
+
+priv fn reel_sample(mut r: NativeReplay, mut f: [f64]) {
+    let time = r.latest.at-r.span+r.age
+    while r.cursor+1 < r.used && reel_at(r,r.cursor+1).at <= time { r.cursor += 1 }
+    let a = reel_at(r,r.cursor)
+    let b = reel_at(r,r.cursor+1)
+    reel_pack(mut f,0,a)
+    reel_pack(mut f,24,b)
+    if a.at < b.at { let _ = replay_frame(mut f,time) }
+    r.z = f[2]
+    r.x = f[3]
+    r.hop = f[4]
+    r.rot = f[5]%TAU
+    r.speed = f[6]
+}
+
+@budget(max_heap_allocs: 0)
+pub fn replay_begin(mut reel: NativeReplay) -> bool {
+    reel.playing = false
+    if reel.used < 3 { return false }
+    reel.span = std.f64.min(REEL_LENGTH,reel.latest.at-reel_at(reel,0).at)
+    if reel.span < 0.05 { return false }
+    reel.age = 0.0
+    reel.cursor = 0
+    reel.started = false
+    reel.lift = 0.0
+    reel.camera = native_lens()
+    let frame: [f64; 48] = [0.0; 48]
+    reel_sample(mut reel,mut frame)
+    reel.playing = true
+    true
+}
+
+/// Show the first and final sample exactly once each, then tell the menu
+/// to return to the paused ride. The orbit tightens at the middle of a fork.
+@budget(max_heap_allocs: 0)
+pub fn replay_play(mut reel: NativeReplay, mut view: [f64], m: TrailMap, dt: f64, aspect: f64) -> bool {
+    if !reel.playing || view.len() < 11 || !reel_matches(reel,m) || !dt.is_finite() {
+        reel.playing = false
+        return false
+    }
+    let tick = if reel.started { bound(dt,0.0,0.25)*bound(reel.rate,0.10,2.0) } else { 0.0 }
+    reel.started = true
+    reel.age = std.f64.min(reel.span,reel.age+tick)
+    let f: [f64; 48] = [0.0; 48]
+    reel_sample(mut reel,mut f)
+    reel.playing = reel.age < reel.span
+    if reel.reduced {
+        let rider: [f64; 24] = [0.0; 24]
+        rider[Z] = reel.z
+        rider[X] = reel.x
+        rider[SPEED] = reel.speed
+        rider[HOP] = reel.hop
+        rider[VX] = f[1]
+        follow_view(mut reel.camera,mut view,m,rider,aspect,tick,0,true)
+        return true
+    }
+    let ratio = bound(aspect,0.28,4.0)
+    let line = map_line(m,reel.z)
+    let floor = map_at(line,reel.x)
+    let ball = pt(floor.x,floor.y+RADIUS+reel.hop,floor.z)
+    f[7] = road_slope(m,reel.z+2.7).atan()
+    cam_put(mut f,10,ball)
+    let arc = 1.28*cam_room(m,reel.z,1.0)
+    let _ = orbit(mut f,reel.age/reel.span,arc,5.9,line.split,ratio)
+    let eye = cam_point(f,13)
+    let clearance = cam_lift(m,eye,ball)
+    reel.lift = std.f64.max(clearance,reel.lift*(-7.0*tick).exp())
+    eye.y += reel.lift
+    cam_put(mut view,0,eye)
+    cam_put(mut view,3,cam_aim(eye,ball,f[8],ratio,0.50,0.62))
+    cam_put(mut view,6,ball)
+    view[9] = f[8]
+    view[10] = 0.0
+    cam_guard(mut view,ratio)
+    true
+}
+
+test "native replay wraps at ten seconds, reaches the exact finish and stops" {
+    let plan: [f64; 0] = []
+    let road = make_map(137,0,3,true,1100.0,0.0,plan)
+    let tape = replay_new()
+    let rider: [f64; 24] = [0.0; 24]
+    rider[SPEED] = 35.0
+    assert !replay_begin(mut tape)
+    for i in 0..=163 {
+        rider[Z] = i.to_f64()*3.5
+        rider[ROLL] = (rider[Z]/0.52)%TAU
+        replay_record(mut tape,road,rider,false,0.10)
+    }
+    assert replay_begin(mut tape)
+    assert tape.span == 10.0 && (tape.z-220.5).abs() < 0.00001
+    let view: [f64; 11] = [0.0; 11]
+    tape.rate = 1.0
+    for _ in 0..41 {
+        assert replay_play(mut tape,mut view,road,0.25,1.78)
+        assert view[8] == map_point(road,tape.z,tape.x).z && view[9].is_finite()
+        assert ((tape.z/0.52)%TAU-tape.rot).abs() < 0.00001
+    }
+    assert (tape.z-rider[Z]).abs() < 0.00001
+    assert !replay_play(mut tape,mut view,road,0.016,1.78)
+}
+
+test "native replay discards frames at a drop and never crosses layers" {
+    let plan: [f64; 0] = []
+    let road = make_map(137,0,3,false,std.f64.INFINITY,0.0,plan)
+    let lower = make_map(245,1,3,false,std.f64.INFINITY,109.0,plan)
+    let tape = replay_new()
+    let rider: [f64; 24] = [0.0; 24]
+    let view: [f64; 11] = [0.0; 11]
+    for i in 0..10 {
+        rider[Z] = i.to_f64()*0.1
+        replay_record(mut tape,road,rider,false,0.01)
+    }
+    assert replay_begin(mut tape)
+    tape.reduced = true
+    assert replay_play(mut tape,mut view,road,0.01,0.65)
+    assert !replay_play(mut tape,mut view,lower,0.01,0.65)
+    replay_record(mut tape,road,rider,true,0.01)
+    assert !replay_begin(mut tape)
+    replay_record(mut tape,lower,rider,false,0.01)
+    assert !replay_begin(mut tape)
+}

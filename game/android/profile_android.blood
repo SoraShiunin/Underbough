@@ -1,0 +1,15 @@
+/// NativeActivity supplies its private internalDataPath. When unavailable,
+/// remain in memory. Never fall back to writing into the process directory.
+namespace underbough
+
+pub fn profile_load_from(folder: str) -> Profile needs { std.sys.Fs } {
+    let root = legacy_root(folder)
+    if root.is_empty() { return profile_new() }
+    let .Ok(app) = try std.sys.Fs.lstat(root) else { return profile_new() }
+    let .Ok(files) = try std.sys.Fs.lstat(folder) else { return profile_new() }
+    if !(app.kind is .Dir) || !(files.kind is .Dir) { return profile_new() }
+    let p = profile_new()
+    p.folder = folder.clone()
+    if legacy_restore(mut p,root) ?? false { return p }
+    profile_open_folder(folder)
+}

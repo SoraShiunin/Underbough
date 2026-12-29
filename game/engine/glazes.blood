@@ -1,0 +1,342 @@
+/// Ceramic editor, journal rewards and pace ball. Skin IDs remain independent
+/// of contact simulation and ghost traces. The first six glazes are available
+/// at the start; discovery rewards keep the same order as the biome journal.
+namespace underbough
+
+@derive(Copy)
+pub struct Glaze {
+    pub pattern: i32
+    pub finish: i32
+    pub body: u32
+    pub band: u32
+    pub trim: u32
+    pub enamel: i32
+}
+
+pub fn glaze_count() -> i32 { 23 }
+
+pub fn glaze_name(index: i32) -> str {
+    match index {
+        1 => "Shoal",
+        2 => "Rally",
+        3 => "Alpine",
+        4 => "Solstice",
+        5 => "Moonstone",
+        6 => "Ironbark",
+        7 => "Malachite",
+        8 => "Bark porcelain",
+        9 => "Labradorite",
+        10 => "Amber",
+        11 => "Marsh jade",
+        12 => "Jasper",
+        13 => "Glacier glass",
+        14 => "Celadon",
+        15 => "Sea lace",
+        16 => "Moon opal",
+        17 => "Mangrove",
+        18 => "Obsidian",
+        19 => "Abalone",
+        20 => "Sandstone",
+        21 => "Painted clay",
+        22 => "Halite",
+        _ => "Redwood"
+    }
+}
+
+priv fn glaze_recipe(pattern: i32, finish: i32, body: u32, band: u32, trim: u32, enamel: i32) -> Glaze {
+    Glaze { pattern: pattern, finish: finish, body: body, band: band, trim: trim, enamel: enamel }
+}
+
+pub fn glaze_scheme(index: i32) -> Glaze {
+    match index {
+        1 => glaze_recipe(2,2,0x0a4553,0x52d2bd,0xfff2c7,-1),
+        2 => glaze_recipe(1,0,0x25314b,0xf37539,0xfbedc3,-1),
+        3 => glaze_recipe(3,1,0xf4e4bc,0x145650,0xd39a43,-1),
+        4 => glaze_recipe(4,2,0x552036,0xe79d52,0xfff1d2,-1),
+        5 => glaze_recipe(5,2,0xb8cdea,0x394f83,0xf5e1be,-1),
+        6 => glaze_recipe(7,1,0x7f2417,0xe7b765,0x342420,0),
+        7 => glaze_recipe(8,2,0x095b48,0x91d476,0xfce789,1),
+        8 => glaze_recipe(8,2,0xf1ead4,0x363e3b,0xd4a04a,2),
+        9 => glaze_recipe(6,0,0x2a3644,0x63c5c6,0xbbbdff,3),
+        10 => glaze_recipe(7,1,0xab301d,0xffc15d,0x522217,4),
+        11 => glaze_recipe(8,2,0x214937,0xb3c276,0xffb2ab,5),
+        12 => glaze_recipe(6,0,0x9a3e23,0xf9ce78,0x527683,6),
+        13 => glaze_recipe(10,2,0x99dafa,0xf5faff,0x38639a,7),
+        14 => glaze_recipe(8,2,0xb6e0a9,0x366645,0xf7df7d,8),
+        15 => glaze_recipe(9,2,0x1f7281,0xfceeeb,0xc79ae7,9),
+        16 => glaze_recipe(10,2,0x533c89,0xc6ebff,0xfe98d3,10),
+        17 => glaze_recipe(7,1,0x305851,0xe3af5b,0xa8dddf,11),
+        18 => glaze_recipe(6,0,0x242a37,0x5adac7,0xd7c4a4,12),
+        19 => glaze_recipe(9,2,0x085779,0xff9369,0xb4f9e3,13),
+        20 => glaze_recipe(6,0,0xc46b39,0xfce1a1,0x5d3640,14),
+        21 => glaze_recipe(6,0,0xb34e2c,0xf3c594,0x65334f,15),
+        22 => glaze_recipe(10,2,0xf4dfc9,0x69c5c9,0xc26d6b,16),
+        _ => glaze_recipe(0,0,0xe7d7b3,0xa23421,0x37281d,-1)
+    }
+}
+
+pub fn glaze_finish(index: i32) -> i32 { glaze_scheme(index).finish }
+
+pub fn glaze_flags(finish: i32) -> i32 {
+    if finish == 1 { 128 } else if finish == 2 { 256 } else { 8 }
+}
+
+pub fn glaze_pattern_name(pattern: i32) -> str {
+    match pattern {
+        1 => "Twin", 2 => "Tide", 3 => "Peak", 4 => "Compass", 5 => "Solid",
+        6 => "Agate", 7 => "Heartwood", 8 => "Vein", 9 => "Foam", 10 => "Frost",
+        _ => "Stripe"
+    }
+}
+
+pub fn glaze_finish_name(finish: i32) -> str {
+    if finish == 1 { "Matte" } else if finish == 2 { "Pearl" } else { "Glaze" }
+}
+
+priv fn glaze_basis(n: Point) -> Point {
+    let ref = if n.y.abs() < 0.88 { pt(0.0,1.0,0.0) } else { pt(1.0,0.0,0.0) }
+    unit3(cross3(ref,n))
+}
+
+priv fn glaze_vec(mut p: [f64], i: u64, a: Point) {
+    p[i] = a.x
+    p[i+1] = a.y
+    p[i+2] = a.z
+}
+
+priv fn glaze_rgb(mut p: [f64], i: u64, packed: u32) {
+    p[i] = ((packed >> 16)&255).to_f64()/255.0
+    p[i+1] = ((packed >> 8)&255).to_f64()/255.0
+    p[i+2] = (packed&255).to_f64()/255.0
+}
+
+/// The pace ball has its own ivory slip rings and reduced tessellation.
+/// A separate set of pigment widths keeps the pace ball recognizable.
+priv fn glaze_pacer(mut p: [f64]) {
+    p[0] = 5.0
+    p[1] = 0.0
+    p[2] = 0.0
+    p[3] = 0.0
+    p[4] = 0.0
+    glaze_vec(mut p,7,pt(0.42,0.97,0.90))
+    glaze_vec(mut p,10,pt(0.11,0.58,0.58))
+    glaze_vec(mut p,13,pt(0.99,0.99,0.88))
+    p[25] = 0.0
+    add_cut(mut p,-0.29,2.0)
+    add_cut(mut p,-0.19,1.0)
+    add_cut(mut p,0.19,2.0)
+    add_cut(mut p,0.29,0.0)
+    let stops: [f64;15] = [-TAU*0.25,-1.28,-1.03,-0.75,-0.49,-0.29,-0.19,0.0,
+                           0.19,0.29,0.49,0.75,1.03,1.28,TAU*0.25]
+    p[42] = stops.len().to_f64()
+    p[43] = 22.0
+    for i in 0..stops.len() { p[44+i] = stops[i] }
+}
+
+priv fn glaze_profile(mut p: [f64], g: Glaze, ghost: bool) -> Point {
+    let axis = unit3(pt(0.871,0.415,0.264))
+    let u = glaze_basis(axis)
+    let v = cross3(axis,u)
+    glaze_vec(mut p,16,axis)
+    glaze_vec(mut p,19,u)
+    glaze_vec(mut p,22,v)
+    let stock = g.pattern == 0 && g.finish == 0 && g.body == 0xe7d7b3 &&
+        g.band == 0xa23421 && g.trim == 0x37281d && g.enamel == -1
+    p[0] = if g.pattern >= 0 && g.pattern <= 10 { g.pattern.to_f64() } else { 0.0 }
+    p[1] = if g.enamel >= 0 && g.enamel <= 16 { g.enamel.to_f64()*0.674 } else { 0.0 }
+    p[2] = if g.pattern == 4 { 1.0 } else { 0.0 }
+    p[3] = bound(g.finish.to_f64(),0.0,2.0)
+    p[4] = if stock { 1.0 } else { 0.0 }
+    p[5] = 1.0
+    p[6] = 0.66
+    if stock {
+        glaze_vec(mut p,7,pt(0.904,0.842,0.703))
+        glaze_vec(mut p,10,pt(0.634,0.205,0.130))
+        glaze_vec(mut p,13,pt(0.214,0.157,0.115))
+    } else {
+        glaze_rgb(mut p,7,g.body)
+        glaze_rgb(mut p,10,g.band)
+        glaze_rgb(mut p,13,g.trim)
+    }
+    let count = porcelain(mut p)
+    assert count > 0
+    if ghost { glaze_pacer(mut p) }
+    axis
+}
+
+/// Retain the strip's floating point pigments. A cell's U/V, RGB, alpha,
+/// smooth radial normal and local position occupy a single 12-float record.
+priv fn glaze_emit(mut v: Vec<f32>, raw: [f64], used: u64, alpha: f32) {
+    let offset: u64 = 0
+    while offset < used {
+        v.push(0.0)
+        v.push(0.0)
+        for i in 6..9 { v.push(raw[offset+i].to_f32()) }
+        v.push(alpha)
+        for i in 3..6 { v.push(raw[offset+i].to_f32()) }
+        for i in 0..3 { v.push(raw[offset+i].to_f32()) }
+        offset += 12
+    }
+}
+
+pub fn bake_glaze(mut v: Vec<f32>, g: Glaze, ghost: bool) {
+    v.clear()
+    let p: [f64;108] = [0.0;108]
+    let strip: [f64;6912] = [0.0;6912]
+    let axis = glaze_profile(mut p,g,ghost)
+    let alpha: f32 = if ghost { 0.45 } else { 1.0 }
+    let rows = p[42].to_u64()-1
+    for row in 0..rows {
+        let used = ceramic_strip(mut p,mut strip,row.to_u32())
+        assert used > 0 && used%36 == 0
+        glaze_emit(mut v,strip,used.to_u64(),alpha)
+    }
+    if p[4] != 0.0 { glaze_patina(mut v,mut p,axis) }
+}
+
+pub fn bake_ball(mut v: Vec<f32>, index: i32, body: u32, trim: u32, ghost: bool) {
+    let g = glaze_scheme(index)
+    if body != 0 || trim != 0 {
+        g.body = body & 0xffffff
+        g.band = trim & 0xffffff
+    }
+    bake_glaze(mut v,g,ghost)
+}
+
+/// Redwood's stamp and chips follow the turned body as it rotates. Work on
+/// the tangent plane, then project back onto the sphere for radial normals.
+priv fn glaze_mark(mut v: Vec<f32>, n: Point, radius: f64, color: u32) {
+    vert(mut v,times(n,radius),n,color,1.0,0.0,0.0)
+}
+
+priv fn glaze_spot(mut v: Vec<f32>, mut seed: u32, n: Point, size: f64, aspect: f64,
+                   color: u32, count: u64, lift: f64) {
+    let x = glaze_basis(n)
+    let y = cross3(n,x)
+    let phase = random(mut seed)*TAU
+    let r = 0.66+lift
+    let previous = n
+    for j in 0..=count {
+        let a = TAU*j.to_f64()/count.to_f64()
+        let w = size*(0.95+0.09*(3.0*a+phase).sin()+0.055*(5.0*a-0.7*phase).cos())
+        let current = unit3(plus(n,plus(times(x,a.cos()*w),times(y,a.sin()*w*aspect))))
+        if j != 0 {
+            glaze_mark(mut v,n,r,color)
+            glaze_mark(mut v,previous,r,color)
+            glaze_mark(mut v,current,r,color)
+        }
+        previous = current
+    }
+}
+
+priv fn glaze_ribbon(mut v: Vec<f32>, a: Point, b: Point, c: Point, d: Point, color: u32) {
+    glaze_mark(mut v,a,0.66115,color)
+    glaze_mark(mut v,b,0.66115,color)
+    glaze_mark(mut v,c,0.66115,color)
+    glaze_mark(mut v,a,0.66115,color)
+    glaze_mark(mut v,c,0.66115,color)
+    glaze_mark(mut v,d,0.66115,color)
+}
+
+priv fn glaze_on_band(axis: Point, n: Point) -> bool {
+    (axis.x*n.x+axis.y*n.y+axis.z*n.z).abs() < 0.265
+}
+
+priv fn glaze_normal(mut seed: u32) -> Point {
+    let h = random(mut seed)*2.0-1.0
+    let a = TAU*random(mut seed)
+    let width = (1.0-h*h).sqrt()
+    pt(width*a.cos(),h,width*a.sin())
+}
+
+priv fn glaze_patina(mut v: Vec<f32>, mut p: [f64], axis: Point) {
+    let seed: u32 = 674301
+    let maker = unit3(pt(0.572,-0.147,-0.807))
+    glaze_spot(mut v,mut seed,maker,0.059,0.84,0x855e3a,18,0.0012)
+    glaze_spot(mut v,mut seed,maker,0.037,0.79,0x473422,14,0.00185)
+    let cut = unit3(plus(maker,pt(0.010,0.012,0.005)))
+    glaze_spot(mut v,mut seed,cut,0.019,0.48,0xb2936a,10,0.0022)
+    for _ in 0..56 {
+        let n = glaze_normal(mut seed)
+        let size = 0.003+0.011*random(mut seed)*random(mut seed)
+        let aspect = 0.58+random(mut seed)*0.57
+        let color: u32 = if glaze_on_band(axis,n) { 0x682819 } else { 0x9e896d }
+        glaze_spot(mut v,mut seed,n,size,aspect,color,5,0.0012)
+    }
+    // Sample both meandering edges of the original stripe.
+    for j in 0..20 {
+        let angle = random(mut seed)*TAU
+        let edge = if j%2 == 1 { 1.0 } else { -1.0 }
+        let lat = edge*(EDGE_ANGLE+0.002+random(mut seed)*0.019)
+        let status = porcelain_point(mut p,lat,angle)
+        assert status == 0
+        let n = pt(p[104],p[105],p[106])
+        let size = 0.012+random(mut seed)*0.015
+        let aspect = 0.30+random(mut seed)*0.5
+        glaze_spot(mut v,mut seed,n,size,aspect,0xb4926b,5,0.00165)
+    }
+    // Curved slip scratches. A few have an exposed, lighter clay lip.
+    for i in 0..22 {
+        let n = glaze_normal(mut seed)
+        let bx = glaze_basis(n)
+        let by = cross3(n,bx)
+        let turn = random(mut seed)*TAU
+        let tangent = plus(times(bx,turn.cos()),times(by,turn.sin()))
+        let side = cross3(n,tangent)
+        let span = 0.040+random(mut seed)*0.110
+        let width = 0.0036+random(mut seed)*0.005
+        let bend = (random(mut seed)-0.5)*0.032
+        let red = glaze_on_band(axis,n)
+        let color: u32 = if red { 0x792b1b } else { 0xa18e70 }
+        let lip: u32 = if red { 0xba5b3b } else { 0xe9d5b1 }
+        let outer = n
+        let middle = n
+        let inner = n
+        for k in 0..5 {
+            let t = k.to_f64()*0.25
+            let arch = (t*TAU*0.5).sin()
+            let w = width*(0.12+0.88*arch)
+            let a = plus(n,plus(times(tangent,span*(t-0.5)),times(side,bend*arch)))
+            let left = unit3(plus(a,times(side,w)))
+            let mid = unit3(a)
+            let right = unit3(plus(a,times(side,-0.45*w)))
+            if k != 0 {
+                glaze_ribbon(mut v,middle,mid,left,outer,color)
+                if i%3 == 0 { glaze_ribbon(mut v,inner,right,mid,middle,lip) }
+            }
+            outer = left
+            middle = mid
+            inner = right
+        }
+    }
+}
+
+test "native glaze presets, journal enamels and editable pigments" {
+    let mesh = Vec.with_capacity<f32>(340000)
+    assert glaze_name(0) == "Redwood" && glaze_name(19) == "Abalone"
+    assert glaze_pattern_name(glaze_scheme(4).pattern) == "Compass"
+    assert glaze_finish_name(glaze_finish(3)) == "Matte"
+    assert glaze_flags(glaze_finish(5)) == 256
+    for j in 0..glaze_count().to_u64() {
+        let id = j.to_i32()
+        let g = glaze_scheme(id)
+        assert g.enamel == (if id < 6 { -1 } else { id-6 })
+        bake_ball(mut mesh,id,0,0,false)
+        assert mesh.len()%36 == 0 && mesh.len() > 7000*36 && mesh.len() < 11000*36
+        let k: u64 = 0
+        while k < mesh.len() {
+            let x = mesh[k+9]
+            let y = mesh[k+10]
+            let z = mesh[k+11]
+            let r2 = x*x+y*y+z*z
+            assert r2 >= 0.43555 && r2 < 0.4386 && mesh[k+5] == 1.0
+            assert x*mesh[k+6]+y*mesh[k+7]+z*mesh[k+8] > 0.6599
+            k += 12*173
+        }
+    }
+    bake_ball(mut mesh,5,0x33ff00,0x008899,false)
+    assert mesh[2] > 0.17 && mesh[3] > 0.9 && mesh[4] == 0.0
+    bake_ball(mut mesh,13,0,0,true)
+    assert mesh.len() == 572*36
+    assert mesh[5] == 0.45 && mesh[3] > mesh[2]
+}

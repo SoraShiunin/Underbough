@@ -1,0 +1,231 @@
+/// Load the original wear scans once for a stage. The mesh remains the
+/// source of the broad pigment. Missing codecs and missing art follow the
+/// same procedural path used by the standalone engine.
+namespace underbough
+
+pub struct MaterialSheets {
+    priv cedar: Vec<u8>
+    priv earth: Vec<u8>
+}
+
+priv fn material_load(root: str, timber: bool) -> Vec<u8> needs { ImageHost } {
+    let path = if timber { "$root/weathered-heartwood.webp" } else { "$root/biome-surfaces.webp" }
+    let side: i32 = if timber { 768 } else { 960 }
+    let w: i32 = 0
+    let h: i32 = 0
+    let pixels = load_rgba(path,mut w,mut h)
+    if w != side || h != side { return [] }
+    pixels
+}
+
+pub fn material_sheets(root: str) -> MaterialSheets needs { ImageHost } {
+    MaterialSheets { cedar: material_load(root,true), earth: material_load(root,false) }
+}
+
+// Original atlas layout, top row moss and snow, bottom row clay and gravel.
+// The fine pores and scuffs belong to the imported surface. Larger mineral
+// veins, drifts, bark rings and water marks are generated for each habitat.
+priv const MATERIAL_PATCH: [u64; 17] = [0,0,3,3,3,0,2,1,0,0,0,0,3,3,2,2,1]
+priv const MATERIAL_DEPTH: [f64; 17] = [
+    21.0, 27.0, 21.0, 23.0, 20.0, 19.0, 24.0, 14.0, 22.0,
+    18.0, 23.0, 19.0, 25.0, 11.0, 9.0, 20.0, 12.0
+]
+priv const MATERIAL_DYE: [f64; 17] = [
+    1.03, 1.23, 0.91, 0.41, 1.21, 0.67, 0.84, 0.54, 1.00,
+    0.45, 0.18, 0.63, 0.45, 0.32, 0.33, 1.11, 0.33
+]
+
+@derive(Copy)
+priv struct MaterialBias {
+    mean: TextureTone
+    contrast: f64
+    dye: f64
+}
+
+priv fn material_tone(src: [u8], k: u64) -> TextureTone {
+    texture_rgb(src[k].to_f64(), src[k+1].to_f64(), src[k+2].to_f64())
+}
+
+// Normalize within one patch only. Removing its DC colour lets moss carry
+// green filaments and red soil carry rusty fragments without dyeing snow,
+// cool stone or wet mud with the scan's lighting.
+priv fn material_bias(src: [u8], base: u64, stride: u64, span: u64, id: u64) -> MaterialBias {
+    let r = 0.0
+    let g = 0.0
+    let b = 0.0
+    let squares = 0.0
+    let m = span/4
+    for y in 0..m {
+        let row_start = base+(4*y+1)*stride
+        for x in 0..m {
+            let p = material_tone(src,row_start+16*x+4)
+            let luma = (2.0*p.red+5.0*p.green+p.blue)*0.125
+            r += p.red
+            g += p.green
+            b += p.blue
+            squares += luma*luma
+        }
+    }
+    let scale = 1.0/(m*m).to_f64()
+    let mean = texture_rgb(r*scale,g*scale,b*scale)
+    let luma = (2.0*mean.red+5.0*mean.green+mean.blue)*0.125
+    let sigma = std.f64.max(25.0,squares*scale-luma*luma).sqrt()
+    MaterialBias { mean, contrast: MATERIAL_DEPTH[id]/sigma, dye: MATERIAL_DYE[id] }
+}
+
+@derive(Copy)
+priv struct MaterialAxis {
+    lo: u64
+    hi: u64
+    t: f64
+}
+
+// Precompute wrapped bilinear taps in the selected tile's local coordinates.
+// Never read across a packed WebP quadrant, even at a half-pixel boundary.
+priv fn material_axis(i: u64, size: u64, span: u64, shift: u64, step: u64) -> MaterialAxis {
+    let a = (i.to_f64()+0.5)*span.to_f64()/size.to_f64()+span.to_f64()-0.5
+    let lo = (a.floor().to_u64()+shift)%span
+    let hi = if lo+1 == span { 0 } else { lo+1 }
+    MaterialAxis { lo: lo*step, hi: hi*step, t: a-a.floor() }
+}
+
+priv fn material_sample(src: [u8], base: u64, x: MaterialAxis, y: MaterialAxis) -> TextureTone {
+    let a = base+y.lo
+    let b = base+y.hi
+    let upper = texture_mix(material_tone(src,a+x.lo),material_tone(src,a+x.hi),x.t)
+    let lower = texture_mix(material_tone(src,b+x.lo),material_tone(src,b+x.hi),x.t)
+    texture_mix(upper,lower,y.t)
+}
+
+// A soft shoulder preserves pores in near-white salt and snow. The shadow
+// toe keeps the darkest bark grooves from becoming holes in the surface.
+priv fn material_light(channel: u8, value: f64) -> u8 {
+    let c = channel.to_f64()
+    let v = c+value*(0.43+0.57*c/255.0)
+    if v > 228.0 { return (255.5-729.0/(v-201.0)).to_u8() }
+    if v < 18.0 { return (0.5+324.0/(36.0-v)).to_u8() }
+    (v+0.5).to_u8()
+}
+
+/// A prefetch owns a single CPU tile, reused when the target changes.
+/// Only finished tiles are uploaded. An interrupted prefetch never loses
+/// the texture currently bound to a visible stretch of ground.
+pub struct MaterialBake {
+    pub id: i32
+    pub rows: u64
+    pub pixels: Vec<u8>
+    priv size: u64
+    priv bias: MaterialBias
+    priv columns: Vec<MaterialAxis>
+}
+
+pub fn material_idle() -> MaterialBake {
+    MaterialBake {
+        id: -1, rows: 0, size: 0, pixels: [], columns: [],
+        bias: MaterialBias { mean: texture_rgb(0.0,0.0,0.0), contrast: 0.0, dye: 0.0 }
+    }
+}
+
+priv fn material_render(mut job: MaterialBake, src: [u8], size: u64, id: u64, rows: u64) -> bool {
+    let span: u64 = if id == 0 { 768 } else { 480 }
+    let stride: u64 = if id == 0 { 3072 } else { 3840 }
+    let patch = MATERIAL_PATCH[id]
+    let base = ((patch%2)*4+(patch/2)*stride)*span
+    let art = src.len() == stride*stride/4
+    if job.id != id.to_i32() || job.size != size || art != (job.columns.len() > 0) {
+        if job.pixels.len() != size*size*4 { job.pixels = Vec.filled<u8>(size*size*4,255) }
+        job.id = id.to_i32()
+        job.size = size
+        job.rows = 0
+        job.columns.clear()
+        if art {
+            job.bias = material_bias(src,base,stride,span,id)
+            for x in 0..size { job.columns.push(material_axis(x,size,span,71*id,4)) }
+        }
+    }
+    let end = job.rows + std.num.min(rows,size-job.rows)
+    let step = 1.0/size.to_f64()
+    let bias = job.bias
+    for y in job.rows..end {
+        let row_axis = material_axis(y,size,span,137*id,stride)
+        let row_start = y*size*4
+        let v = (0.5+y.to_f64())*step
+        for x in 0..size {
+            let k = row_start+x*4
+            let u = (0.5+x.to_f64())*step
+            let grain = texture_lattice(x.to_u32(),y.to_u32(),875)
+            let tone = texture_sample(job.id,u,v,grain)
+            let r = texture_byte(tone.red)
+            let g = texture_byte(tone.green)
+            let b = texture_byte(tone.blue)
+            if !art {
+                job.pixels[k] = r
+                job.pixels[k+1] = g
+                job.pixels[k+2] = b
+                continue
+            }
+            let sample = material_sample(src,base,job.columns[x],row_axis)
+            let dr = sample.red-bias.mean.red
+            let dg = sample.green-bias.mean.green
+            let db = sample.blue-bias.mean.blue
+            let luma = (2.0*dr+5.0*dg+db)*0.125
+            let shade = (bias.contrast-bias.dye)*luma
+            job.pixels[k] = material_light(r,shade+bias.dye*dr)
+            job.pixels[k+1] = material_light(g,shade+bias.dye*dg)
+            job.pixels[k+2] = material_light(b,shade+bias.dye*db)
+        }
+    }
+    job.rows = end
+    end == size
+}
+
+/// Render at most the requested number of rows. Passing the full width as
+/// the budget finishes a partly prepared surface without rebuilding it.
+pub fn material_step(mut job: MaterialBake, id: i32, size: u64,
+                     sheets: MaterialSheets, rows: u64) -> bool {
+    if size < 1 || size > 4096 || id < 0 || id >= 17 { return false }
+    if id == 0 { return material_render(mut job,sheets.cedar,size,0,rows) }
+    material_render(mut job,sheets.earth,size,id.to_u64(),rows)
+}
+
+/// Called once per texture handle, including during automatic prefetch.
+pub fn material_pixels(id: i32, size: u64, sheets: MaterialSheets) -> Vec<u8> {
+    let job = material_idle()
+    if !material_step(mut job,id,size,sheets,size) { return [] }
+    move job.pixels
+}
+
+/// For a single isolated material, decode only the source it needs.
+pub fn native_material(id: i32, size: u64, root: str) -> Vec<u8> needs { ImageHost } {
+    if size < 1 || size > 4096 || id < 0 || id >= 17 { return [] }
+    let sheets = if id == 0 {
+        MaterialSheets { cedar: material_load(root,true), earth: [] }
+    } else {
+        MaterialSheets { cedar: [], earth: material_load(root,false) }
+    }
+    material_pixels(id,size,sheets)
+}
+
+test "native material fallback and packed edges remain independent" {
+    let empty = MaterialSheets { cedar: [], earth: [] }
+    let fallback = material_pixels(4,8,empty)
+    let raw = surface_pixels(4,8)
+    assert fallback.len()==256
+    for i in 0..raw.len() { assert fallback[i]==raw[i] }
+    assert material_pixels(17,8,empty).is_empty()
+    assert material_pixels(0,4097,empty).is_empty()
+    let job = material_idle()
+    assert !material_step(mut job,3,8,empty,6)
+    assert !material_step(mut job,4,8,empty,3)
+    assert job.rows==3 && job.id==4
+    assert material_step(mut job,4,8,empty,8)
+    assert material_step(mut job,4,8,empty,0)
+    for i in 0..raw.len() { assert job.pixels[i]==raw[i] }
+    let seam = material_axis(0,512,480,0,4)
+    assert seam.lo==479*4 && seam.hi==0
+    for i in 0..17 {
+        let x = material_axis(12,512,480,i*71,4)
+        let y = material_axis(12+512,512,480,i*71,4)
+        assert x.lo==y.lo && x.hi==y.hi && x.t==y.t
+    }
+}

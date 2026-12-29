@@ -1,0 +1,83 @@
+/// Shared native typography and UI masks. ui_coverage() supplies a
+/// white 1024-square sheet carrying two 96-glyph alphabets in its alpha.
+namespace underbough
+
+priv struct Letterpress {
+    priv texture: u32 = 0
+    priv advances: Vec<f64>
+}
+
+priv fn ui_faces() -> Letterpress {
+    Letterpress { advances: Vec.filled<f64>(192, 22.0) }
+}
+
+priv fn ui_shapes(mut raw:[u8]) {
+    // A disc mask, a horizontal wash and a small lit porcelain hemisphere
+    // occupy unused rows. White RGB around edges prevents dark mip fringes.
+    for y in 0..128 {
+        for x in 0..128 {
+            let X = (x.to_f64() - 63.5)/59.0
+            let Y = (y.to_f64() - 63.5)/59.0
+            let d = X*X+Y*Y
+            let a = 1.0-smooth(0.977, 1.023, d)
+            let k = 4*((y+768)*1024+x)
+            raw[k+3] = (a*255.0).to_u8()
+            let z = std.f64.max(0.0,1.0-d).sqrt()
+            let light = bound(0.49+0.33*z-0.18*X-0.22*Y, 0.0, 1.0)
+            for channel in 0..3 {
+                raw[k+512+channel] = (light*255.0).to_u8()
+            }
+            raw[k+512+3] = raw[k+3]
+        }
+    }
+    for y in 0..128 {
+        for x in 0..1024 {
+            let a = 1.0-smooth(16.0,1008.0,x.to_f64())
+            raw[4*((y+896)*1024+x)+3] = (a*255.0).to_u8()
+        }
+    }
+}
+
+priv fn ui_open_press(device: u64) -> Letterpress needs { GLDevice, HudGdi } {
+    let f = ui_faces()
+    let rgba = ui_coverage(device, mut f.advances)
+    if rgba.len() == 4194304 {
+        ui_shapes(mut rgba)
+        f.texture = gl_upload(1024, 1024, rgba, true)
+    }
+    f
+}
+
+priv fn ui_glyph(ch: u8, serif: bool) -> u64 {
+    let code = if ch >= 32 && ch <= 126 { ch.to_u64() - 32 } else { 31 }
+    if serif { code+96 } else { code }
+}
+
+priv fn ui_width(f: Letterpress, words: str, size: f64, serif: bool) -> f64 {
+    let k = if serif { size/40.0 } else { size/36.0 }
+    let width: f64 = 0.0
+    for i in 0..words.len() {
+        let c = words.byte(i)
+        if c < 128 || c >= 192 { width += f.advances[ui_glyph(c,serif)] }
+    }
+    width * k
+}
+
+priv fn ui_type(f: Letterpress, words: str, x: f64, y: f64, size: f64, serif: bool,
+                color: u32, a: f64) needs { GLDevice } {
+    if a < 0.002 || f.texture == 0 { return }
+    let k = if serif { size/40.0 } else { size/36.0 }
+    let pen = x
+    for i in 0..words.len() {
+        let ch = words.byte(i)
+        if ch >= 128 && ch < 192 { continue }
+        let g = ui_glyph(ch, serif)
+        if ch != 32 {
+            let u = (g%16).to_f64()/16.0
+            let v = (g/16).to_f64()/16.0
+            gl_image_uv(f.texture, pen-5.0*k, y-29.0*k, 58.0*k, 58.0*k,
+                        u+3.0/1024.0,v+3.0/1024.0,u+61.0/1024.0,v+61.0/1024.0,color,a)
+        }
+        pen += f.advances[g]*k
+    }
+}

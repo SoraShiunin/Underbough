@@ -2,7 +2,6 @@
 /// and hidden line. Its private stream never changes the contact stream.
 namespace underbough
 
-@export("ub_station")
 pub fn station(mut out: [f64], recipe: [f64], seed: u32, depth: u32, n: f64) -> i32 {
     if recipe.len() != RECIPE || out.len() != 8 || !n.is_finite() || n < 0.0 { return -1 }
     let rng = seed ^ salt(0x29849ced, word(n + 133.0)) ^ salt(871061, word(depth.to_f64() + 1.0))
@@ -13,7 +12,6 @@ pub fn station(mut out: [f64], recipe: [f64], seed: u32, depth: u32, n: f64) -> 
     0
 }
 
-@export("ub_layout")
 pub fn layout(mut out: [f64], recipe: [f64], id: u32, depth: u32, n: f64, solid: i32, variants: u32) -> i32 {
     if recipe.len() != RECIPE || out.len() != 8 || !valid_biome(id) || variants == 0 { return -1 }
     if !n.is_finite() || n < 0.0 || recipe[3] < 1.0 || recipe[6] < 1.0 || recipe[7] < 1.0 { return -2 }
@@ -38,13 +36,11 @@ pub fn layout(mut out: [f64], recipe: [f64], id: u32, depth: u32, n: f64, solid:
     0
 }
 
-@export("ub_widen")
 pub fn widen(x: f64, side: f64, strength: f64, cut: f64, detour: f64) -> f64 {
     let travel = if side * x > 0.0 { cut } else { detour }
     x + sign(x) * travel * strength * smooth(0.0, 1.08, x.abs()) * (1.0 - smooth(5.5, 26.0, x.abs()))
 }
 
-@export("ub_channel")
 pub fn channel(strength: f64, side: f64, z: f64, x: f64) -> f64 {
     channel_at(strength,side,z,x)
 }
@@ -56,7 +52,6 @@ priv fn channel_at(strength: f64, side: f64, z: f64, x: f64) -> f64 {
         1.31 * (1.0 - smooth(0.16, 1.05, x.abs())) + 0.08 * (z * 0.31).sin())
 }
 
-@export("ub_rise")
 pub fn rise(y: f64, d: f64, x: f64, side: f64, lip: f64, jump: f64,
             bank: f64, turn: f64) -> f64 {
     rise_at(y,d,x,side,lip,jump,bank,turn)

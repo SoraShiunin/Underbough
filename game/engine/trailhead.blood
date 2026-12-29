@@ -1,0 +1,239 @@
+/// Trailhead and ride menus. The selected row moves into the saved brush
+/// artwork. The world and the preview marble are always drawn by the game.
+namespace underbough
+
+priv fn ui_circle(f: Letterpress,x: f64,y: f64,r: f64,c: u32) needs { GLDevice } {
+    let count: u64 = 20
+    let px = x+r
+    let py = y
+    for i in 1..=count {
+        let t = i.to_f64()*TAU/count.to_f64()
+        let tx = x+r*t.cos()
+        let ty = y+r*t.sin()
+        ui_line(px,py,tx,ty,1.8,c,1.0)
+        px=tx
+        py=ty
+    }
+    ui_disc(f,x,y,1.4,c,1.0)
+}
+
+priv fn ui_icon(f: Letterpress,x: f64,y: f64,id: i32,c: u32) needs { GLDevice } {
+    if id == 1 || id == 6 {
+        ui_line(x-5.0,y-9.0,x-5.0,y+9.0,2.1,c,1.0)
+        ui_line(x-5.5,y-8.5,x+9.0,y+0.5,2.1,c,1.0)
+        ui_line(x-5.5,y+8.5,x+9.0,y-0.5,2.1,c,1.0)
+    } else if id == 2 || id == 12 {
+        ui_circle(f,x,y+1.5,8.0,c)
+        ui_line(x,y+1.5,x+3.0,y-3.0,1.8,c,1.0)
+        ui_line(x-3.0,y-9.5,x+3.0,y-9.5,2.0,c,1.0)
+        ui_line(x+6.0,y-5.0,x+8.5,y-7.5,2.0,c,1.0)
+    } else if id == 23 || id == 5 {
+        ui_line(x-10.0,y-5.0,x-10.0,y+8.0,1.9,c,1.0)
+        ui_line(x+10.0,y-5.0,x+10.0,y+8.0,1.9,c,1.0)
+        ui_line(x-11.0,y+7.5,x+11.0,y+7.5,1.9,c,1.0)
+        ui_line(x-11.0,y-5.5,x-5.0,y-5.5,1.9,c,1.0)
+        ui_line(x+5.0,y-5.5,x+11.0,y-5.5,1.9,c,1.0)
+        ui_line(x-6.0,y-5.0,x-3.0,y-9.0,1.9,c,1.0)
+        ui_line(x+6.0,y-5.0,x+3.0,y-9.0,1.9,c,1.0)
+        ui_line(x-3.5,y-8.5,x+3.5,y-8.5,1.9,c,1.0)
+        ui_circle(f,x,y+0.5,4.0,c)
+    } else if id == 21 {
+        for i in 0..4 {
+            let tx = x-10.5+i.to_f64()*7.0
+            let ty = if i%2 == 0 { y+1.5 } else { y-1.5 }
+            ui_line(tx,ty-8.0,tx,ty+8.0,1.8,c,1.0)
+            if i < 3 {
+                ui_line(tx-0.5,ty-8.0,tx+7.5,y+(y-ty)-8.0,1.8,c,1.0)
+                ui_line(tx-0.5,ty+8.0,tx+7.5,y+(y-ty)+8.0,1.8,c,1.0)
+            }
+        }
+    } else if id == 24 || id == 11 || id == 55 {
+        ui_line(x-6.0,y-10.0,x-6.0,y+10.0,2.0,c,1.0)
+        ui_line(x-6.0,y-9.0,x+8.0,y-7.0,2.0,c,1.0)
+        ui_line(x-6.0,y+1.0,x+8.0,y+3.0,2.0,c,1.0)
+        ui_line(x+8.0,y-8.0,x+8.0,y+4.0,2.0,c,1.0)
+        ui_disc(f,x-2.0,y-5.8,1.85,c,1.0)
+        ui_disc(f,x+4.0,y+0.1,1.85,c,1.0)
+    } else if id == 60 {
+        ui_disc(f,x,y-8.0,3.8,c,1.0)
+        ui_disc(f,x-9.0,y+7.0,3.8,c,1.0)
+        ui_disc(f,x+9.0,y+7.0,3.8,c,1.0)
+        ui_line(x-1.0,y-6.0,x-8.0,y+5.0,1.8,c,1.0)
+        ui_line(x+1.0,y-6.0,x+8.0,y+5.0,1.8,c,1.0)
+        ui_line(x-9.0,y+7.0,x+9.0,y+7.0,1.8,c,1.0)
+    } else if id == 20 {
+        for i in 0..3 {
+            let ty = y-7.0+i.to_f64()*7.0
+            let tx = if i == 1 { x+4.0 } else { x-4.0 }
+            ui_line(x-10.0,ty,x+10.0,ty,1.8,c,1.0)
+            ui_disc(f,tx,ty,2.8,c,1.0)
+        }
+    } else if id == 26 || id == 35 {
+        ui_line(x-10.0,y-3.0,x-10.0,y+3.0,1.8,c,1.0)
+        ui_line(x-6.0,y-3.0,x-11.0,y-3.0,1.8,c,1.0)
+        ui_line(x-6.0,y+3.0,x-11.0,y+3.0,1.8,c,1.0)
+        ui_line(x-6.0,y-3.0,x,y-8.5,1.8,c,1.0)
+        ui_line(x-6.0,y+3.0,x,y+8.5,1.8,c,1.0)
+        ui_line(x,y-9.0,x,y+9.0,1.8,c,1.0)
+        if id == 35 {
+            ui_line(x+4.0,y-3.5,x+11.0,y+3.5,1.8,c,1.0)
+            ui_line(x+4.0,y+3.5,x+11.0,y-3.5,1.8,c,1.0)
+        } else {
+            for i in 1..3 {
+                let t = i.to_f64()
+                ui_line(x+4.0*t,y-3.0*t,x+5.4*t,y+0.5,1.8,c,1.0)
+                ui_line(x+4.0*t,y+3.0*t,x+5.4*t,y-0.5,1.8,c,1.0)
+            }
+        }
+    } else if id == 7 {
+        ui_line(x-10.0,y,x,y-9.0,2.0,c,1.0)
+        ui_line(x+10.0,y,x,y-9.0,2.0,c,1.0)
+        ui_line(x-7.0,y-2.0,x-7.0,y+8.0,2.0,c,1.0)
+        ui_line(x+7.0,y-2.0,x+7.0,y+8.0,2.0,c,1.0)
+        ui_line(x-8.0,y+8.0,x+8.0,y+8.0,2.0,c,1.0)
+    } else if id == 25 {
+        ui_arrow(x-5.0,y,-1.0,c,1.0)
+        ui_line(x-7.0,y,x+10.0,y,1.8,c,1.0)
+    } else if id == 34 || id == 54 {
+        for i in 0..3 {
+            gl_rect(x-9.0,y-7.0+i.to_f64()*6.0,20.0-i.to_f64()*4.0,2.5,c,1.0)
+        }
+    } else if id == 56 {
+        ui_circle(f,x,y,10.0,c)
+        ui_arrow(x,y,1.0,c,1.0)
+    } else if id == 10 {
+        ui_circle(f,x,y,8.6,c)
+        ui_arrow(x-6.0,y-8.0,-1.0,c,1.0)
+    } else {
+        ui_circle(f,x,y,8.5,c)
+        ui_line(x,y,x+7.0,y+5.0,2.0,c,1.0)
+    }
+}
+
+priv fn ui_name_for(u: Menu, id: i32) -> str {
+    match id {
+        1 => "Endless descent",
+        2 => "Time trial",
+        3 => if u.ghost { "Race ghost" } else { "Saved trail" },
+        5 => "Freecam",
+        6 => "Resume",
+        7 => if menu_confirming(u) { "Leave race" } else { "Main menu" },
+        10 => if u.trial || u.multi { "Race again" } else { "Ride again" },
+        11 => "Race the pack",
+        12 => "Daily race",
+        20 => "Settings",
+        21 => "Biomes",
+        23 => "Freecam",
+        24 => "Race",
+        25 => if menu_confirming(u) { "Keep racing" } else { "Back" },
+        34 => "100 m splits",
+        54 => "Daily board",
+        55 => if menu_confirming(u) { "Finish ride" } else { "End ride" },
+        56 => "Replay",
+        60 => "LAN race",
+        _ => ""
+    }
+}
+
+priv fn ui_aside(u: Menu,id: i32) -> str {
+    match id {
+        2 => "1,100 m",
+        3 => ui_time(u.best),
+        11 => "Local",
+        12 => "Today",
+        21 => "${u.unlocked} / 17",
+        23 => "All regions",
+        60 => "Same Wi-Fi",
+        _ => ""
+    }
+}
+
+priv fn ui_rail(u: Menu,q: UiZone) needs { GLDevice } {
+    let active = ui_focus(u,q)
+    let paper = if active { UI_INK } else { UI_PARCHMENT }
+    let accent = if active { UI_INK } else { UI_HONEY }
+    let move_x = if active {
+        if u.reduced { 5.0 } else { 5.0*smooth(0.0,0.15,u.focus_age) }
+    } else { 0.0 }
+    let fy = q.y+q.h*0.5
+    let x = q.x+move_x
+    if active { ui_stroke(u,q,1.0) }
+    ui_icon(u.press,x+29.0,fy,q.id,accent)
+    let label = ui_name_for(u,q.id)
+    let tag = ui_aside(u,q.id)
+    let size = ui_fit(u.press,label,q.w-89.0-ui_width(u.press,tag,16.0,false),if q.h>=63.0 { 26.0 } else { 22.0 },true)
+    if !active { ui_type(u.press,label,x+56.0,fy+2.0,size,true,0x000000,0.4) }
+    ui_type(u.press,label,x+56.0,fy,size,true,paper,1.0)
+    ui_end(u.press,tag,q.x+q.w-22.0,fy,16.0,false,if active { UI_INK } else { UI_MIST },0.95)
+}
+
+priv fn ui_toolbar_item(u: Menu,q: UiZone) needs { GLDevice } {
+    let x = q.x+q.w*0.5
+    let y = q.y+q.h*0.5
+    let focus = ui_focus(u,q)
+    let bg = if focus { UI_HONEY } else { UI_DEEP }
+    let ink = if focus { UI_INK } else { UI_PARCHMENT }
+    let rim = if focus { 0.96 } else { 0.28 }
+    if q.id == 13 {
+        ui_round(u.press,q.x,q.y,q.w,q.h,22.0,bg,0.74)
+        ui_center(u.press,"Quit",x,y,16.0,false,ink,1.0)
+    } else if q.id == 22 {
+        ui_round(u.press,q.x-1.0,q.y-1.0,q.w+2.0,q.h+2.0,28.0,UI_PARCHMENT,rim)
+        ui_round(u.press,q.x,q.y,q.w,q.h,26.0,bg,if focus { 1.0 } else { 0.93 })
+        let body = if u.body == 0 { 0xe7d7b3 } else { u.body }
+        let band = if u.band == 0 { 0xa23421 } else { u.band }
+        ui_bead(u.press,x-82.0,y,11.0,body,1.0)
+        ui_line(x-87.0,y+8.6,x-77.0,y-8.6,4.2,band,1.0)
+        ui_center(u.press,"Customize ball",x+17.0,y,19.5,false,ink,1.0)
+    } else {
+        ui_disc(u.press,x,y,25.0,UI_PARCHMENT,rim)
+        ui_disc(u.press,x,y,23.5,bg,if focus { 1.0 } else { 0.92 })
+        ui_icon(u.press,x,y,if q.id == 26 && u.muted { 35 } else { q.id },ink)
+    }
+}
+
+priv fn ui_trailhead(u: Menu,r: Tableau) needs { GLDevice } {
+    let title_w = if r.narrow { 355.0 } else { r.wide*1.225 }
+    let center = r.left + r.wide*0.5
+    let shift = if u.reduced { 0.0 } else { 8.0*(1.0-smooth(0.0,0.37,u.age)) }
+    let y = r.cy-(if r.narrow { 221.0 } else { 197.0 })-shift
+    let x = center-title_w*0.5
+    if u.logo != 0 {
+        gl_image_uv(u.logo,x+1.0,y-title_w/6.0+4.0,title_w,title_w/3.0,0.0,0.0,1.0,1.0,0x120b03,0.6)
+        gl_image(u.logo,x,y-title_w/6.0,title_w,title_w/3.0,1.0)
+    } else {
+        let size = ui_fit(u.press,"Underbough",title_w,70.0,true)
+        ui_center(u.press,"Underbough",center,y+4.0,size,true,UI_INK,0.8)
+        ui_center(u.press,"Underbough",center,y,size,true,UI_HONEY,1.0)
+    }
+    if r.narrow {
+        ui_center(u.press,"Drag to steer. Tap to show controls.",center,r.h-96.0,15.0,false,UI_MIST,1.0)
+    } else if device_tier() > 0 {
+        ui_type(u.press,"Drag to steer. Slide up to accelerate.",r.left+2.0,r.h-45.0,15.5,false,UI_MIST,0.94)
+    } else {
+        ui_type(u.press,"A / D   Steer       W   Accelerate       Esc   Pause",r.left+2.0,r.h-45.0,15.5,false,UI_MIST,0.94)
+    }
+}
+
+priv fn ui_pause_header(u: Menu,r: Tableau) needs { GLDevice } {
+    let label = if u.trial { "TIME TRIAL" } else if u.multi { "RACE" } else { "ENDLESS" }
+    let distance = ui_distance(u.meters)
+    let area = ui_name(u,u.area)
+    ui_title(u,r,label,"Paused","$area  /  $distance",r.cy-228.0)
+}
+
+priv fn ui_results(u: Menu,r: Tableau) needs { GLDevice } {
+    let trial = u.trial
+    let times = if trial { ui_time(u.elapsed) } else { ui_distance(u.meters) }
+    let event = if u.multi { "RACE RESULTS" } else if u.trial { "TIME TRIAL" } else { "ENDLESS" }
+    let label = if u.multi && u.rank > 0 { "Place  ${u.rank}" } else if trial { "Finish" } else { "Your ride" }
+    ui_stamp(u.press,event,r.left+1.0,r.cy-226.0)
+    ui_type(u.press,label,r.left,r.cy-177.0,37.0,true,UI_PARCHMENT,1.0)
+    let size = ui_fit(u.press,times,r.wide,60.0,true)
+    ui_type(u.press,times,r.left,r.cy-108.0,size,true,UI_HONEY,1.0)
+    let area = ui_name(u,u.area)
+    let distance = ui_distance(u.meters)
+    let best = ui_time(u.best)
+    let detail = if !u.multi && u.trial && u.has_best { "$distance      Personal best  $best" } else { "$distance      $area" }
+    ui_type(u.press,detail,r.left+1.0,r.cy-45.0,ui_fit(u.press,detail,r.wide,17.0,false),false,UI_MIST,1.0)
+}

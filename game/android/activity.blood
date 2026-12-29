@@ -1,0 +1,25 @@
+/// NativeActivity owns the surface. The Game survives rotation, a suspended
+/// activity and EGL surface replacement. Only the worker touches game state.
+namespace underbough
+
+pub fn android_game(mut driver: DroidDriver)
+    needs { AndroidHost, WinHost, GLDevice, ImageHost, RoomSocket, SoundDevice, std.sys.Fs, std.sys.Env } {
+    let w = open_window(false)
+    while android_wait(mut driver,mut w) {
+        if !driver.resumed || !driver.focused || driver.surface == 0 { continue }
+        let profile = profile_load_from(driver.folder)
+        let g = game_init(w,profile,"assets",false)
+        loop {
+            if !driver.resumed || !driver.focused || driver.surface == 0 {
+                game_inactive(mut g)
+            } else {
+                if !poll_window(mut w) || !game_frame(mut g,mut w) { break }
+                if !android_present(w) { break }
+            }
+            if !android_wait(mut driver,mut w) { break }
+        }
+        game_close(mut g)
+        break
+    }
+    close_window(mut w)
+}

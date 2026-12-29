@@ -4,7 +4,6 @@ namespace underbough
 
 /// Sweep (x,y,z,radius) points into rings of (x,y,z,tone,u,v).
 /// Transport the side axis along the path so a bend does not twist the bark.
-@export("ub_sculpt_tube")
 pub fn sculpt_tube(path: [f64], mut output: [f64], sides: u32,
                    flute: f64, flatten: f64, phase: f64) -> i32 {
     let n = sides.to_u64()
@@ -68,7 +67,6 @@ pub fn sculpt_tube(path: [f64], mut output: [f64], sides: u32,
 
 /// Each rock row stores height, radial scale and shade. Coordinates and UVs
 /// are relative to the footing. Grain selects plain, mesa, salt, basalt or slate.
-@export("ub_sculpt_rock")
 pub fn sculpt_rock(rows: [f64], mut output: [f64], sides: u32,
                    rx: f64, ry: f64, rz: f64, phase: f64, rough: f64, tilt: f64, grain: u32) -> i32 {
     let n = sides.to_u64()
@@ -158,7 +156,6 @@ priv fn sculpt_angle(area: f64, dot: f64) -> f64 {
 
 /// Average unit face normals by their corner angles, independent of how a
 /// planar patch is triangulated. All three arrays contain consecutive triples.
-@export("ub_sculpt_normals")
 pub fn sculpt_normals(points: [f64], faces: [u32], mut normals: [f64]) -> i32 {
     if points.len()%3 != 0 || faces.len()%3 != 0 || normals.len() < points.len() { return -1 }
     for i in 0..points.len() {

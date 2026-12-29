@@ -1,0 +1,45 @@
+/// Android arm64 UDP adapter. Use nonblocking, close-on-exec sockets, and
+/// inspect the complete datagram length so a valid prefix cannot hide extra data.
+namespace underbough
+
+pub extern service RoomSocket {
+    fn create(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn listen_at(fd: i32, addr: RoomEndpoint, size: u32) -> i32 = "bind"
+    fn send(fd: i32, @ptr buf: [u32], length: u64, flags: i32, addr: RoomEndpoint, size: u32) -> i64 = "sendto"
+    fn receive(fd: i32, @ptr mut buf: [u32], length: u64, flags: i32, mut addr: RoomEndpoint, @ptr mut size: [u32]) -> i64 fails { std.os.Errno } = "recvfrom"
+    fn drop_handle(fd: i32) -> i32 = "close"
+}
+
+priv fn room_socket_create() -> u64 needs { RoomSocket } {
+    // AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP.
+    let fd = RoomSocket.create(2, 2 | 0x800 | 0x80000, 17)
+    if fd < 0 { ROOM_BAD } else { fd.to_u64() }
+}
+
+priv fn room_socket_bind(handle: u64, dest: RoomEndpoint) -> bool needs { RoomSocket } {
+    RoomSocket.listen_at(handle.to_i32(), dest, 16) == 0
+}
+
+priv fn room_socket_close(handle: u64) needs { RoomSocket } {
+    let _ = RoomSocket.drop_handle(handle.to_i32())
+}
+
+priv fn room_socket_send(handle: u64, frame: [u32], dest: RoomEndpoint) needs { RoomSocket } {
+    if frame.len() != 72 { return }
+    let _ = RoomSocket.send(handle.to_i32(), frame, ROOM_BYTES.to_u64(), 0, dest, 16)
+}
+
+/// 0 queue empty, 1 complete frame, 2 discard, -1 socket error.
+priv fn room_socket_read(handle: u64, mut w: [u32], mut peer: RoomEndpoint) -> i32 needs { RoomSocket } {
+    if w.len() != 72 { return -1 }
+    let size: [u32; 1] = [16; 1]
+    // MSG_TRUNC returns the actual datagram size, including discarded bytes.
+    let n = RoomSocket.receive(handle.to_i32(), mut w, ROOM_BYTES.to_u64(), 0x20, mut peer, mut size) catch {
+        std.os.Errno { code } => {
+            if code == 11 { return 0 }
+            if code == 4 || code == 90 || code == 111 { return 2 }
+            return -1
+        }
+    }
+    if n == ROOM_BYTES.to_i64() && size[0] == 16 { 1 } else { 2 }
+}

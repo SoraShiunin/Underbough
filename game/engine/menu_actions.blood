@@ -1,0 +1,399 @@
+/// Navigation and editing are pure state transitions. The device is needed
+/// only when opening, drawing and releasing menu art.
+namespace underbough
+
+priv fn ui_cycle(index: i32, direction: i32, count: i32) -> i32 {
+    ((index%count) + count + direction) % count
+}
+
+priv fn ui_color(index: i32) -> u32 {
+    let palette: [u32;12] = [0xf8e8bc,0xe29d43,0xae3425,0x552036,0x9a6eb5,0xb8cdea,
+                             0x36457f,0x103554,0x12665c,0x57caba,0x678441,0x211c22]
+    palette[std.num.clamp(index,0,11).to_u64()]
+}
+
+priv fn ui_sample(color: u32) -> i32 {
+    for k in 0..12 {
+        if color == ui_color(k.to_i32()) { return k.to_i32() }
+    }
+    -1
+}
+
+priv fn ui_unlocked_finish(u: Menu, index: i32) -> bool {
+    index >= 0 && (index < 6 || (index <= 22 && ui_bit(u.enamels,index-6)))
+}
+
+priv fn ui_next_finish(u: Menu, direction: i32) -> i32 {
+    let count = if u.finishes.len() > 0 { std.num.min(u.finishes.len(),23).to_i32() } else { 6 }
+    let next = u.finish
+    for _i in 0..count.to_u64() {
+        next = ui_cycle(next,direction,count)
+        if ui_unlocked_finish(u,next) { return next }
+    }
+    0
+}
+
+priv fn ui_set_cursor(mut u: Menu, id: i32) {
+    if u.cursor != id {
+        u.last_cursor = u.cursor
+        u.cursor = id
+        u.focus_age = 0.0
+    }
+}
+
+priv fn ui_enter(mut u: Menu, page: i32) {
+    u.page = page
+    u.previous = page
+    u.panel = 0
+    u.age = 0.0
+    u.hover = 0
+    u.last_cursor = 0
+    u.focus_age = 1.0
+    u.biome = std.num.clamp(u.biome,0,16)
+    u.cursor = match page {
+        0 => 1,
+        1 => 8,
+        2 => 6,
+        3 => if u.network { 7 } else { 10 },
+        4 => 32,
+        5 => 26,
+        6 => 100+u.biome,
+        7 => 40,
+        8 => 100+u.biome,
+        9 => 11,
+        _ => 0
+    }
+}
+
+priv fn ui_subpage(mut u: Menu, page: i32) {
+    u.back = u.page
+    ui_enter(mut u,page)
+}
+
+/// LAN races keep moving while the leave choice is visible.
+pub fn menu_confirming(u: Menu) -> bool {
+    u.page == 1 && u.network && u.panel == 4 && u.room.is_empty()
+}
+
+priv fn ui_lan_ready(u: Menu) -> bool {
+    !u.address.is_empty() && rooms_address_ok(u.address)
+}
+
+priv fn ui_lan_key(key: i32) -> i32 {
+    if key >= 48 && key <= 57 { return 70+key-48 }
+    if key >= 96 && key <= 105 { return 70+key-96 }
+    match key { 190 | 110 => 80, 8 => 81, 46 => 82, _ => 0 }
+}
+
+priv fn ui_lan_edit(mut u: Menu, id: i32) {
+    u.lan_note = ""
+    let len = u.address.len()
+    if id == 82 {
+        u.address = ""
+    } else if id == 81 {
+        if len > 0 { u.address = u.address[..len-1].clone() }
+    } else if len < 15 {
+        if id == 80 {
+            if len > 0 && u.address.byte(len-1) != 46 { u.address.push(".") }
+        } else {
+            let digit = id-70
+            u.address.push("$digit")
+        }
+    }
+}
+
+priv fn ui_back(mut u: Menu) -> i32 {
+    if u.page == 9 && u.panel == 3 {
+        u.panel = 0
+        u.lan_note = ""
+        ui_set_cursor(mut u,60)
+        return 0
+    }
+    if u.page == 1 && u.network {
+        if !u.room.is_empty() { return 7 }
+        u.panel = if u.panel == 4 { 0 } else { 4 }
+        ui_set_cursor(mut u,if u.panel == 4 { 25 } else { 8 })
+        return 0
+    }
+    if u.page == 7 && u.panel != 0 {
+        let field = u.panel
+        u.panel = 0
+        ui_set_cursor(mut u,field)
+        return 17
+    }
+    if u.page == 3 && u.panel != 0 {
+        u.panel = 0
+        ui_set_cursor(mut u,34)
+        return 0
+    }
+    if u.page == 1 { return 8 }
+    if u.page == 2 { return 6 }
+    if u.page == 3 { return 7 }
+    if u.page == 4 { return 9 }
+    if u.page >= 5 {
+        let target = u.back
+        let caller = match u.page {
+            5 => 20, 6 => 21, 7 => 22, 8 => 23, 9 => 24, _ => 1
+        }
+        ui_enter(mut u,target)
+        u.back = 0
+        u.cursor = caller
+    }
+    0
+}
+
+priv fn ui_change_color(mut u: Menu, id: i32, direction: i32, click_x: f64, width: f64) -> i32 {
+    let color = if u.panel == 43 { u.body } else { u.band }
+    if id == 50 { return ui_back(mut u) }
+    if id == 49 {
+        let i = if click_x >= 0.0 { bound(12.0*click_x/width,0.0,11.0).to_i32() } else {
+            ui_cycle(std.num.max(0,ui_sample(color)),direction,12)
+        }
+        color = ui_color(i)
+    } else {
+        let shift = ((48-id) * 8).to_u32()
+        let current = ((color >> shift) & 255).to_i32()
+        let channel = if click_x >= 0.0 {
+            (bound((click_x-91.0)/(width-150.0),0.0,1.0)*255.0+0.5).to_u32()
+        } else {
+            std.num.clamp(current+direction*4,0,255).to_u32()
+        }
+        let mask: u32 = 255 << shift
+        color = (color & (0xffffff ^ mask)) | (channel << shift)
+    }
+    if u.panel == 43 { u.body = color } else { u.band = color }
+    u.custom = true
+    17
+}
+
+priv fn ui_edit(mut u: Menu, id: i32, direction: i32, click_x: f64, width: f64) -> i32 {
+    if id == 40 {
+        u.finish = ui_next_finish(u,direction)
+        u.custom = false
+        return 17
+    }
+    if id == 45 {
+        u.custom = false
+        return 19
+    }
+    if id >= 46 { return ui_change_color(mut u,id,direction,click_x,width) }
+    if id == 41 { u.pattern = ui_cycle(u.pattern,direction,11) }
+    if id == 42 { u.coating = ui_cycle(u.coating,direction,3) }
+    if id == 43 || id == 44 {
+        if click_x >= 0.0 || direction == 0 {
+            u.panel = id
+            ui_set_cursor(mut u,46)
+            return 0
+        }
+        let col = if id == 43 { u.body } else { u.band }
+        let fresh = ui_color(ui_cycle(std.num.max(0,ui_sample(col)),direction,12))
+        if id == 43 { u.body = fresh } else { u.band = fresh }
+    }
+    u.custom = true
+    17
+}
+
+priv fn ui_activate(mut u: Menu,id: i32,delta: i32,click_x: f64,width: f64) -> i32 {
+    let direction = if delta != 0 { delta } else if click_x >= 0.0 && click_x < width*0.47 { -1 } else { 1 }
+    if id == 0 { return 0 }
+    if id >= 100 && id <= 116 {
+        let selected = id-100
+        if u.biome != selected && click_x >= 0.0 {
+            u.biome = selected
+            return 0
+        }
+        u.biome = selected
+        if u.page == 8 { return 4 }
+        if ui_unlocked(u,selected) { return 15 }
+        return 0
+    }
+    if id == 8 && u.network { return ui_back(mut u) }
+    if id == 60 {
+        u.panel = 3
+        u.lan_note = ""
+        ui_set_cursor(mut u,if ui_lan_ready(u) { 59 } else { 71 })
+        return 0
+    }
+    if id >= 70 && id <= 82 {
+        ui_lan_edit(mut u,id)
+        return 0
+    }
+    if id <= 16 || (id >= 55 && id <= 59) { return id }
+    if id >= 20 && id <= 24 {
+        if id == 21 { u.biome = std.num.clamp(u.pinned_id,0,16) }
+        ui_subpage(mut u,id-15)
+        return 0
+    }
+    if id == 25 { return ui_back(mut u) }
+    if id == 26 { u.muted = !u.muted }
+    if id == 27 { u.reduced = !u.reduced }
+    if id == 28 {
+        if click_x >= 0.0 {
+            let percent = bound((click_x-117.0)/(width-186.0),0.0,1.0)
+            u.opacity = (percent*20.0+0.5).floor()/20.0
+        } else if delta == 0 && u.opacity >= 0.999 {
+            u.opacity = 0.0
+        } else {
+            u.opacity = bound(u.opacity+0.05*direction.to_f64(),0.0,1.0)
+        }
+    }
+    if id == 29 { u.pinned = !u.pinned }
+    if id == 30 { u.announce = !u.announce }
+    if id == 31 { u.ghost = !u.ghost }
+    if id == 32 || id == 33 { u.age = 0.0 }
+    if id == 32 { u.freeze = !u.freeze }
+    if id == 33 { u.solar = (u.solar+258.0+direction.to_f64()*21.5)%258.0 }
+    if id == 34 || id == 54 {
+        u.panel = if u.panel != 0 { 0 } else if id == 54 { 2 } else { 1 }
+        return 0
+    }
+    if id == 51 { u.race_trial = !u.race_trial }
+    if id == 52 { u.racers = 1+ui_cycle(u.racers-1,direction,7) }
+    if id == 53 { u.race_pace = ui_cycle(u.race_pace,direction,3) }
+    if id >= 40 && id <= 50 {
+        let step = if (id == 43 || id == 44) && delta == 0 { 0 } else { direction }
+        return ui_edit(mut u,id,step,click_x,width)
+    }
+    17
+}
+
+priv fn ui_move(mut u: Menu, rows: [UiZone], direction: i32) {
+    if rows.len() == 0 { return }
+    let index: i32 = -1
+    for k in 0..rows.len() {
+        if rows[k].id == u.cursor { index = k.to_i32() }
+    }
+    for _i in 0..rows.len() {
+        index = ui_cycle(index,direction,rows.len().to_i32())
+        let q = rows[index.to_u64()]
+        if q.enabled {
+            ui_set_cursor(mut u,q.id)
+            return
+        }
+    }
+}
+
+pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
+                   key: i32, dt: f64) -> i32 {
+    let first = u.previous != u.page
+    if first {
+        let page = u.page
+        ui_enter(mut u,page)
+    }
+    u.age = bound(u.age+dt,0.0,300.0)
+    u.focus_age = bound(u.focus_age+dt,0.0,1.0)
+    if key == 27 { return ui_back(mut u) }
+    if u.page == 4 {
+        if key == 70 { return ui_activate(mut u,32,1,-1.0,0.0) }
+        if key == 84 { return ui_activate(mut u,33,1,-1.0,0.0) }
+    }
+    if u.page == 9 && u.panel == 3 {
+        let digit = ui_lan_key(key)
+        if digit > 0 {
+            ui_lan_edit(mut u,digit)
+            // Desktop Enter submits an address. Touch users may keep
+            // tapping the same digit without changing focus.
+            ui_set_cursor(mut u,59)
+            return 0
+        }
+    }
+    if u.page == 1 && !click && !menu_confirming(u) { return 0 }
+    let r = ui_frame(w,h)
+    let rows = ui_zones(u,r)
+    let moved = mx != u.mouse_x || my != u.mouse_y
+    u.mouse_x = mx
+    u.mouse_y = my
+    let x = mx/r.scale
+    let y = my/r.scale
+    let hover = ui_hot(rows,x,y)
+    u.hover = hover
+    if u.page == 4 && (click || (moved && ui_flight_slot(r,x,y) != 0)) { u.age = 0.0 }
+    if hover != 0 && (click || (moved && !first)) { ui_set_cursor(mut u,hover) }
+    if click {
+        for k in 0..rows.len() {
+            let q = rows[k]
+            if q.id == hover && q.enabled { return ui_activate(mut u,q.id,0,x-q.x,q.w) }
+        }
+        return 0
+    }
+    if u.page == 4 { return 0 }
+    let left = key == 37 || key == 65
+    let right = key == 39 || key == 68
+    let up = key == 38 || key == 87
+    let down = key == 40 || key == 83
+    let list = u.page == 6 || u.page == 8
+    if list && u.cursor >= 100 && (left || right || up || down) {
+        let stride: i32 = if r.narrow || up || down { 1 } else { 9 }
+        let direction = if up || left { -stride } else { stride }
+        let id = ui_cycle(u.cursor-100,direction,17)
+        u.biome = id
+        ui_set_cursor(mut u,100+id)
+        return 0
+    }
+    if key == 9 && list && u.cursor >= 100 {
+        for k in 0..rows.len() {
+            let q = rows[k]
+            if q.id < 100 && q.enabled {
+                ui_set_cursor(mut u,q.id)
+                return 0
+            }
+        }
+    }
+    if up || down || key == 9 {
+        ui_move(mut u,rows,if up { -1 } else { 1 })
+    } else if left || right || key == 13 || key == 32 {
+        let d: i32 = if left { -1 } else if right { 1 } else { 0 }
+        if d != 0 && !((u.cursor >= 26 && u.cursor <= 31) || (u.cursor >= 40 && u.cursor <= 53 && u.cursor != 45 && u.cursor != 50)) {
+            ui_move(mut u,rows,d)
+            return 0
+        }
+        for k in 0..rows.len() {
+            let q = rows[k]
+            if q.id == u.cursor && q.enabled { return ui_activate(mut u,q.id,d,-1.0,q.w) }
+        }
+    }
+    0
+}
+
+/// A displacement pad on the left and a pair of height controls on the
+/// right leave the centre free to look around. The drawing path uses the
+/// same design coordinates as this test, regardless of window scaling.
+priv fn ui_flight_slot(r: Tableau,x: f64,y: f64) -> i32 {
+    let cx = r.w-82.0
+    let cy = r.h-206.0
+    let left = x-104.0
+    let right = x-cx
+    let above = y-cy
+    if left*left + above*above <= 74.0*74.0 { return 1 }
+    if right*right + (above+35.0)*(above+35.0) <= 33.0*33.0 { return 2 }
+    if right*right + (above-35.0)*(above-35.0) <= 33.0*33.0 { return 3 }
+    if (x-r.w*0.5).abs() <= 180.0 && y >= r.h-87.0 && y <= r.h-36.0 { return 4 }
+    0
+}
+
+/// Returns true when the press belongs to an on-screen control. Capture
+/// the press origin so crossing a button while looking never steals a drag.
+pub fn menu_flight(u: Menu,w: i32,h: i32,mx: f64,my: f64,held: bool,mut axes: [f64]) -> bool {
+    if axes.len() < 3 { return false }
+    axes[0] = 0.0
+    axes[1] = 0.0
+    axes[2] = 0.0
+    if u.page != 4 || !held || w < 1 || h < 1 { return false }
+    let r = ui_frame(w,h)
+    let ox = if u.stick { u.stick_x } else { mx }
+    let oy = if u.stick { u.stick_y } else { my }
+    let slot = ui_flight_slot(r,ox/r.scale,oy/r.scale)
+    if slot == 1 {
+        let dx = mx/r.scale-104.0
+        let dy = r.h-206.0-my/r.scale
+        let d = (dx*dx+dy*dy).sqrt()
+        if d > 7.0 {
+            let gain = bound((d-7.0)/44.0,0.0,1.0)/d
+            axes[0] = dy*gain
+            axes[1] = dx*gain
+        }
+    }
+    if slot == 2 { axes[2] = 1.0 }
+    if slot == 3 { axes[2] = -1.0 }
+    slot != 0
+}

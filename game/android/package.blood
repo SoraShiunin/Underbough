@@ -1,0 +1,12 @@
+Package {
+    name: "underbough"
+    ffi: Ffi {
+        symbols: ["ANativeActivity_onCreate", "ANativeActivity_finish", "ANativeActivity_setWindowFlags", "AChoreographer_getInstance", "AChoreographer_postFrameCallback", "ALooper_*", "ub_android_*", "pthread_create", "pthread_join", "socketpair", "recv", "send", "shutdown", "close", "dlopen", "dlclose", "dlsym", "free", "calloc", "strnlen", "memcpy", "memmove",
+            "AAsset*", "AImageDecoder*", "AAudio*", "AMedia*", "gl*", "egl*",
+            "ALooper_forThread", "AInputQueue_*", "AInputEvent_*", "AKeyEvent_*", "AMotionEvent_*",
+            "ANativeWindow_setBuffersGeometry", "clock_gettime", "gmtime_r", "nanosleep",
+            "socket", "bind", "sendto", "recvfrom"
+        ]
+        common: Link { libs: ["android", "dl", "EGL", "GLESv1_CM", "jnigraphics", "aaudio", "mediandk"] }
+    }
+}

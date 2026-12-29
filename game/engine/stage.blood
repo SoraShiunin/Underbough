@@ -1,0 +1,281 @@
+/// Persistent game resources. A window has one projection, one cache of
+/// ground textures, and an independent camera for exploring each layer.
+namespace underbough
+
+priv struct Stage {
+    priv bake: MaterialBake
+    priv bark: u32
+    priv sheets: MaterialSheets
+    priv vista: Panorama
+    priv cache: NativeStream
+    priv lens: NativeLens
+    priv reel: NativeReplay
+    priv view: [f64; 11]
+    priv solids: Vec<f32>
+    priv vapor: Vec<f32>
+    priv sky: Vec<f32>
+    priv air: Vec<f32>
+    priv hero: Batch
+    priv ghost: Batch
+    priv racers: Vec<Batch>
+    priv textures: [u32; 17]
+    priv glaze: Glaze
+    priv cam_mode: i32 = 0
+    priv reel_now: bool = false
+    priv display_rot: f64 = 0.0
+    priv station_z: f64 = 0.0
+    priv cross_track: f64 = 0.0
+    priv dive_id: u32 = 0
+    priv transit: bool = false
+    priv visible: bool = true
+}
+
+priv fn stage_paint(u: Menu) -> Glaze {
+    let g = glaze_scheme(u.finish)
+    if u.custom {
+        g.pattern = u.pattern
+        g.finish = u.coating
+        g.body = u.body
+        g.band = u.band
+    }
+    g
+}
+
+priv fn stage_marble(g: Glaze, ghost: bool) -> Batch needs { GLDevice } {
+    let mesh: Vec<f32> = []
+    bake_glaze(mut mesh,g,ghost)
+    freeze_mesh(move mesh,false)
+}
+
+priv fn stage_reset_paint(mut u: Menu) {
+    let g = glaze_scheme(u.finish)
+    u.coating = g.finish
+    u.pattern = g.pattern
+    u.body = g.body
+    u.band = g.band
+    u.custom = false
+}
+
+priv fn stage_update_paint(mut s: Stage, u: Menu) needs { GLDevice } {
+    let g = stage_paint(u)
+    if g.pattern == s.glaze.pattern && g.finish == s.glaze.finish &&
+       g.body == s.glaze.body && g.band == s.glaze.band && g.trim == s.glaze.trim &&
+       g.enamel == s.glaze.enamel { return }
+    let next = stage_marble(g,false)
+    batch_done(s.hero)
+    s.hero = move next
+    s.glaze = g
+}
+
+priv fn stage_asset(root: str, name: str) -> u32 needs { ImageHost, GLDevice } {
+    let width: i32 = 0
+    let height: i32 = 0
+    let pixels = load_rgba("$root/menu/$name",mut width,mut height)
+    if pixels.is_empty() { return 0 }
+    gl_upload(width,height,pixels,true)
+}
+
+priv fn stage_new(mut u: Menu, root: str) -> Stage needs { ImageHost, GLDevice } {
+    u.logo = stage_asset(root,"underbough.webp")
+    u.brush = stage_asset(root,"stroke.webp")
+    for i in 0..REGIONS {
+        u.cards.push(0)
+        u.names.push(biome_name(i.to_i32()))
+    }
+    for i in 0..glaze_count().to_u64() { u.finishes.push(glaze_name(i.to_i32())) }
+    let g = stage_paint(u)
+    let width: i32 = 0
+    let height: i32 = 0
+    let far = load_rgba("$root/horizons.webp",mut width,mut height)
+    let ridge = if far.is_empty() { 0 } else { gl_upload(width,height,far,true) }
+    Stage {
+        bake: material_idle(), bark: gl_upload(512,512,bark_pixels(512),true),
+        sheets: material_sheets(root), vista: panorama_new(ridge),
+        cache: stream_new(), lens: native_lens(), reel: replay_new(), view: [0.0; 11],
+        solids: [], vapor: [], sky: Vec.with_capacity(205200), air: Vec.with_capacity(72000),
+        hero: stage_marble(g,false), ghost: stage_marble(glaze_scheme(0),true),
+        racers: [], textures: [0;17], glaze: g,
+    }
+}
+
+priv fn stage_close(mut s: Stage, u: Menu) needs { GLDevice } {
+    stream_empty(mut s.cache)
+    batch_done(s.hero)
+    batch_done(s.ghost)
+    for it in s.racers { batch_done(it) }
+    for i in 0..REGIONS { gl_release(s.textures[i]) }
+    gl_release(s.bark)
+    gl_release(s.vista.texture)
+    gl_release(u.logo)
+    gl_release(u.brush)
+    for t in u.cards { gl_release(t) }
+}
+
+priv fn stage_load_surface(mut s: Stage, id: i32, rows: u64) needs { GLDevice } {
+    let i = id.to_u64()
+    if s.textures[i] != 0 { return }
+    if material_step(mut s.bake,id,512,s.sheets,rows) {
+        s.textures[i] = gl_upload(512,512,s.bake.pixels,true)
+    }
+}
+
+/// Select a camera without changing rider coordinates or advancing physics.
+priv fn stage_camera(mut s: Stage, r: Ride, u: Menu, w: Window, dt: f64) {
+    let aspect = w.width.to_f64()/w.height.to_f64()
+    s.lens.pixels = std.num.min(w.width,w.height).to_f64()
+    s.lens.reduced = u.reduced
+    s.station_z = r.rider[Z]
+    s.cross_track = r.rider[X]
+    s.display_rot = r.rider[ROLL]
+    s.visible = true
+    if s.reel_now {
+        if replay_play(mut s.reel,mut s.view,r.map,dt,aspect) {
+            s.station_z = s.reel.z
+            s.cross_track = s.reel.x
+            s.display_rot = s.reel.rot
+            return
+        }
+        s.reel_now = false
+        s.lens = native_lens()
+    }
+    if r.falling {
+        if !s.transit || s.dive_id != r.map.seed {
+            s.solids.clear()
+            s.vapor.clear()
+            s.dive_id = r.map.seed
+            s.transit = true
+        }
+        native_dive_to(mut s.solids,mut s.vapor,mut s.view,r.map,r.hole,r.shaft,r.lower)
+        s.display_rot = r.shaft[18]
+        s.view[10] = 0.0
+        return
+    }
+    s.transit = false
+    if u.page == 4 {
+        let forward = stage_key(w,87,38)-stage_key(w,83,40)
+        let side = stage_key(w,68,39)-stage_key(w,65,37)
+        let up = stage_key(w,69,32)-stage_key(w,81,17)
+        let pad: [f64;3] = [0.0;3]
+        let pointer = key_down(w,1) || key_down(w,2)
+        let captured = menu_flight(u,w.width,w.height,w.mx,w.my,pointer,mut pad)
+        let drag = pointer && !captured
+        s.lens.zoom = bound(s.lens.zoom-w.wheel.to_f64()*3.0,20.0,100.0)
+        flight_view(mut s.lens,mut s.view,r.map,r.rider,aspect,dt,forward+pad[0],side+pad[1],up+pad[2],
+            if drag { w.dx } else { 0.0 },if drag { w.dy } else { 0.0 },key_down(w,16))
+    } else {
+        let mode = if r.kind==HOME_RIDE || u.page==7 { 3 } else { s.cam_mode }
+        follow_view(mut s.lens,mut s.view,r.map,r.rider,aspect,dt,mode,u.reduced)
+        if u.page == 7 {
+            frame_glaze(mut s.view,aspect)
+            if !u.reduced { s.display_rot = r.action_time*0.41 }
+        }
+    }
+    s.visible = !s.lens.hide_ball
+}
+
+priv fn stage_key(w: Window, a: i32, b: i32) -> f64 {
+    if key_down(w,a) || key_down(w,b) { 1.0 } else { 0.0 }
+}
+
+priv fn stage_ball(b: Batch, p: Point, rot: f64, yaw: f64, scale: f64, flags: i32) needs { GLDevice } {
+    gl_push(p.x,p.y,p.z,yaw,rot,0.0,scale)
+    batch_draw(b,0,flags)
+    gl_pop()
+}
+
+priv fn stage_foot(m: TrailMap, z: f64, x: f64, center: Point, sky: SkyLight) needs { GLDevice } {
+    let y = map_point(m,z,x).y
+    let a = map_point(m,z,x+0.12)
+    let b = map_point(m,z,x-0.12)
+    let c = map_point(m,z+0.12,x)
+    let d = map_point(m,z-0.12,x)
+    let n = unit3(cross3(minus(c,d),minus(a,b)))
+    let denom = std.f64.max(0.1,n.y)
+    let l = sky.sun
+    gl_ball_shadow(center.x,center.y,center.z,RADIUS,y,-n.x/denom,-n.z/denom,l.x,l.y,l.z,sky.light)
+}
+
+priv fn stage_rival(mut s: Stage, r: Ride, info: [f64], slot: i32) needs { GLDevice } {
+    let idx = slot.to_u64()
+    while s.racers.len() <= idx {
+        let g = glaze_scheme(1+(s.racers.len()%5).to_i32())
+        s.racers.push(stage_marble(g,false))
+    }
+    let foot = map_point(r.map,info[0],info[1])
+    stage_ball(s.racers[idx],pt(foot.x,foot.y+RADIUS+info[2],foot.z),info[3],0.0,1.0,8)
+}
+
+priv fn stage_company(mut s: Stage, r: Ride, log: RaceLog, room: Rooms) needs { GLDevice } {
+    let a: [f64;5] = [0.0;5]
+    if r.kind == ROOM_RIDE {
+        for k in 0..8 {
+            if rooms_pose(room,k.to_i32(),r.map.seed,mut a) {
+                stage_rival(mut s,r,a,k.to_i32())
+            }
+        }
+    }
+    for k in 0..r.rivals.count.to_u64() {
+        if league_pose(r.rivals,k.to_i32(),r.map,mut a) {
+            stage_rival(mut s,r,a,k.to_i32())
+        }
+    }
+    if r.kind == TRIAL_RIDE && race_log_pose(log,mut a) && a[3] > 0.04 {
+        let foot = map_point(r.map,a[0],a[1])
+        stage_ball(s.ghost,pt(foot.x,foot.y+0.60+a[2],foot.z),a[0]/0.60,0.0,0.60/RADIUS,10)
+    }
+}
+
+priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: Rooms, w: Window,
+                          dt: f64) -> SkyLight needs { GLDevice } {
+    stage_camera(mut s,r,u,w,dt)
+    let id = map_biome(r.map,s.station_z)
+    let fly_mode = u.page==4
+    let solar = if fly_mode { u.solar } else { r.solar_time }
+    let sky = native_sky_clock(id,r.seed,r.action_time,r.clock[0],r.map.trial,solar)
+    let eye = pt(s.view[0],s.view[1],s.view[2])
+    let ball = pt(s.view[6],s.view[7],s.view[8])
+    let fog = if id==13 { 106.0 } else { 262.0-78.0*sky.wet }
+    let speed = if r.kind==HOME_RIDE { 8.0 } else { r.rider[SPEED] }
+    s.cache.visible = fog*1.38+32.0
+    if r.falling {
+        stream_landing(mut s.cache,r.lower,r.shaft[24])
+        stage_load_surface(mut s,map_biome(r.lower,r.shaft[24]),32)
+    } else {
+        stream_tick(mut s.cache,r.map,s.station_z,speed,dt,r.stamp_id,fly_mode || s.reel_now)
+        stage_load_surface(mut s,id,512)
+        let next = map_biome(r.map,s.station_z+448.0)
+        if next != id { stage_load_surface(mut s,next,8) }
+    }
+    let v = s.view
+    gl_frame(w.width,w.height,eye.x,eye.y,eye.z,v[3],v[4],v[5],v[9],v[10],
+        fog,sky.sky,sky.horizon,sky.sun.x,sky.sun.y,sky.sun.z,sky.light)
+    s.sky.clear()
+    native_dome(mut s.sky,id,r.seed,r.action_time,eye,sky)
+    gl_draw(s.sky,0,19)
+    if r.falling {
+        gl_draw(s.solids,0,0)
+    } else {
+        panorama_draw(mut s.vista,id,eye,sky)
+        let unrestricted = fly_mode || s.reel_now
+        stream_draw(s.cache,sky,s.textures,s.bark,s.view,0,unrestricted)
+        if s.visible { stage_foot(r.map,s.station_z,s.cross_track,ball,sky) }
+        stream_draw(s.cache,sky,s.textures,s.bark,s.view,1,unrestricted)
+        stream_draw(s.cache,sky,s.textures,s.bark,s.view,2,unrestricted)
+    }
+    if s.visible {
+        let yaw = if u.page==7 { 0.39 } else { road_slope(r.map,s.station_z).atan() }
+        stage_ball(s.hero,ball,s.display_rot,yaw,1.0,glaze_flags(s.glaze.finish))
+    }
+    if r.falling {
+        gl_draw(s.vapor,0,2)
+    } else {
+        if !s.reel_now { stage_company(mut s,r,log,lobby) }
+        stream_draw(s.cache,sky,s.textures,s.bark,s.view,3,fly_mode || s.reel_now)
+        s.air.clear()
+        if !u.reduced {
+            native_air_map(mut s.air,id,r.seed,r.action_time,eye,sky,r.map)
+            gl_draw(s.air,0,3)
+        }
+    }
+    sky
+}

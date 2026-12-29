@@ -87,7 +87,6 @@ priv fn ring_cuts(mut p: [f64], kind: i32) {
 
 /// 0 style, 1 phase, 2 segments, 3 finish, 4 original, 5 quality,
 /// 6 radius, 7:16 body / enamel / trim, 16:25 axis and tangent basis.
-@export("ub_porcelain")
 pub fn porcelain(mut p: [f64]) -> i32 {
     if p.len() != BALL_PROFILE || !(p[0] >= 0.0 && p[0] <= 10.0 && p[6] > 0.0) { return -1 }
     ring_cuts(mut p,p[0].to_i32())
@@ -140,7 +139,6 @@ priv fn marble_normal(p: [f64], mut dst: [f64], k: u64, lat: f64, lon: f64) {
     for i in 0..3 { dst[k+i] = p[16+i]*x+(p[19+i]*u+p[22+i]*v)*y }
 }
 
-@export("ub_pole")
 pub fn porcelain_point(mut p: [f64], lat: f64, lon: f64) -> i32 {
     if p.len() != BALL_PROFILE { return -1 }
     let pt: [f64;3] = [0.0;3]
@@ -196,7 +194,6 @@ priv fn fire_glaze(mut v: [f64], k: u64, tint: [f64], index: u64, stock: bool, f
 }
 
 /// One 12-scalar vertex per corner, in the same order used for scene meshes.
-@export("ub_ceramic")
 pub fn ceramic_strip(mut p: [f64], mut dst: [f64], row: u32) -> i32 {
     if p.len() != BALL_PROFILE || row >= 52 || !(row.to_f64()+1.0 < p[42]) { return -1 }
     if !(p[43] >= 1.0 && p[43] <= 96.0 && p[25] >= 0.0 && p[25] <= 8.0) { return -2 }

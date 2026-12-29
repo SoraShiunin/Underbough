@@ -1,0 +1,203 @@
+/// Comparison against the v17 gameplay capture (60 Hz pictures, variable
+/// playback rate, 120 Hz physics with a final fractional slice per frame).
+/// SHA-256 of the original recording and the capture inputs, respectively:
+/// poses.jsonl  c6551cbad7f8d9323ee9021866c07387797cafe76c0b46c3354ab33a4cff9531
+/// run30.json   fb5c560efb22c6b062a78a0fd2f19a36c01f8a5773cfac05262933a485acca57
+/// client       ec283c053a7c95c70717a8c127aa7a801524aa3df5188ca4dac75c37704936d3
+/// Use only the original starting state and the camera operator's input
+/// curves. No recorded position is fed back to the solver.
+namespace underbough
+
+priv fn regression_curve(keys: [f64], frame: u64) -> f64 {
+    let f = frame.to_f64()
+    for i in 1..keys.len()/2 {
+        let k = 2*i
+        if f <= keys[k] {
+            return mix(keys[k-1],keys[k+1],smooth(keys[k-2],keys[k],f))
+        }
+    }
+    keys[keys.len()-1]
+}
+
+priv fn regression_map(id: i32) -> TrailMap {
+    let epoch: [f64; 19] = [0.0; 19]
+    epoch[1] = 1.0
+    epoch[2] = id.to_f64()
+    make_map(137,0,3,false,std.f64.INFINITY,0.0,epoch)
+}
+
+priv fn regression_slices(mut steps: [f64], rate: f64) -> u64 {
+    let active: [f64; 7] = [0.0; 7]
+    active[0] = PLAYING.to_f64()
+    let count = slices(active,mut steps,rate/60.0)
+    assert count>0 && count<=3
+    count.to_u64()
+}
+
+priv fn regression_input(mut axes: [f64], s: [f64], target: f64, gas: f64, in_shaft: bool) {
+    let steer = if in_shaft { 0.0 } else { bound((target-s[X])*1.62-s[VX]*0.12,-1.0,1.0) }
+    assert controls(mut axes,0,steer,(1.0+gas)*0.5) == 0
+}
+
+priv fn regression_step(m: TrailMap, mut s: [f64], dt: f64, axes: [f64]) {
+    let steer = map_axis(m,s[Z],axes[0],s[SPEED],s[HOP])
+    assert map_explore(m,mut s,dt,steer,axes[1]) == 0
+    let _ = drain(mut s)
+}
+
+// Measurements rounded to nanometres. Allow a micrometre across the
+// native and recorded Wasm math implementations.
+priv fn regression_sample(s: [f64], z: f64, x: f64, speed: f64, hop: f64) {
+    assert (s[Z]-z).abs() < 0.000001
+    assert (s[X]-x).abs() < 0.000001
+    assert (s[SPEED]-speed).abs() < 0.000001
+    assert (s[HOP]-hop).abs() < 0.000001
+}
+
+test "recorded v17 Snowline takeoff, flight, rebound and recovery" {
+    let m = regression_map(7)
+    let s: [f64; 24] = [0.0; 24]
+    let axes: [f64; 2] = [0.0; 2]
+    let steps: [f64; 30] = [0.0; 30]
+    let rate: [f64; 10] = [0.0,1.0,23.0,0.95,43.0,0.61,104.0,0.61,139.0,1.0]
+    assert start(mut s,1,112.6,1.5,0.0,31.0,0.0,0.69+112.6/RADIUS) == 0
+    let ticks: u64 = 0
+    for f in 1..150 {
+        regression_input(mut axes,s,1.5,(31.0-19.0)/18.0,false)
+        let count = regression_slices(mut steps,regression_curve(rate,f))
+        ticks += count
+        for j in 0..count { regression_step(m,mut s,steps[j],axes) }
+        if f == 42 { regression_sample(s,132.421157177,1.501512024,32.05,0.0) }
+        if f == 43 { regression_sample(s,132.746951788,1.499327547,32.024333333,0.049540990) }
+        if f == 86 { regression_sample(s,146.332996510,1.496754525,31.0,1.584288990) }
+        if f == 119 { regression_sample(s,157.210046947,1.504997081,31.0,0.104390966) }
+        if f == 120 { regression_sample(s,157.613041765,1.504920246,31.0,0.016925303) }
+        // Held out from the launch/landing pair: after the first bounce
+        // and after the rider has completely settled into a fresh stride.
+        if f == 128 { regression_sample(s,161.142048988,1.503194406,31.0,0.146059132) }
+        if f == 149 { regression_sample(s,171.927475677,1.510889648,32.05,0.0) }
+    }
+    assert ticks == 298
+}
+
+test "recorded v17 redwood aperture crossing, free fall and catch" {
+    let m = regression_map(0)
+    let list = contact_rows(m,180.0,250.0)
+    assert list.len() == 1
+    let mouth = list[0]
+    assert mouth.kind == MOUTH
+    let s: [f64; 24] = [0.0; 24]
+    let d: [f64; 28] = [0.0; 28]
+    let clock: [f64; 6] = [0.0; 6]
+    let axes: [f64; 2] = [0.0; 2]
+    let steps: [f64; 30] = [0.0; 30]
+    let rate: [f64; 10] = [0.0,1.0,72.0,1.02,95.0,0.98,157.0,0.98,207.0,1.0]
+    let aim: [f64; 10] = [0.0,-0.1,59.0,2.52,149.0,2.52,175.0,0.07,239.0,-0.97]
+    assert start(mut s,1,183.9,-0.1,0.0,26.0,0.0,0.69+183.9/RADIUS) == 0
+    assert progress(mut clock,0,183.9,8.0) == 0
+    let lower = dive_map(m,mouth,0.0)
+    let ticks: u64 = 0
+    let dropping = false
+    let landed = false
+    for f in 1..240 {
+        regression_input(mut axes,s,regression_curve(aim,f),0.38,dropping)
+        let count = regression_slices(mut steps,regression_curve(rate,f))
+        ticks += count
+        for j in 0..count {
+            let dt = steps[j]
+            if dropping {
+                let before = d[2]
+                assert fall(mut d,dt,axes[0],axes[1]) == 0
+                assert progress(mut clock,1,d[2]-before,dt) == 0
+                let h = d[15]+map_point(lower,d[24],d[25]).y+RADIUS
+                if land(mut d,h) == 1 {
+                    assert progress(mut clock,4,d[24],0.0) == 0
+                    assert start(mut s,1,d[24],d[25],d[3],d[26],0.0,d[18]) == 0
+                    dropping = false
+                    landed = true
+                }
+            } else {
+                let z0 = s[Z]
+                let x0 = s[X]
+                if landed { regression_step(lower,mut s,dt,axes) }
+                else { regression_step(m,mut s,dt,axes) }
+                assert progress(mut clock,0,s[Z]-z0,dt) == 0
+                if landed { continue }
+                let t = sweep(mouth.kind,mouth.z,mouth.x,mouth.radius,mouth.length,z0,x0,s[Z],s[X])
+                if t >= 0.0 {
+                    let z = mix(z0,s[Z],t)
+                    assert progress(mut clock,2,s[Z]-z,0.0) == 0
+                    s[Z] = z
+                    s[X] = mix(x0,s[X],t)
+                    dive_start(mut d,m,mouth,z,s[X],s[VX],s[SPEED],s[ROLL])
+                    dropping = true
+                }
+            }
+        }
+        if f == 86 { regression_sample(s,222.093116742,2.498912207,26.39,0.0) }
+        if f == 87 {
+            assert dropping && ticks == 257
+            regression_sample(s,222.122490111,2.498819503,26.39,0.0)
+            assert (d[17]-0.008185858).abs() < 0.000001
+        }
+        if f == 117 {
+            assert dropping && (d[17]-0.498629243).abs() < 0.000001
+            assert (d[0]+13.137892566).abs() < 0.000001
+            assert (d[1]+56.786598168).abs() < 0.000001
+            assert (d[2]-226.886161504).abs() < 0.000001
+            assert (d[18]-3.972638942).abs() < 0.000001
+            assert (clock[0]-227.112603721).abs() < 0.000001
+        }
+        if f == 149 { assert dropping && !landed }
+        if f == 150 {
+            assert landed && !dropping && ticks == 383
+            regression_sample(s,9.692261525,-0.687995869,13.739986667,0.0)
+        }
+        // Held-out samples on the lower layer detect rebase or momentum drift.
+        if f == 179 { regression_sample(s,17.191403033,0.307673542,17.776154592,0.0) }
+        if f == 239 { regression_sample(s,39.200036317,-0.929582819,26.259070000,0.0) }
+    }
+    assert ticks == 561 && (clock[0]-258.190152935).abs() < 0.000001
+}
+
+test "recorded v17 branch avoidance and counterfactual centred strike" {
+    let m = regression_map(0)
+    let list = contact_rows(m,54.0,74.0)
+    assert list.len() == 1 && list[0].kind == BRANCH
+    let p = list[0]
+    let aim: [f64; 6] = [0.0,-0.56,88.0,0.74,209.0,-0.85]
+    let gas: [f64; 6] = [0.0,-0.66,92.0,0.08,192.0,0.43]
+    let steps: [f64; 30] = [0.0; 30]
+    let axes: [f64; 2] = [0.0; 2]
+    let count = regression_slices(mut steps,1.0)
+    assert count == 2
+    for attempt in 0..2 {
+        let s: [f64; 24] = [0.0; 24]
+        assert start(mut s,1,33.2,-0.56,0.0,15.4,0.0,0.69+33.2/RADIUS) == 0
+        let hit_once = false
+        let lifted = false
+        for f in 1..210 {
+            // The film misses the branch. Change only the aiming point in
+            // the second run, keeping the seed, damper and throttle fixed.
+            let goal = if attempt == 1 { p.x } else { regression_curve(aim,f) }
+            regression_input(mut axes,s,goal,regression_curve(gas,f),false)
+            for j in 0..count {
+                let z0 = s[Z]
+                let x0 = s[X]
+                regression_step(m,mut s,steps[j],axes)
+                if !hit_once && sweep(p.kind,p.z,p.x,p.radius,p.length,z0,x0,s[Z],s[X]) >= 0.0 {
+                    assert material(mut s,m.recipe,0,p.kind) == 0
+                    hit_once = true
+                }
+                if s[HOP] > 0.02 { lifted = true }
+            }
+            if attempt == 0 {
+                if f == 100 { regression_sample(s,61.554466638,0.713023100,21.104508800,0.0) }
+                if f == 112 { regression_sample(s,65.827456798,0.672685684,21.645200000,0.0) }
+                if f == 209 { regression_sample(s,106.761066270,-0.790328390,27.29,0.0) }
+            }
+        }
+        assert hit_once == (attempt == 1) && lifted == hit_once
+        assert s[HOP] == 0.0 && s[Z] > p.z+20.0
+    }
+}

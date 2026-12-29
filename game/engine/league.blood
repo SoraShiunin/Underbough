@@ -1,0 +1,444 @@
+/// Local rivals use independent, fixed-rate riding clocks. Only ranking and
+/// drawing read the player's state. A hollow can take two racers to different
+/// trails at the same depth, so the route seed is part of their location.
+namespace underbough
+
+priv const LEAGUE_END: f64 = 1100.0
+priv const LEAGUE_DT: f64 = 1.0 / 120.0
+
+priv struct RivalLane {
+    priv rider: [f64; 24] = [0.0; 24]
+    priv brain: [f64; 13] = [0.0; 13]
+    priv sweep_rows: [f64; 121] = [0.0; 121]
+    priv total: [f64; 6] = [0.0; 6]
+    priv shaft: [f64; 28] = [0.0; 28]
+    priv course: TrailMap
+    priv section: f64 = -2.0
+    priv count: u32 = 0
+    priv dropping: bool = false
+}
+
+pub struct League {
+    pub count: i32
+    priv seed: u32
+    priv trial: bool
+    priv pacing: f64
+    priv riders: Vec<RivalLane>
+    priv remainder: [f64; 1] = [0.0]
+    priv phase: u32 = 0
+    priv place: i32 = 1
+}
+
+pub fn league_new(seed: u32, count: i32, trial: bool) -> League {
+    league_level(seed, count, trial, 1)
+}
+
+/// Difficulty 0, 1 and 2 correspond to the casual, standard and fast field.
+pub fn league_level(seed: u32, count: i32, trial: bool, difficulty: i32) -> League {
+    let n: i32 = if count < 0 { 0 } else if count > 7 { 7 } else { count }
+    let pace: f64 = if difficulty == 0 { 24.0 } else if difficulty == 2 { 33.5 } else { 29.0 }
+    League { count: n, seed: seed, trial: trial, pacing: pace, riders: [] }
+}
+
+pub fn league_name(slot: i32) -> str {
+    match slot {
+        0 => "Bramble"
+        1 => "Kestrel"
+        2 => "Juniper"
+        3 => "Osprey"
+        4 => "Lark"
+        5 => "Sorrel"
+        6 => "Wren"
+        _ => ""
+    }
+}
+
+pub fn league_color(slot: i32) -> u32 {
+    match slot {
+        0 => 0xe4a95c
+        1 => 0x78cfe7
+        2 => 0xa9df76
+        3 => 0xeaa3d8
+        4 => 0xbfadfa
+        5 => 0xff947e
+        6 => 0x92e4ca
+        _ => 0xffffff
+    }
+}
+
+priv fn league_place_field(mut group: League, m: TrailMap) {
+    let count = group.count.to_u32()
+    let trial = group.trial
+    let limit = if trial { LEAGUE_END } else { std.f64.INFINITY }
+    let length = if trial { LEAGUE_END } else { 0.0 }
+    for i in 0..count.to_u64() {
+        let map = make_map(group.seed, 0, m.edition, trial, limit, 0.0, m.plan)
+        let r = RivalLane { course: move map }
+        // Keep the original six streams stable even when an extra lane is
+        // filled. The seventh gets its own personality and an outside start.
+        if i == 6 {
+            assert competitor(mut r.brain, group.seed ^ 0xea35497d, 0, 1, group.pacing) == 0
+            r.brain[SPAWN] = 3.08
+        } else {
+            let peers: u32 = if count > 6 { 6 } else { count }
+            assert competitor(mut r.brain, group.seed, i.to_u32(), peers, group.pacing) == 0
+        }
+        let x = r.brain[SPAWN]
+        assert start(mut r.rider, 0, 0.0, x, 0.0, MIN_SPEED, length, 0.0) == 0
+        assert reset_clock(mut r.total, length) == 0
+        group.riders.push(move r)
+    }
+}
+
+/// Keep each rider's obstacle window bounded. A refresh happens on a
+/// section boundary, never per substep or on a player camera change.
+priv fn league_refresh(mut lane: RivalLane) {
+    let n = (lane.rider[Z] / SECTION).floor()
+    if lane.section == n { return }
+    let low = std.f64.max(0.0, n - 1.0) * SECTION
+    let rows = contact_rows(lane.course, low, (n + 4.0) * SECTION)
+    let count = std.num.min(rows.len(), CONTACTS)
+    for i in 0..count {
+        let k = i * STRIDE
+        let p = rows[i]
+        lane.sweep_rows[k] = p.kind.to_f64()
+        lane.sweep_rows[k + 1] = p.index.to_f64()
+        lane.sweep_rows[k + 2] = p.z
+        lane.sweep_rows[k + 3] = p.x
+        lane.sweep_rows[k + 4] = p.radius
+        lane.sweep_rows[k + 5] = p.length
+    }
+    lane.section = n
+    lane.count = count.to_u32()
+}
+
+/// The batch driver already handles lateral avoidance and all solid
+/// obstacles. Switch to a single step just around a possible aperture.
+priv fn league_mouth(lane: RivalLane, ticks: u32) -> u64 {
+    let z = lane.rider[Z]
+    let end = z + ticks.to_f64() * 0.31
+    for i in 0..lane.count.to_u64() {
+        let k = i * STRIDE
+        if lane.sweep_rows[k] != 2.0 { continue }
+        let dz = lane.sweep_rows[k + 2]
+        let extent = lane.sweep_rows[k + 5]
+        if z <= dz + extent && end >= dz - extent { return k }
+    }
+    WINDOW
+}
+
+priv fn league_enter(mut lane: RivalLane, k: u64, z0: f64, x0: f64, was_up: bool) {
+    if lane.rider[HOP] > 0.0 || lane.rider[COMPLETE] != 0.0 { return }
+    let w = lane.sweep_rows
+    let mouth = Prop { kind: MOUTH, index: w[k+1].to_u32(), z: w[k+2], x: w[k+3],
+                       radius: w[k+4], length: w[k+5] }
+    let z1 = lane.rider[Z]
+    let x1 = lane.rider[X]
+    let t = intersect(MOUTH, mouth.z, mouth.x, mouth.radius, mouth.length, z0, x0, z1, x1, was_up)
+    if t < 0.0 { return }
+    let z = if was_up { z1 } else { mix(z0, z1, t) }
+    let x = if was_up { x1 } else { mix(x0, x1, t) }
+    assert progress(mut lane.total, 2, z1 - z, 0.0) == 0
+    let speed = lane.rider[SPEED]
+    let vx = lane.rider[VX]
+    let roll = lane.rider[ROLL]
+    dive_start(mut lane.shaft, lane.course, mouth, z, x, vx, speed, roll)
+    let lower = dive_map(lane.course, mouth, lane.total[0])
+    lane.course = move lower
+    lane.dropping = true
+}
+
+priv fn league_descent(mut lane: RivalLane) {
+    let origin = lane.shaft[2]
+    let gas = lane.brain[GAS]
+    // Relax steering toward the middle of the catch ramp.
+    let axis = bound((lane.shaft[14] - lane.shaft[0]) * 0.5, -1.0, 1.0)
+    assert fall(mut lane.shaft, LEAGUE_DT, axis, gas) == 0
+    let delta = lane.shaft[2] - origin
+    assert progress(mut lane.total, 1, delta, LEAGUE_DT) == 0
+    let point = map_point(lane.course, lane.shaft[24], lane.shaft[25])
+    let ground = lane.shaft[15] + point.y + RADIUS
+    if land(mut lane.shaft, ground) != 1 { return }
+    let z = lane.shaft[24]
+    assert progress(mut lane.total, 4, z, 0.0) == 0
+    lane.course.limit = lane.total[5]
+    let d = lane.shaft
+    assert start(mut lane.rider, 0, z, d[25], d[3], d[26], lane.course.limit, d[18]) == 0
+    lane.section = -2.0
+    lane.brain[LAST_HIT] = -1.0
+    lane.brain[AVOID] = -1.0
+    lane.dropping = false
+}
+
+priv fn league_advance(mut lane: RivalLane, ticks: u32, phase: u32) {
+    let used: u32 = 0
+    while used < ticks && lane.rider[COMPLETE] == 0.0 {
+        if lane.dropping {
+            league_descent(mut lane)
+            used += 1
+            continue
+        }
+        league_refresh(mut lane)
+        let left = ticks - used
+        let k = league_mouth(lane, left)
+        let batch: u32 = if k < WINDOW { 1 } else { left }
+        let z = lane.rider[Z]
+        let x = lane.rider[X]
+        let t = lane.rider[TIME]
+        let air = lane.rider[HOP] > 0.0
+        let n = drive_ticks(mut lane.rider, mut lane.brain, mut lane.sweep_rows,
+                            lane.course.profile, lane.count, lane.section, (phase + used) % 4, batch)
+        let dz = lane.rider[Z] - z
+        let dt = lane.rider[TIME] - t
+        assert progress(mut lane.total, 0, dz, dt) == 0
+        if n <= 0 { break }
+        used += n.to_u32()
+        if k < WINDOW { league_enter(mut lane, k, z, x, air) }
+    }
+}
+
+pub fn league_tick(mut group: League, m: TrailMap, dt: f64, elapsed: f64, distance: f64, finished: bool) {
+    if group.count == 0 { return }
+    if group.riders.is_empty() { league_place_field(mut group, m) }
+    let due = bot_ticks(mut group.remainder, dt)
+    let phase = group.phase
+    let trial: i32 = if group.trial { 1 } else { 0 }
+    let done: i32 = if finished { 1 } else { 0 }
+    let place: i32 = 1
+    for r in mut group.riders {
+        if due > 0 { league_advance(mut r, due.to_u32(), phase) }
+        let over: i32 = if r.rider[COMPLETE] != 0.0 { 1 } else { 0 }
+        if standings(trial, r.total[0], r.total[1], over, distance, elapsed, done) < 0 { place += 1 }
+    }
+    group.place = place
+    if due > 0 { group.phase = (phase + due.to_u32()) % 4 }
+}
+
+pub fn league_rank(group: League) -> i32 { group.place }
+
+/// Pose = local z, lateral displacement, hop, roll. Occlusion and colour
+/// selection belong to the receiving view.
+pub fn league_pose(group: League, slot: i32, m: TrailMap, mut pose: [f64]) -> bool {
+    if pose.len() < 4 || slot < 0 || slot.to_u64() >= group.riders.len() { return false }
+    let .Some(r) = group.riders.get_view(slot.to_u64()) else { return false }
+    if r.dropping || r.course.depth != m.depth || r.course.seed != m.seed { return false }
+    pose[0] = r.rider[Z]
+    pose[1] = r.rider[X]
+    pose[2] = r.rider[HOP]
+    pose[3] = r.rider[ROLL]
+    true
+}
+
+priv fn league_date_seed(year: i32, month: i32, day: i32, mode: str) -> u32 {
+    let mm = if month < 10 { "0$month" } else { "$month" }
+    let dd = if day < 10 { "0$day" } else { "$day" }
+    let key = "underbough-public-v1|$year-$mm-$dd|$mode"
+    stamp(std.bytes.of_str(key))
+}
+
+/// Accept the calendar day in Lisbon, independent of the local machine's time zone.
+pub fn daily_seed(year: i32, month: i32, day: i32) -> u32 {
+    league_date_seed(year, month, day, "trial")
+}
+
+pub fn daily_endless_seed(year: i32, month: i32, day: i32) -> u32 {
+    league_date_seed(year, month, day, "endless")
+}
+
+test "league dates retain public trial and endless seeds" {
+    assert daily_seed(2026, 12, 29) == 4217363086
+    assert daily_endless_seed(2026, 12, 29) == 1117752458
+    assert daily_seed(2027, 1, 3) == 784879101
+    assert daily_endless_seed(2027, 1, 3) == 2840800341
+}
+
+test "league pacing is independent of frame rate and human progress" {
+    let plan: [f64; 0] = []
+    let m = make_map(137, 0, 3, true, LEAGUE_END, 0.0, plan)
+    let a = league_new(137, 1, true)
+    let b = league_new(137, 1, true)
+    for _ in 0..30 { league_tick(mut a, m, 1.0/30.0, 1.0, 1000.0, false) }
+    league_tick(mut b, m, 1.0, 1.0, 0.0, false)
+    let p: [f64; 4] = [0.0; 4]
+    let q: [f64; 4] = [0.0; 4]
+    assert league_pose(a, 0, m, mut p) && league_pose(b, 0, m, mut q)
+    assert p[0] > 8.0 && p[0] < 17.0 && p[0] == q[0] && p[1] == q[1]
+    assert league_rank(a) == 1 && league_rank(b) == 2
+    assert !league_pose(a, -1, m, mut p) && !league_pose(b, 1, m, mut p)
+}
+
+/// Lisbon moves to UTC+1 from the last Sunday of March until the last
+/// Sunday of October. The date differs from UTC only during the 23:00 hour.
+priv fn league_utc_seed(year: i32, month: i32, day: i32, hour: i32, mode: str) -> u32 {
+    if hour != 23 || month < 3 || month > 10 || year < 1 || year > 9999 {
+        return league_date_seed(year, month, day, mode)
+    }
+    // March and October both have a 31st. A Sunday is weekday 0.
+    let weekday31 = (year + year/4 - year/100 + year/400 + (if month == 3 { 2 } else { 6 }) + 31) % 7
+    let summer = (month > 3 && month < 10) || (month == 3 && day >= 31 - weekday31)
+        || (month == 10 && day < 31 - weekday31)
+    if !summer { return league_date_seed(year, month, day, mode) }
+    let last: i32 = if month == 4 || month == 6 || month == 9 { 30 } else { 31 }
+    if day == last { league_date_seed(year, month + 1, 1, mode) }
+    else { league_date_seed(year, month, day + 1, mode) }
+}
+
+pub fn daily_utc_seed(year: i32, month: i32, day: i32, hour: i32) -> u32 {
+    league_utc_seed(year, month, day, hour, "trial")
+}
+
+pub fn daily_utc_endless_seed(year: i32, month: i32, day: i32, hour: i32) -> u32 {
+    league_utc_seed(year, month, day, hour, "endless")
+}
+
+pub struct DailyTable {
+    pub count: i32 = 0
+    pub distances: [f64; 5] = [0.0; 5]
+    pub times: [f64; 5] = [0.0; 5]
+    pub saved: bool = false
+    pub seed: u32
+    pub trial: bool
+    pub difficulty: i32
+}
+
+priv fn league_table_file(board: DailyTable, folder: str) -> str {
+    let kind = if board.trial { "trial" } else { "endless" }
+    std.path.join(folder, "daily-$kind-${board.difficulty}.scores")
+}
+
+priv fn league_insert(mut board: DailyTable, distance: f64, seconds: f64) -> i32 {
+    if valid_score(distance, seconds) == 0 { return 0 }
+    let trial: i32 = if board.trial { 1 } else { 0 }
+    let j: u64 = 0
+    let n = board.count.to_u64()
+    while j < n && rank(trial, distance, seconds, board.distances[j], board.times[j]) >= 0 { j += 1 }
+    if j >= 5 { return 0 }
+    let k: u64 = if n < 5 { n } else { 4 }
+    while k > j {
+        board.distances[k] = board.distances[k-1]
+        board.times[k] = board.times[k-1]
+        k -= 1
+    }
+    board.distances[j] = distance
+    board.times[j] = seconds
+    if n < 5 { board.count += 1 }
+    j.to_i32() + 1
+}
+
+/// Keep one five-place board per competition and difficulty. A new seed
+/// starts empty without overwriting yesterday's data until a score arrives.
+pub fn daily_load(folder: str, seed: u32, trial: bool, difficulty: i32) -> DailyTable needs { std.sys.Fs } {
+    let board = DailyTable { seed: seed, trial: trial, difficulty: difficulty }
+    if folder.is_empty() { return board }
+    let path = league_table_file(board, folder)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? std.bytes.Bytes.new()
+    if bytes.is_empty() { return board }
+    let data = bytes.to_str() ?? ""
+    let lines = data.lines()
+    if lines.len() < 2 || lines.len() > 6 || lines[0] != "UBD1 $seed" { return board }
+    for i in 1..lines.len() {
+        let row = lines[i].split(" ")
+        if row.len() != 2 { continue }
+        let d = std.num.parse_f64(row[0]) ?? 0.0
+        let t = std.num.parse_f64(row[1]) ?? 0.0
+        let _ = league_insert(mut board, d, t)
+    }
+    board.saved = board.count > 0
+    board
+}
+
+priv fn league_store(board: DailyTable, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = "UBD1 ${board.seed}"
+    for i in 0..board.count.to_u64() {
+        data.push("\n${board.distances[i]} ${board.times[i]}")
+    }
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write(league_table_file(board, folder), std.bytes.of_str(data))?
+}
+
+/// Return a one-based place, or zero when the result missed the table.
+/// Display the in-memory result even if the storage device is unavailable.
+pub fn daily_submit(mut table: DailyTable, folder: str, distance: f64, seconds: f64) -> i32 needs { std.sys.Fs } {
+    let place = league_insert(mut table, distance, seconds)
+    if place == 0 { return 0 }
+    table.saved = false
+    if !folder.is_empty() {
+        let status = try league_store(table, folder)
+        table.saved = status.is_ok()
+    }
+    place
+}
+
+test "league Lisbon midnight and daylight changes agree with the daily rotation" {
+    assert daily_utc_seed(2026, 3, 28, 23) == daily_seed(2026, 3, 28)
+    assert daily_utc_seed(2026, 3, 29, 22) == daily_seed(2026, 3, 29)
+    assert daily_utc_seed(2026, 3, 29, 23) == daily_seed(2026, 3, 30)
+    assert daily_utc_seed(2026, 4, 30, 23) == daily_seed(2026, 5, 1)
+    assert daily_utc_seed(2026, 8, 31, 23) == daily_seed(2026, 9, 1)
+    assert daily_utc_seed(2026, 10, 24, 23) == daily_seed(2026, 10, 25)
+    assert daily_utc_seed(2026, 10, 25, 23) == daily_seed(2026, 10, 25)
+    assert daily_utc_endless_seed(2026, 12, 31, 23) == daily_endless_seed(2026, 12, 31)
+}
+
+test "league boards keep five finishes per mode and seed" {
+    provide { std.sys.MemFs } {
+        let folder = "ranked"
+        let board = daily_load(folder, 137, true, 1)
+        for i in 0..6 {
+            assert daily_submit(mut board, folder, LEAGUE_END, 45.0 - i.to_f64()) == 1
+        }
+        assert board.saved && board.count == 5
+        let restored = daily_load(folder, 137, true, 1)
+        assert restored.count == 5 && restored.times[0] == 40.0 && restored.times[4] == 44.0
+        assert daily_load(folder, 138, true, 1).count == 0
+        assert daily_load(folder, 137, true, 2).count == 0
+        let other = daily_load(folder, 137, false, 1)
+        assert other.count == 0
+        assert daily_submit(mut other, "", 300.0, 60.0) == 1
+        assert daily_submit(mut other, "", 310.0, 70.0) == 1
+        assert daily_submit(mut other, "", 310.0, 65.0) == 1
+        assert daily_submit(mut other, "", 999.0, 0.0) == 0
+        assert !other.saved && other.count == 3 && daily_load(folder, 137, false, 1).count == 0
+    }
+}
+
+test "league rivals take a missed mouth onto the correctly seeded lower trail" {
+    let empty: [f64; 0] = []
+    let m = make_map(137, 0, 3, true, LEAGUE_END, 0.0, empty)
+    let group = league_new(137, 1, true)
+    league_place_field(mut group, m)
+    let props = contact_rows(m, 180.0, 360.0)
+    let pose: [f64; 4] = [0.0; 4]
+    let caught = false
+    for p in props {
+        if p.kind != MOUTH { continue }
+        let z = p.z - p.length
+        let lower = dive_map(m, p, z)
+        assert start(mut group.riders[0].rider, 0, z, p.x, 0.0, 31.0, LEAGUE_END, 0.0) == 0
+        assert progress(mut group.riders[0].total, 0, z, 7.0) == 0
+        league_tick(mut group, m, LEAGUE_DT, 7.0, z, false)
+        assert !league_pose(group, 0, m, mut pose)
+        assert !league_pose(group, 0, lower, mut pose)
+        league_tick(mut group, m, 2.0, 9.0, z, false)
+        assert !league_pose(group, 0, m, mut pose)
+        assert league_pose(group, 0, lower, mut pose)
+        assert pose[0] > 0.0 && pose[0] < 75.0 && league_rank(group) == 2
+        caught = true
+    }
+    assert caught
+}
+
+test "league ranks a full field by finish time" {
+    let empty: [f64; 0] = []
+    let course = make_map(137, 0, 3, true, LEAGUE_END, 0.0, empty)
+    let runners = league_new(137, 7, true)
+    for i in 1..=16 { league_tick(mut runners, course, 5.0, i.to_f64()*5.0, 0.0, false) }
+    assert league_rank(runners) == 8
+    for rival in runners.riders {
+        assert rival.rider[COMPLETE] == 1.0 && (rival.total[0]-LEAGUE_END).abs() < 0.0001
+    }
+    league_tick(mut runners, course, 0.0, 80.0, LEAGUE_END, true)
+    assert league_rank(runners) == 8
+    league_tick(mut runners, course, 0.0, 20.0, LEAGUE_END, true)
+    assert league_rank(runners) == 1
+}

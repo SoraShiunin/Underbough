@@ -1,0 +1,58 @@
+/// Windows 64-bit UDP adapter. Each open balances Winsock startup even on error.
+namespace underbough
+
+pub extern service RoomSocket {
+    fn open(version: u16, @ptr mut data: [u64]) -> i32 = "WSAStartup"
+    fn close() -> i32 = "WSACleanup"
+    fn create(family: i32, kind: i32, protocol: i32) -> u64 = "socket"
+    fn nonblock(handle: u64, mode: u32, @ptr mut word: [u32]) -> i32 = "ioctlsocket"
+    fn listen_at(handle: u64, addr: RoomEndpoint, size: i32) -> i32 = "bind"
+    fn send(handle: u64, @ptr buf: [u32], length: i32, flags: i32, addr: RoomEndpoint, size: i32) -> i32 = "sendto"
+    fn receive(handle: u64, @ptr mut buf: [u32], length: i32, flags: i32, mut addr: RoomEndpoint, @ptr mut size: [i32]) -> i32 = "recvfrom"
+    fn error() -> i32 = "WSAGetLastError"
+    fn drop_handle(handle: u64) -> i32 = "closesocket"
+}
+
+priv fn room_socket_create() -> u64 needs { RoomSocket } {
+    let data: [u64; 64] = [0; 64]
+    if RoomSocket.open(0x0202, mut data) != 0 { return ROOM_BAD }
+    let handle = RoomSocket.create(2, 2, 17)
+    if handle == ROOM_BAD {
+        let _ = RoomSocket.close()
+        return ROOM_BAD
+    }
+    let flag: [u32; 1] = [1; 1]
+    if RoomSocket.nonblock(handle, 0x8004667e, mut flag) != 0 {
+        room_socket_close(handle)
+        return ROOM_BAD
+    }
+    handle
+}
+
+priv fn room_socket_bind(handle: u64, dest: RoomEndpoint) -> bool needs { RoomSocket } {
+    RoomSocket.listen_at(handle, dest, 16) == 0
+}
+
+priv fn room_socket_close(handle: u64) needs { RoomSocket } {
+    let _ = RoomSocket.drop_handle(handle)
+    let _ = RoomSocket.close()
+}
+
+priv fn room_socket_send(handle: u64, frame: [u32], dest: RoomEndpoint) needs { RoomSocket } {
+    if frame.len() != 72 { return }
+    let _ = RoomSocket.send(handle, frame, ROOM_BYTES, 0, dest, 16)
+}
+
+/// 0 queue empty, 1 complete frame, 2 discard, -1 socket error.
+priv fn room_socket_read(handle: u64, mut w: [u32], mut peer: RoomEndpoint) -> i32 needs { RoomSocket } {
+    if w.len() != 72 { return -1 }
+    let size: [i32; 1] = [16; 1]
+    let n = RoomSocket.receive(handle, mut w, ROOM_BYTES, 0, mut peer, mut size)
+    if n < 0 {
+        let code = RoomSocket.error()
+        if code == 10040 || code == 10054 || code == 10004 { return 2 }
+        if code == 10035 { return 0 }
+        return -1
+    }
+    if n == ROOM_BYTES && size[0] == 16 { 1 } else { 2 }
+}

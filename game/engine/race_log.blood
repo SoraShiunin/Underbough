@@ -1,0 +1,375 @@
+/// A trial owns one continuous clock across every hollow. Keep one matching
+/// PB for the saved trail and a separate working trace until the finish.
+namespace underbough
+
+priv const LOG_LIMIT: f64 = 1100.0
+priv const LOG_TAG: u32 = 0x31524255
+priv const LOG_BYTES: u64 = 18000
+
+priv struct PaceLine {
+    priv seed: u32 = 0,
+    priv edition: i32 = 3,
+    priv times: Vec<f64> = [],
+    priv layers: Vec<u32> = [],
+    priv offsets: Vec<f64> = [],
+    priv path: Vec<u8> = [],
+    priv fade: Vec<u8> = []
+}
+
+pub struct RaceLog {
+    pub has_best: bool = false,
+    pub best_seed: u32 = 0,
+    pub best_edition: i32 = 3,
+    pub best_time: f64 = 0.0,
+    pub save_failed: bool = false,
+    priv generation: u64 = 0,
+    priv best: PaceLine = PaceLine {},
+    priv run: PaceLine = PaceLine {},
+    priv prior: Vec<f64> = [],
+    priv active: bool = false,
+    priv chase: bool = false,
+    priv layer_seed: u32 = 0,
+    priv count: u32 = 0,
+    priv lane: u32 = 0,
+    priv t: f64 = 0.0,
+    priv metres: f64 = 0.0,
+    priv x: f64 = 0.0,
+    priv hop: f64 = 0.0,
+    priv z: f64 = 0.0
+}
+
+pub fn race_log_new() -> RaceLog { RaceLog {} }
+
+priv fn log_matches(log: RaceLog, seed: u32, edition: i32) -> bool {
+    log.has_best && log.best_seed == seed && log.best_edition == edition
+}
+
+pub fn race_log_start(mut log: RaceLog, seed: u32, edition: i32, ghost: bool) {
+    let same = log_matches(log, seed, edition)
+    log.prior = if same { log.best.times.clone() } else { [] }
+    log.chase = ghost && same && log.best.fade.len() > 0
+    log.run = PaceLine {
+        seed, edition, times: Vec.with_capacity(11),
+        layers: [seed], offsets: [0.0], path: Vec.filled(FRAMES * 6, 0)
+    }
+    log.active = edition >= 1 && edition <= 3
+    log.layer_seed = seed
+    log.count = 1
+    log.lane = 0
+    log.t = 0.0
+    log.metres = 0.0
+    log.x = 0.0
+    log.z = 0.0
+    log.hop = 0.0
+    log.save_failed = false
+}
+
+/// A different opening can lead to the same depth on another trail.
+pub fn race_log_layer(mut log: RaceLog, seed: u32) {
+    log.layer_seed = seed
+}
+
+priv fn log_discard_trace(mut line: PaceLine) {
+    line.path.clear()
+    line.offsets.clear()
+    line.layers.clear()
+    line.fade.clear()
+}
+
+pub fn race_log_tick(mut log: RaceLog, elapsed: f64, distance: f64, x: f64,
+                     hop: f64, depth: u32, falling: bool, local_z: f64) {
+    if !log.active { return }
+    if !(elapsed.is_finite() && elapsed >= log.t && distance.is_finite() && distance >= log.metres &&
+          x.is_finite() && hop.is_finite() && local_z.is_finite()) {
+        log.active = false
+        return
+    }
+    let d = std.f64.min(distance, LOG_LIMIT)
+    while log.run.times.len() < 10 {
+        let next = split_time(log.run.times.len().to_u32(), 100.0, LOG_LIMIT, log.metres, d, log.t, elapsed)
+        if next < 0.0 { break }
+        log.run.times.push(next)
+    }
+    let lane = if falling { GAP.to_u32() } else { depth }
+    if !log.run.path.is_empty() {
+        if elapsed > 180.0 || depth >= 16 || depth.to_u64() > log.run.layers.len() {
+            log_discard_trace(mut log.run)
+        } else {
+            if !falling && depth.to_u64() == log.run.layers.len() {
+                log.run.layers.push(log.layer_seed)
+                log.run.offsets.push(d - local_z)
+            }
+            if log.count.to_f64() / HZ <= elapsed {
+                let slot = log.count.to_u64() * 6
+                let stream = if log.lane == lane { lane } else { GAP.to_u32() }
+                let tail = log.run.path.slice_mut(slot, FRAMES * 6)
+                let n = record(mut tail, log.count, stream, log.t, elapsed, log.metres, d, log.x, x, log.hop, hop)
+                if n < 0 { log_discard_trace(mut log.run) } else { log.count += n.to_u32() }
+            }
+        }
+    }
+    log.lane = lane
+    log.t = elapsed
+    log.metres = d
+    log.x = x
+    log.z = local_z
+    log.hop = hop
+}
+
+/// The fifth output is the ghost's lead in metres, even while it is hidden.
+pub fn race_log_pose(log: RaceLog, mut pose: [f64]) -> bool {
+    if pose.len() < 5 { return false }
+    pose[3] = 0.0
+    pose[4] = 0.0
+    if !log.active || !log.chase { return false }
+    let layer = log.lane.to_u64()
+    let same = layer < log.best.layers.len() && log.best.layers[layer] == log.layer_seed
+    let offset = if same { log.best.offsets[layer] } else { 0.0 }
+    let out: [f64; 7] = [0.0; 7]
+    let result = playback(log.best.path, log.best.fade, mut out, log.t, log.best_time, log.lane,
+                          offset, if same { 1 } else { 0 }, log.x, log.z, log.hop)
+    if result < 0 { return false }
+    pose[4] = out[0] - log.metres
+    if result != 1 { return false }
+    pose[0] = out[3]
+    pose[1] = out[2]
+    pose[2] = out[4]
+    pose[3] = out[5]
+    true
+}
+
+pub fn race_log_ui(log: RaceLog, mut u: Menu) {
+    u.has_best = log.has_best
+    u.best = log.best_time
+    u.splits.clear()
+    for i in 0..log.run.times.len() { u.splits.push(log.run.times[i]) }
+    u.prior_splits.clear()
+    for i in 0..log.prior.len() { u.prior_splits.push(log.prior[i]) }
+    u.chasing = log.active && log.chase
+    u.ghost_lead = 0.0
+    if u.chasing {
+        let frame: [f64; 5] = [0.0; 5]
+        let _ = race_log_pose(log, mut frame)
+        u.ghost_lead = frame[4]
+    }
+}
+
+priv fn log_valid_times(times: [f64]) -> bool {
+    if times.len() != 11 { return false }
+    let prev: f64 = 0.0
+    for i in 0..11 {
+        let t = times[i]
+        if !t.is_finite() || t <= prev || t > 3600.0 { return false }
+        prev = t
+    }
+    true
+}
+
+priv fn log_validate(mut line: PaceLine) -> bool {
+    if line.edition < 1 || line.edition > 3 || !log_valid_times(line.times) { return false }
+    if line.path.is_empty() { return line.layers.is_empty() && line.offsets.is_empty() }
+    let duration = line.times[10]
+    if duration > 180.0 || line.layers.len() != line.offsets.len() || line.layers.is_empty() ||
+       line.layers.len() > 16 || line.layers[0] != line.seed || line.offsets[0] != 0.0 { return false }
+    for i in 1..line.offsets.len() {
+        if !(line.offsets[i] > line.offsets[i - 1] && line.offsets[i] < LOG_LIMIT) { return false }
+    }
+    let n = (duration * HZ).ceil().to_u64() + 1
+    if line.path.len() != n * 6 { return false }
+    let fade = Vec.filled<u8>(n, 0)
+    if validate_trace(line.path, mut fade.view_of_mut(), line.offsets, LOG_LIMIT) != 1 { return false }
+    line.fade = fade
+    true
+}
+
+priv fn log_seal(mut log: RaceLog) {
+    if log.run.path.is_empty() { return }
+    let count = log.count.to_u64()
+    if (count - 1).to_f64() / HZ < log.t {
+        if count == FRAMES {
+            log_discard_trace(mut log.run)
+            return
+        }
+        let slot = count * 6
+        let tail = log.run.path.slice_mut(slot, slot + 6)
+        if sample_frame(mut tail, LOG_LIMIT, log.x, log.hop, log.lane) != 1 {
+            log_discard_trace(mut log.run)
+            return
+        }
+        count += 1
+    }
+    log.run.path = log.run.path.slice(0, count * 6)
+    if !log_validate(mut log.run) { log_discard_trace(mut log.run) }
+}
+
+/// Versioned binary record. The time stamps use their exact bit patterns so a
+/// finish close to a 16 Hz boundary cannot acquire a different frame count.
+priv fn log_encode(line: PaceLine, generation: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(128 + line.layers.len() * 12 + line.path.len())
+    b.push_u32_le(LOG_TAG)
+    b.push_u64_le(generation)
+    b.push_u32_le(line.seed)
+    b.push_byte(line.edition.to_u8())
+    b.push_byte(line.layers.len().to_u8())
+    for i in 0..line.times.len() { b.push_u64_le(line.times[i].to_bits()) }
+    for i in 0..line.layers.len() {
+        b.push_u32_le(line.layers[i])
+        b.push_u64_le(line.offsets[i].to_bits())
+    }
+    b.push_bytes(line.path)
+    let checksum = stamp(b.view_of())
+    b.push_u32_le(checksum)
+    b
+}
+
+priv fn log_accept(mut log: RaceLog, move line: PaceLine, generation: u64) {
+    log.best_seed = line.seed
+    log.best_edition = line.edition
+    log.best_time = line.times[10]
+    log.best = line
+    log.generation = generation
+    log.has_best = true
+}
+
+priv fn log_unpack(mut log: RaceLog, data: [u8]) -> bool {
+    if data.len() < 110 || data.len() > LOG_BYTES { return false }
+    let end = data.len() - 4
+    let footer = std.bytes.Reader.new(data[end..])
+    let .Some(checksum) = footer.u32_le() else { return false }
+    if stamp(data[..end]) != checksum { return false }
+    let r = std.bytes.Reader.new(data[..end])
+    let .Some(tag) = r.u32_le() else { return false }
+    let .Some(generation) = r.u64_le() else { return false }
+    if tag != LOG_TAG || generation <= log.generation || generation == std.u64.MAX { return false }
+    let .Some(seed) = r.u32_le() else { return false }
+    let .Some(edition) = r.u8() else { return false }
+    let .Some(count) = r.u8() else { return false }
+    if count > 16 { return false }
+    let line = PaceLine { seed, edition: edition.to_i32() }
+    for _ in 0..11 {
+        let .Some(bits) = r.u64_le() else { return false }
+        line.times.push(std.f64.from_bits(bits))
+    }
+    for _ in 0..count.to_u64() {
+        let .Some(fork) = r.u32_le() else { return false }
+        let .Some(bits) = r.u64_le() else { return false }
+        line.layers.push(fork)
+        line.offsets.push(std.f64.from_bits(bits))
+    }
+    let length = r.remaining()
+    line.path = Vec.filled(length, 0)
+    line.path.copy_from_slice(0, data, r.pos(), length)
+    if !log_validate(mut line) { return false }
+    log_accept(mut log, move line, generation)
+    true
+}
+
+priv fn log_path(folder: str, turn: u64) -> str {
+    std.path.join(folder, if turn % 2 == 1 { "ride-a.ub" } else { "ride-b.ub" })
+}
+
+pub fn race_log_load(folder: str) -> RaceLog needs { std.sys.Fs } {
+    let log = race_log_new()
+    if !folder.is_empty() {
+        for i in 0..2 {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(log_path(folder, i), LOG_BYTES) ?? std.bytes.Bytes.new()
+            let _ = log_unpack(mut log, bytes.view_of())
+        }
+    }
+    log
+}
+
+priv fn log_write(folder: str, log: RaceLog) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder.is_empty() || !log.has_best { return false }
+    let bytes = log_encode(log.best, log.generation)
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic(log_path(folder, log.generation), bytes.view_of())?
+    true
+}
+
+/// Re-check another running instance's record before committing a new PB.
+/// A slower replay leaves both the previous time and its trace intact.
+pub fn race_log_finish(mut log: RaceLog, folder: str, save: bool) -> bool needs { std.sys.Fs } {
+    if !log.active { return false }
+    log.active = false
+    if log.lane == GAP.to_u32() || log.metres < LOG_LIMIT - 0.000001 ||
+       valid_score(log.metres, log.t) != 1 || log.run.times.len() != 10 { return false }
+    log.run.times.push(log.t)
+    if !log_valid_times(log.run.times) { return false }
+    let persist = save && !folder.is_empty()
+    let generation = log.generation
+    if persist {
+        let saved = race_log_load(folder)
+        if saved.generation > generation { generation = saved.generation }
+        if log_matches(saved, log.run.seed, log.run.edition) &&
+           (!log_matches(log, log.run.seed, log.run.edition) || saved.best_time < log.best_time) {
+            log.prior = saved.best.times.clone()
+            log_accept(mut log, move saved.best, saved.generation)
+        }
+    }
+    if log_matches(log, log.run.seed, log.run.edition) && keep_best(log.best_time, log.t, 1) != 0 { return false }
+    log_seal(mut log)
+    let line = log.run.clone()
+    let next = if generation >= std.u64.MAX - 1 { generation } else { generation + 1 }
+    log_accept(mut log, move line, next)
+    if persist {
+        let saved = log_write(folder, log) ?? false
+        log.save_failed = !saved
+    }
+    true
+}
+
+test "native race log clocks, layer identity and ghost capture across a hollow" {
+    provide { std.sys.MemFs } {
+        let log = race_log_load("")
+        race_log_start(mut log, 137, 3, false)
+        race_log_tick(mut log, 20.0, 400.0, -0.5, 0.0, 0, false, 400.0)
+        race_log_tick(mut log, 20.75, 413.0, 0.0, 0.0, 0, true, 400.0)
+        race_log_layer(mut log, 9001)
+        race_log_tick(mut log, 20.8125, 414.0, 0.0, 0.0, 1, false, 9.0)
+        race_log_tick(mut log, 55.02, 1100.0, -0.5, 0.0, 1, false, 695.0)
+        assert race_log_finish(mut log, "", true)
+        assert !log.save_failed && log.best_time == 55.02
+        assert log.best.times.len() == 11 && log.best.times[0] == 5.0
+        assert log.best.fade.len() == 882 && log.best.offsets[1] == 405.0
+        let pos: [f64; 5] = [0.0; 5]
+        race_log_start(mut log, 137, 3, true)
+        race_log_tick(mut log, 10.0, 190.0, 0.0, 0.0, 0, false, 190.0)
+        assert race_log_pose(log, mut pos) && pos[0] == 200.0 && pos[4] == 10.0
+        race_log_tick(mut log, 20.375, 405.0, 0.0, 0.0, 0, true, 399.0)
+        assert !race_log_pose(log, mut pos) && pos[3] == 0.0
+        race_log_layer(mut log, 8888)
+        race_log_tick(mut log, 30.0, 590.0, 0.0, 0.0, 1, false, 185.0)
+        assert !race_log_pose(log, mut pos) && pos[4] > 4.0
+        race_log_layer(mut log, 9001)
+        assert race_log_pose(log, mut pos) && pos[0] > 189.0 && pos[0] < 198.0
+        race_log_tick(mut log, 60.0, 1100.0, 0.0, 0.0, 1, false, 695.0)
+        assert !race_log_finish(mut log, "", true) && log.best_time == 55.02
+        race_log_start(mut log, 137, 2, true)
+        assert !race_log_pose(log, mut pos)
+    }
+}
+
+test "native race log restores previous intact splits after damaged save" {
+    provide { std.sys.MemFs } {
+        let folder = "trial"
+        let log = race_log_new()
+        race_log_start(mut log, 7, 3, false)
+        race_log_tick(mut log, 40.0, 1100.0, 0.0, 0.0, 0, false, 1100.0)
+        assert race_log_finish(mut log, folder, true) && !log.save_failed
+        let loaded = race_log_load(folder)
+        assert loaded.has_best && loaded.best_seed == 7 && loaded.best.fade.len() == 641
+        race_log_start(mut loaded, 7, 3, false)
+        race_log_tick(mut loaded, 35.0, 1100.0, 0.0, 0.0, 0, false, 1100.0)
+        assert race_log_finish(mut loaded, folder, true) && !loaded.save_failed
+        assert race_log_load(folder).best_time == 35.0
+        let bytes = log_encode(loaded.best, loaded.generation)
+        let damaged = bytes.into_vec()
+        damaged[6] = 9
+        std.sys.Fs.write_atomic(log_path(folder, loaded.generation), damaged)?
+        let prior = race_log_load(folder)
+        assert prior.best_time == 40.0 && prior.best.times.len() == 11
+        assert !log_unpack(mut prior, damaged[..3])
+        assert !log_unpack(mut prior, damaged)
+    }
+}

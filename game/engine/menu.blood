@@ -1,0 +1,96 @@
+/// Underbough native interface. The rider owns save data and borrowed art
+/// textures. The menu owns only the two typefaces in its OpenGL atlas.
+namespace underbough
+
+pub struct Menu {
+    pub page: i32 = 0
+    pub back: i32 = 0
+    pub biome: i32 = 0
+    pub finish: i32 = 0
+    pub pattern: i32 = 0
+    pub coating: i32 = 0
+    pub body: u32 = 0
+    pub band: u32 = 0
+    pub custom: bool = false
+    pub opacity: f64 = 0.35
+    pub pinned: bool = false
+    pub announce: bool = false
+    pub muted: bool = false
+    pub reduced: bool = false
+    pub freeze: bool = false
+    pub solar: f64 = 0.0
+    pub ghost: bool = false
+    pub auto: bool = true
+    pub unlocked: i32 = 1
+    pub enabled: u32 = 1
+    pub pinned_id: i32 = 0
+    pub has_best: bool = false
+    pub can_replay: bool = false
+    pub falling: bool = false
+    pub best: f64 = 0.0
+    pub meters: f64 = 0.0
+    pub speed: f64 = 0.0
+    pub elapsed: f64 = 0.0
+    pub area: i32 = 0
+    pub depth: i32 = 0
+    pub trial: bool = false
+    pub multi: bool = false
+    pub race_trial: bool = true
+    pub racers: i32 = 3
+    pub race_pace: i32 = 1
+    pub board: Vec<f64>
+    pub rank: i32 = 0
+    pub reveal: f64 = 0.0
+    pub tip: str = ""
+    pub room: str = ""
+    pub network: bool = false
+    pub address: str = ""
+    pub lan_note: str = ""
+    pub logo: u32 = 0
+    pub brush: u32 = 0
+    pub cards: Vec<u32>
+    pub names: Vec<str>
+    pub finishes: Vec<str>
+    pub distances: Vec<f64>
+    pub splits: Vec<f64>
+    pub prior_splits: Vec<f64>
+    pub ghost_lead: f64 = 0.0
+    pub chasing: bool = false
+    pub marks: Vec<u32>
+    pub enamels: u32 = 0
+    pub stick: bool = false
+    pub stick_x: f64 = 0.0
+    pub stick_y: f64 = 0.0
+    pub stick_dx: f64 = 0.0
+    pub stick_dy: f64 = 0.0
+    pub stick_radius: f64 = 55.0
+    priv press: Letterpress
+    priv cursor: i32 = 1
+    priv hover: i32 = 0
+    priv previous: i32 = -1
+    priv panel: i32 = 0
+    priv mouse_x: f64 = -1.0
+    priv mouse_y: f64 = -1.0
+    priv age: f64 = 0.0
+    priv focus_age: f64 = 0.0
+    priv last_cursor: i32 = 0
+}
+
+/// Usable with no device, including in deterministic input and profile tests.
+pub fn menu_empty() -> Menu {
+    Menu {
+        press: ui_faces(), board: [], cards: [], names: [], finishes: [], distances: [],
+        splits: [], prior_splits: [], marks: []
+    }
+}
+
+pub fn menu_new(dc: u64) -> Menu needs { GLDevice, HudGdi } {
+    let u = menu_empty()
+    u.press = ui_open_press(dc)
+    u
+}
+
+pub fn menu_close(mut u: Menu) needs { GLDevice } {
+    gl_release(u.press.texture)
+    u.press.texture = 0
+}

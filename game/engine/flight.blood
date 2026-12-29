@@ -29,14 +29,12 @@ priv fn constrain(mut c: [f64]) {
     c[9] = std.f64.min(TETHER, d)
 }
 
-@export("ub_limit")
 pub fn limit_flight(mut c: [f64]) -> i32 {
     if c.len() != CAMERA { return -1 }
     constrain(mut c)
     0
 }
 
-@export("ub_skim")
 pub fn skim(mut c: [f64], ground: f64) -> i32 {
     if c.len() != CAMERA || !ground.is_finite() { return -1 }
     if c[1] < ground {
@@ -58,7 +56,6 @@ pub fn skim(mut c: [f64], ground: f64) -> i32 {
     0
 }
 
-@export("ub_fly")
 pub fn fly(mut c: [f64], dt: f64, fov: f64, horizontal: f64, vertical: f64,
            along: f64, across: f64, lift_axis: f64, speed: f64, reduced: i32) -> i32 {
     if c.len() != CAMERA || !(dt >= 0.0 && dt <= 0.25) || !fov.is_finite() || !speed.is_finite() { return -1 }
@@ -92,7 +89,6 @@ pub fn fly(mut c: [f64], dt: f64, fov: f64, horizontal: f64, vertical: f64,
 
 /// A bounded replay uses two 24-value tape frames. Blending roll through 2π
 /// prevents backward spins when the ball crosses its zero angle.
-@export("ub_reel")
 pub fn replay_frame(mut frame: [f64], time: f64) -> i32 {
     if frame.len() != 48 || !time.is_finite() || !(frame[24] > frame[0]) { return -1 }
     let t = bound((time - frame[0]) / (frame[24] - frame[0]), 0.0, 1.0)
@@ -106,7 +102,6 @@ pub fn replay_frame(mut frame: [f64], time: f64) -> i32 {
     0
 }
 
-@export("ub_orbit")
 pub fn orbit(mut frame: [f64], p: f64, arc: f64, distance: f64, fork: f64, aspect: f64) -> i32 {
     if frame.len() != 48 || !(p >= 0.0 && p <= 1.0) { return -1 }
     let heading = frame[7]

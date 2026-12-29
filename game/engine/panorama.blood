@@ -1,0 +1,193 @@
+/// Optional panoramic slopes over the analytic dome. One texture, no
+/// texture readback and no geometry regeneration until the habitat changes.
+namespace underbough
+
+priv struct RidgeBand {
+    priv verts: Vec<f32>
+    priv transmission: Vec<f32>
+    priv paint: u32 = 0
+    priv strength: f64 = -1.0
+}
+
+pub struct Panorama {
+    pub texture: u32
+    priv habitat: i32 = -1
+    priv watershed: RidgeBand
+    priv spur: RidgeBand
+}
+
+pub fn panorama_new(texture: u32) -> Panorama {
+    Panorama {
+        texture,
+        watershed: RidgeBand { verts: [], transmission: [] },
+        spur: RidgeBand { verts: [], transmission: [] }
+    }
+}
+
+// The alpine rows are slightly compressed vertically for the lower chase
+// camera. A reef has its own moving water column in the analytic dome.
+priv const VISTA_REACH: [f64;17] = [
+    0.238,0.262,0.238,0.348,0.230,0.143,0.277,0.364,0.276,
+    0.170,0.253,0.145,0.219,0.0,0.245,0.278,0.212
+]
+priv const VISTA_ROWS: [u64;17] = [2,2,2,0,2,2,1,0,2,2,2,2,2,1,1,1,0]
+priv const VISTA_COLOR: [u32;17] = [
+    0xd8edde,0xb5f3b2,0xffedb5,0xe7f4ff,0xffb77d,0xc0e1ca,0xffd5a5,0xeff8ff,
+    0xd8f9bd,0xb9c6eb,0xd5afff,0x8bc4ce,0x929fbe,0x1a87bf,0xffce8a,0xffb6a6,0xffe6ea
+]
+
+@derive(Copy)
+priv struct VistaColumn {
+    priv x: f64
+    priv z: f64
+    priv top: f64
+    priv base: f64
+    priv u: f64
+    priv strength: f64
+}
+
+priv fn vista_column(i: u64, step: u64, foreground: bool) -> VistaColumn {
+    // Repeating panels overlap for two columns. The reciprocal falloff
+    // compensates for two samples blended on top of a single sky colour.
+    let near = if foreground { 1.0 } else { 0.0 }
+    let count = if foreground { 2.0 } else { 3.0 }
+    let origin = if foreground { 0.183 } else { 0.528 }
+    let q = step.to_f64()/32.0
+    let pos = TAU*(q-origin-(if i == 16 { 0.36 } else { 0.0 }))/count
+    let angle = pos - (if foreground { 0.064*(pos*3.0).sin() } else { 0.048*(pos*5.0).sin() })
+    let x = angle.sin()
+    let z = angle.cos()
+    let coast = if i == 9 || i == 12 { 1.0-smooth(-0.075,0.33,x) } else { 1.0 }
+    let reach = VISTA_REACH[i]*coast
+    let strength = if i == 3 || i == 7 || i == 16 { 0.89 } else { 0.83 }
+    let radius = if foreground { 216.0 } else { 321.0 }
+    let h = if foreground { reach*(0.59+0.079*x+0.048*(angle*5.0).sin()) } else { reach }
+    // A downward angle following the trail is essential. The skyline
+    // descends ahead of the eye and climbs in the opposite direction.
+    let top = h + 0.042 - 0.105*z - near*0.058
+    let floor = -0.104 - 0.176*z - near*0.018
+    VistaColumn {
+        x: x*radius, z: z*radius, top: top*radius, base: floor*radius,
+        u: 0.0, strength: strength*coast*(1.0-near*0.32)
+    }
+}
+
+priv fn vista_overlap(c: VistaColumn, column: u64) -> VistaColumn {
+    let v = c
+    let x = column.to_f64()
+    v.u = (3.0 + 1529.0*x/34.0)/1536.0
+    if column < 2 { v.strength *= smooth(0.0,2.0,x) }
+    if column > 32 {
+        let f = smooth(32.0,34.0,x)
+        v.strength *= (1.0-f)/(1.0-v.strength*f)
+    }
+    v
+}
+
+priv fn vista_vertex(mut band: RidgeBand, c: VistaColumn, row: u64, level: f64, air: f64) {
+    // Six upper and nine lower texels isolate the adjoining strips.
+    let w = (row.to_f64()*339.0 + 6.0 + level*324.0)/1024.0
+    let p = pt(c.x,mix(c.top,c.base,level),c.z)
+    let weight = c.strength*air
+    vert(mut band.verts,p,pt(0.0,1.0,0.0),0xffffff,weight,c.u,w)
+    band.transmission.push(weight.to_f32())
+}
+
+priv fn vista_build(mut band: RidgeBand, i: u64, foreground: bool) {
+    band.verts.clear()
+    band.transmission.clear()
+    band.strength = -1.0
+    let row = VISTA_ROWS[i]
+    let level: [f64;4] = [0.0,0.48,0.79,1.0]
+    let opacity: [f64;4] = [0.95,1.0,0.46,0.0]
+    let repeats: u64 = if foreground { 2 } else { 3 }
+    for panel in 0..repeats {
+        let a = vista_overlap(vista_column(i,32*panel,foreground),0)
+        for k in 1..=34 {
+            let b = vista_overlap(vista_column(i,32*panel+k,foreground),k)
+            for j in 0..3 {
+                vista_vertex(mut band,a,row,level[j],opacity[j])
+                vista_vertex(mut band,b,row,level[j],opacity[j])
+                vista_vertex(mut band,b,row,level[j+1],opacity[j+1])
+                vista_vertex(mut band,a,row,level[j],opacity[j])
+                vista_vertex(mut band,b,row,level[j+1],opacity[j+1])
+                vista_vertex(mut band,a,row,level[j+1],opacity[j+1])
+            }
+            a = b
+        }
+    }
+}
+
+// Only the colour lanes are rewritten when the weather actually changes.
+// Geometry lives in local coordinates and can be shared by moving cameras.
+priv fn vista_grade(mut band: RidgeBand, i: u64, sky: SkyLight, near: bool) {
+    let daylight = if i == 16 { 0xffe5ec } else { 0xfffaf0 }
+    let hue = blend_rgb(daylight,VISTA_COLOR[i],if near { 0.88 } else { 0.46 })
+    let evening = blend_rgb(hue,0xffa87d,0.64*(1.0-smooth(0.15,0.40,sky.sun.y)))
+    let shade = blend_rgb(evening,0x405987,sky.night)
+    let paint = tint(shade,0.80+0.20*sky.light)
+    let strength = (0.53*sky.wet + 0.15*sky.night)
+    if band.paint == paint && (strength-band.strength).abs() < 0.004 { return }
+    band.paint = paint
+    band.strength = strength
+    let r = ((paint>>16)&255).to_f32()*(1.0/255.0)
+    let g = ((paint>>8)&255).to_f32()*(1.0/255.0)
+    let b = (paint&255).to_f32()*(1.0/255.0)
+    let fade = (1.0-strength).to_f32()
+    for k in 0..band.transmission.len() {
+        let j = 12*k
+        band.verts[j+2] = r
+        band.verts[j+3] = g
+        band.verts[j+4] = b
+        band.verts[j+5] = fade*band.transmission[k]
+    }
+}
+
+priv fn vista_select(mut p: Panorama, id: i32, sky: SkyLight) {
+    let i = air_index(id)
+    if p.habitat != i.to_i32() {
+        vista_build(mut p.watershed,i,false)
+        vista_build(mut p.spur,i,true)
+        p.habitat = i.to_i32()
+    }
+    vista_grade(mut p.watershed,i,sky,false)
+    vista_grade(mut p.spur,i,sky,true)
+}
+
+/// Render after native_dome and before depth-writing terrain. The analytic
+/// horizon remains the entire fallback when the image is unavailable.
+pub fn panorama_draw(mut p: Panorama, id: i32, eye: Point, sky: SkyLight) needs { GLDevice } {
+    if p.texture == 0 || id == 13 { return }
+    vista_select(mut p,id,sky)
+    let far = 0.026*(eye.x*0.002).sin() - 0.016*(eye.z*0.0012).sin()
+    let near = 0.052*((eye.x-eye.z)*0.0021).sin()
+    gl_push(eye.x,eye.y,eye.z,far,0.0,0.0,1.0)
+    gl_draw(p.watershed.verts,p.texture,19)
+    gl_pop()
+    gl_push(eye.x,eye.y,eye.z,near,0.0,0.0,1.0)
+    gl_draw(p.spur.verts,p.texture,19)
+    gl_pop()
+}
+
+test "panorama keeps UVs inside one atlas strip and shades in place" {
+    let p = panorama_new(1)
+    for i in 0..17 {
+        let id = i.to_i32()
+        let daylight = native_sky(id,137,0.0,115.0,false)
+        let midnight = native_sky(id,137,127.0,115.0,false)
+        vista_select(mut p,id,daylight)
+        let first = p.watershed.verts[2]
+        let origin = p.watershed.verts[10]
+        let row = VISTA_ROWS[i].to_f32()*339.0
+        assert p.watershed.verts.len()==3*34*3*6*12
+        assert p.spur.verts.len()==2*34*3*6*12
+        for j in 0..p.watershed.transmission.len() {
+            let idx = j*12
+            let u = p.watershed.verts[idx]
+            let y = p.watershed.verts[idx+1]*1024.0
+            assert u>0.0 && u<1.0 && y>=row+6.0 && y<=row+330.0
+        }
+        vista_select(mut p,id,midnight)
+        assert p.watershed.verts[10]==origin && p.watershed.verts[2]!=first
+    }
+}

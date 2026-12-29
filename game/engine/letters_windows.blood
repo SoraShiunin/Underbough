@@ -1,0 +1,80 @@
+/// Two variable-width alphabet rows and the soft edges of the journal.
+/// Windows only needs to rasterize glyphs once. All UI dimensions are based
+/// on the same em values used by the hit-testing and rendering paths.
+namespace underbough
+
+pub extern service HudGdi {
+    fn create(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn discard(dc: u64) -> i32 = "DeleteDC"
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn remove(h: u64) -> i32 = "DeleteObject"
+    fn select(dc: u64, h: u64) -> u64 = "SelectObject"
+    fn font(height: i32, width: i32, direction: i32, orientation: i32, weight: i32,
+            italic: u32, underline: u32, strike: u32, charset: u32, outline: u32, clip: u32,
+            quality: u32, pitch: u32, face: std.ffi.CStr) -> u64 = "CreateFontA"
+    fn fill(dc: u64, x: i32, y: i32, w: i32, h: i32, op: u32) -> i32 = "PatBlt"
+    fn mode(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn ink(dc: u64, rgb: u32) -> u32 = "SetTextColor"
+    fn draw(dc: u64, x: i32, y: i32, @ptr text: [u8], len: i32) -> i32 = "TextOutA"
+    fn measure(dc: u64, @ptr text: [u8], len: i32, @ptr mut extent: [i32]) -> i32 = "GetTextExtentPoint32A"
+    fn rgba(dc: u64, bitmap: u64, first: u32, count: u32, @ptr mut data: [u8],
+            @ptr mut info: [i32], mode: u32) -> i32 = "GetDIBits"
+}
+
+priv fn ui_alphabet(dc: u64, face: u64, start: u64, mut widths: [f64]) needs { HudGdi } {
+    let old = if face == 0 { 0 } else { HudGdi.select(dc, face) }
+    let ch: [u8; 1] = [32]
+    let size: [i32; 2] = [0; 2]
+    for i in 0..95 {
+        ch[0] = (i + 32).to_u8()
+        let k = start + i
+        let l = (k % 16).to_i32() * 64
+        let t = (k / 16).to_i32() * 64
+        if HudGdi.measure(dc, ch, 1, mut size) == 0 { continue }
+        widths[k] = size[0].to_f64()
+        if i > 0 {
+            let _ = HudGdi.draw(dc, l+8, t+(64-size[1])/2, ch, 1)
+        }
+    }
+    if face != 0 {
+        let _ = HudGdi.select(dc, old)
+        let _ = HudGdi.remove(face)
+    }
+}
+
+priv fn ui_coverage(device: u64, mut widths: [f64]) -> Vec<u8> needs { HudGdi } {
+    let dc = HudGdi.create(device)
+    if dc == 0 { return [] }
+    let sheet = HudGdi.bitmap(device, 1024, 1024)
+    if sheet == 0 {
+        let _ = HudGdi.discard(dc)
+        return []
+    }
+    let old = HudGdi.select(dc, sheet)
+    // BLACKNESS + TRANSPARENT. ANTIALIASED_QUALITY keeps the glyph masks
+    // monochrome so a transparent edge has no display-specific RGB fringe.
+    let _ = HudGdi.fill(dc, 0, 0, 1024, 1024, 0x42)
+    let _ = HudGdi.mode(dc, 1)
+    let _ = HudGdi.ink(dc, 0xffffff)
+    let sans = HudGdi.font(-36, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, c"Segoe UI")
+    ui_alphabet(dc, sans, 0, mut widths)
+    let serif = HudGdi.font(-40, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 4, 0, c"Georgia")
+    ui_alphabet(dc, serif, 96, mut widths)
+    let _ = HudGdi.select(dc, old)
+    // A top-down uncompressed 32-bit bitmap. The final fields of
+    // BITMAPINFOHEADER are zero, and this format has no palette.
+    let info: [i32; 10] = [40,1024,-1024,2097153,0,0,0,0,0,0]
+    let raw = Vec.filled<u8>(4194304, 0)
+    let count = HudGdi.rgba(dc, sheet, 0, 1024, mut raw, mut info, 0)
+    let _ = HudGdi.remove(sheet)
+    let _ = HudGdi.discard(dc)
+    if count != 1024 { return [] }
+    for i in 0..1048576 {
+        let k = i*4
+        raw[k+3] = raw[k+1]
+        raw[k] = 255
+        raw[k+1] = 255
+        raw[k+2] = 255
+    }
+    raw
+}

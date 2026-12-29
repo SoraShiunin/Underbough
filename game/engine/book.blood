@@ -1,6 +1,6 @@
-/// Save keys and JSON live in the host. A book has count, pinned landscape,
+/// Persistence belongs to the profile. A book has count, pinned landscape,
 /// auto flag, metres since save, then 17 distances and 17 enabled flags.
-/// Two browser tabs merge high water marks without mutating either ride.
+/// Two concurrent sessions merge high water marks without mutating either ride.
 namespace underbough
 
 priv const BOOK: u64 = 38
@@ -23,7 +23,6 @@ priv fn first_enabled(b: [f64]) -> f64 {
     0.0
 }
 
-@export("ub_book")
 pub fn normalize(mut book: [f64]) -> i32 {
     if book.len() != BOOK { return -1 }
     book[0] = bound(finite(book[0], 1.0), 1.0, REGIONS.to_f64()).floor()
@@ -47,7 +46,6 @@ pub fn normalize(mut book: [f64]) -> i32 {
 
 /// change = -2 mode, -1 autosave, otherwise index of a modified toggle.
 /// Merge into a scratch copy. Return the length of the compatible save schema.
-@export("ub_merge")
 pub fn merge_book(mut local: [f64], saved: [f64], change: i32) -> i32 {
     if local.len() != BOOK || saved.len() != BOOK || !available(saved, saved[1]) { return -1 }
     local[0] = std.f64.max(local[0], saved[0])
@@ -65,7 +63,6 @@ pub fn merge_book(mut local: [f64], saved: [f64], change: i32) -> i32 {
 }
 
 /// 1 toggle, 2 pin, 3 automatic, 4 keep current. Return 0 for a refused edit.
-@export("ub_choose")
 pub fn choose(mut b: [f64], action: i32, id: f64) -> i32 {
     if b.len() != BOOK { return -1 }
     if action == 1 {
@@ -83,7 +80,6 @@ pub fn choose(mut b: [f64], action: i32, id: f64) -> i32 {
 
 /// 0 ignored, 1 progressed, 2 autosave due, 3 unlocked. The host writes
 /// storage only when requested. A failed write does not clear pending credit.
-@export("ub_credit")
 pub fn credit(mut b: [f64], id: f64, distance: f64) -> i32 {
     if b.len() != BOOK { return -1 }
     if !distance.is_finite() || distance <= 0.0 || id != b[0] - 1.0 || !available(b, id) { return 0 }
@@ -99,7 +95,6 @@ pub fn credit(mut b: [f64], id: f64, distance: f64) -> i32 {
     if b[3] >= 15.0 { 2 } else { 1 }
 }
 
-@export("ub_order")
 pub fn order(b: [f64], mut ids: [f64], seed: u32, primary: f64) -> i32 {
     if b.len() != BOOK || ids.len() != REGIONS { return -1 }
     if b[2] == 0.0 {
@@ -127,7 +122,6 @@ pub fn order(b: [f64], mut ids: [f64], seed: u32, primary: f64) -> i32 {
     size.to_i32()
 }
 
-@export("ub_shared_order")
 pub fn shared_order(mut ids: [f64], seed: u32) -> i32 {
     if ids.len() < 11 { return -1 }
     ids[0] = 0.0

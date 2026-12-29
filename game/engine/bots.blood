@@ -17,7 +17,6 @@ priv const LANE: u64 = 10
 priv const LAST_HIT: u64 = 11
 priv const SPAWN: u64 = 12
 
-@export("ub_bot")
 pub fn competitor(mut b: [f64], seed: u32, index: u32, count: u32, pace: f64) -> i32 {
     if b.len() != BRAIN || count == 0 || count > 6 || index >= count || !pace.is_finite() { return -1 }
     let rng = seed ^ salt(index + 1, 0x6a09e667) ^ 0xbb67ae85
@@ -97,12 +96,6 @@ priv fn observe(mut b: [f64], s: [f64], w: [f64], count: u64, curve: f64, ahead:
     b[GAS] = bound((target - 19.0) / (if target >= 19.0 { 18.0 } else { 11.0 }), -1.0, 1.0)
 }
 
-@export("ub_drive")
-pub fn drive(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide: i32,
-             curve: f64, ahead: f64) -> i32 {
-    drive_tick(mut s,mut b,mut w,count,decide,curve,ahead)
-}
-
 priv fn drive_tick(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide: i32,
                    curve: f64, ahead: f64) -> i32 {
     if s.len() != RIDER || b.len() != BRAIN || w.len() != WINDOW || count.to_u64() > CONTACTS { return -1 }
@@ -131,7 +124,6 @@ priv fn drive_tick(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide:
 /// before a decision in a new section so the host can repack its hazards.
 /// A positive result is the number of ticks used. Zero means finished.
 @budget(max_heap_allocs: 0)
-@export("ub_drive_ticks")
 pub fn drive_ticks(mut s: [f64], mut b: [f64], mut w: [f64], profile: [f64],
                    count: u32, section: f64, phase: u32, ticks: u32) -> i32 {
     if s.len() != RIDER || b.len() != BRAIN || w.len() != WINDOW || profile.len() != 15 ||
@@ -156,7 +148,6 @@ pub fn drive_ticks(mut s: [f64], mut b: [f64], mut w: [f64], profile: [f64],
     ticks.to_i32()
 }
 
-@export("ub_bot_ticks")
 pub fn bot_ticks(mut elapsed: [f64], dt: f64) -> i32 {
     if elapsed.len() != 1 || !(elapsed[0] >= 0.0 && elapsed[0] < 0.009) { return -1 }
     if !dt.is_finite() || dt <= 0.0 { return 0 }
@@ -188,7 +179,7 @@ test "competitors avoid a mouth without reading a human" {
     assert competitor(mut brain, 1111, 0, 1, 29.0) == 0
     assert start(mut rider, 0, 0.0, 0.0, 0.0, 8.0, 120.0, 0.0) == 0
     for i in 0..900 {
-        let rc = drive(mut rider, mut brain, mut list, 1, if i % 4 == 0 { 1 } else { 0 }, 0.0, 0.0)
+        let rc = drive_tick(mut rider, mut brain, mut list, 1, if i % 4 == 0 { 1 } else { 0 }, 0.0, 0.0)
         assert rc >= 0 && rider[SPEED] <= TOP_SPEED
         if (rider[Z] - 70.0).abs() < 1.0 { assert rider[X].abs() > 2.0 }
     }

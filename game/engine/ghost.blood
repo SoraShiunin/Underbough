@@ -23,13 +23,11 @@ priv fn put_frame(mut data: [u8], p: u64, d: f64, x: f64, hop: f64, layer: u32) 
     true
 }
 
-@export("ub_frame")
 pub fn sample_frame(mut data: [u8], d: f64, x: f64, hop: f64, layer: u32) -> i32 {
     if put_frame(mut data, 0, d, x, hop, layer) { 1 } else { 0 }
 }
 
 /// Emit just the new samples, including every crossed sample on a slow frame.
-@export("ub_record")
 pub fn record(mut data: [u8], first: u32, layer: u32, t0: f64, t1: f64, d0: f64, d1: f64,
               x0: f64, x1: f64, h0: f64, h1: f64) -> i32 {
     if !t1.is_finite() || t1 < 0.0 || first.to_u64() > FRAMES { return -1 }
@@ -53,7 +51,6 @@ priv fn signed16(data: [u8], p: u64) -> f64 {
     if v >= 32768.0 { v - 65536.0 } else { v }
 }
 
-@export("ub_trace")
 pub fn validate_trace(data: [u8], mut fade: [u8], layers: [f64], limit: f64) -> i32 {
     let count = fade.len()
     if count < 2 || count > FRAMES || data.len() != count * 6 || layers.len() == 0 || layers.len() > 16 { return 0 }
@@ -123,7 +120,6 @@ priv fn interpolate_height(data: [u8], p: u64, t: f64, depth: u32) -> f64 {
 
 /// Pose fields are absolute distance, overlap, x, z, hop, opacity and roll.
 /// Distance advances even when the ghost is invisible on another trail.
-@export("ub_ghost")
 pub fn playback(data: [u8], fade: [u8], mut pose: [f64], now: f64, duration: f64,
                 depth: u32, offset: f64, show: i32, px: f64, pz: f64, height: f64) -> i32 {
     let count = fade.len()

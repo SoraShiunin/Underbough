@@ -1,0 +1,254 @@
+/// The collision and scenery windows share integer indices. A reused slot
+/// owns its graphics handles until its replacement has been fully generated.
+namespace underbough
+
+priv struct Batch {
+    priv color: u32
+    priv shade: u32
+    priv backup: Vec<f32>
+}
+
+priv fn freeze_mesh(move data: Vec<f32>, cast: bool) -> Batch needs { GLDevice } {
+    let color = gl_cache(data,false)
+    let shade = if cast { gl_cache(data,true) } else { 0 }
+    let backup: Vec<f32> = if color == 0 || (cast && shade == 0) { move data } else { [] }
+    Batch { color, shade, backup }
+}
+
+priv fn batch_draw(b: Batch, tex: u32, flags: i32) needs { GLDevice } {
+    if b.color != 0 { gl_cached(b.color,tex,flags) }
+    else if !b.backup.is_empty() { gl_draw(b.backup,tex,flags) }
+}
+
+priv fn batch_done(b: Batch) needs { GLDevice } {
+    gl_uncache(b.color)
+    gl_uncache(b.shade)
+}
+
+priv struct TrailCell {
+    priv index: i32
+    priv detail: i32
+    priv stamp: i32
+    priv id: i32
+    priv ground: Batch
+    priv banks: Batch
+    priv trees: Batch
+    priv stand: Batch
+    priv water: Batch
+    priv mid: Point
+    priv slope: f64
+}
+
+pub struct NativeStream {
+    priv slots: Vec<Option<TrailCell>>
+    priv seed: u32
+    priv layer_id: u32
+    priv edition: i32 = -1
+    priv tier: i32 = 0
+    priv visible: f64 = 360.0
+    priv load: [f64;5] = [0.0,0.0,1.0,0.0,1.0]
+    priv trial: bool
+    priv revision: i32
+    priv range: [f64; 21]
+    priv front: i32
+    priv back: i32
+    priv remaining: i32
+    priv warming: bool
+    priv starts: i32
+    priv current: i32 = -99
+    priv near: i32 = -1
+}
+
+pub fn stream_new() -> NativeStream {
+    let slots: Vec<Option<TrailCell>> = []
+    for _ in 0..64 { slots.push(.None) }
+    NativeStream { slots, seed: 0, layer_id: 0, trial: false, revision: -1,
+        range: [0.0; 21], front: 0, back: 0, remaining: 0, warming: true, starts: 0 }
+}
+
+priv fn unlink_cell(c: TrailCell) needs { GLDevice } {
+    batch_done(c.ground)
+    batch_done(c.banks)
+    batch_done(c.trees)
+    batch_done(c.stand)
+    batch_done(c.water)
+}
+
+priv fn unlink_slot(mut cache: NativeStream, slot: u64) needs { GLDevice } {
+    if std.mem.replace(mut cache.slots[slot],.None) is .Some(c) { unlink_cell(c) }
+}
+
+pub fn stream_empty(mut cache: NativeStream) needs { GLDevice } {
+    for slot in 0..cache.slots.len() { unlink_slot(mut cache,slot) }
+    cache.range = [0.0; 21]
+    cache.warming = true
+    cache.revision = -1
+    cache.current = -99
+}
+
+priv fn tile_slot(n: i32) -> u64 { (n & 63).to_u64() }
+
+/// Look at both ends of a cell so a moving biome seam invalidates affected
+/// ground, trees and water together, even if the centre is still unchanged.
+priv fn terrain_signature(m: TrailMap, n: i32) -> i32 {
+    let z = n.to_f64()*16.0
+    map_biome(m,z-40.0)*289 + map_biome(m,z+8.0)*17 + map_biome(m,z+56.0)
+}
+
+priv fn stream_build(m: TrailMap, n: i32, detail: i32) -> TrailCell needs { GLDevice } {
+    let z = n.to_f64()*16.0
+    let near = detail > 0
+    let id = map_biome(m,z+8.0)
+    let surface: Vec<f32> = []
+    let banks: Vec<f32> = []
+    let trees: Vec<f32> = []
+    let stand: Vec<f32> = []
+    let water: Vec<f32> = []
+    native_ground(mut surface,mut banks,m,z,near)
+    native_water(mut water,m,z,near)
+    wood_grove(mut trees,m,n,detail)
+    native_habitat(mut stand,m,n,detail)
+    for p in contact_rows(m,z,z+16.0) {
+        native_obstacle(mut stand,mut water,m,p,near)
+    }
+    let mid = map_base(m,z+8.0)
+    let slope = (map_base(m,z+16.0).y-map_base(m,z).y)/16.0
+    TrailCell {
+        index: n, detail, stamp: terrain_signature(m,n), id, mid, slope,
+        ground: freeze_mesh(move surface,false), banks: freeze_mesh(move banks,false),
+        trees: freeze_mesh(move trees,near), stand: freeze_mesh(move stand,near), water: freeze_mesh(move water,false),
+    }
+}
+
+priv fn keep_slot(c: Option<TrailCell>, n: i32, level: i32, m: TrailMap) -> bool {
+    if c is .Some(v) {
+        return v.index == n && v.detail >= level && v.stamp == terrain_signature(m,n)
+    }
+    false
+}
+
+priv fn consume_slot(mut cache: NativeStream, m: TrailMap, n: i32, level: i32) needs { GLDevice } {
+    let slot = tile_slot(n)
+    if keep_slot(cache.slots[slot],n,level,m) { return }
+    let next = stream_build(m,n,level)
+    if std.mem.replace(mut cache.slots[slot],.Some(move next)) is .Some(old) { unlink_cell(old) }
+    cache.starts += 1
+}
+
+priv fn stream_select(mut cache: NativeStream, m: TrailMap) needs { GLDevice } {
+    if cache.seed != m.seed || cache.layer_id != m.depth ||
+       cache.trial != m.trial || cache.edition != m.edition {
+        stream_empty(mut cache)
+        cache.seed = m.seed
+        cache.layer_id = m.depth
+        cache.trial = m.trial
+        cache.edition = m.edition
+    }
+}
+
+/// The exit is fixed before the first frame of a descent. Recycle the
+/// upper trail after the tunnel has covered it, spreading the landing's
+/// upload work across the fall instead of waiting for the contact tick.
+priv fn stream_landing(mut cache: NativeStream, m: TrailMap, z: f64) needs { GLDevice } {
+    stream_select(mut cache,m)
+    let center = (z/16.0).floor().to_i32()
+    for j in 0..21 {
+        let n = center+j.to_i32()-3
+        let detail = if j <= 12 { 2 } else { 1 }
+        if n >= -5 && !keep_slot(cache.slots[tile_slot(n)],n,detail,m) {
+            consume_slot(mut cache,m,n,detail)
+            return
+        }
+    }
+}
+
+/// Prepare minimum visible coverage on the very first frame. At speed the
+/// far band and the high-detail reserve coast independently of one another.
+/// Freecam retains coverage on both sides. A replay may move backwards.
+pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
+                   dt: f64, revision: i32, flight: bool) needs { GLDevice } {
+    let center = (z/16.0).floor().to_i32()
+    stream_select(mut cache,m)
+    if !cache.warming && dt > 0.0 {
+        let _ = fidelity(mut cache.load,dt,dt,38.0,22.0,5.0)
+    }
+    let tier = if cache.load[4] < 0.7 { 2 } else { device_tier() }
+    let _ = lookahead(mut cache.range,tier,speed,dt,56.0,96.0)
+    let near = cache.range[0].to_i32()
+    let far = cache.range[2].to_i32()
+    let behind = if flight { 11 } else { 5 }
+    let back = std.num.max(-5,center-behind)
+    let front = center+far
+    if !cache.warming && cache.revision == revision && back == cache.back && tier == cache.tier &&
+       front == cache.front && cache.remaining == 0 && cache.current == center && cache.near == near { return }
+    cache.tier = tier
+    if back != cache.back || front != cache.front {
+        // Once behind the replay reserve, release the high-resolution
+        // meshes instead of carrying the previous lap in the ring.
+        for slot in 0..cache.slots.len() {
+            if cache.slots[slot] is .Some(cell) && (cell.index < back-3 || cell.index > front+2) {
+                unlink_slot(mut cache,slot)
+            }
+        }
+    }
+    cache.revision = revision
+    cache.front = front
+    cache.back = back
+    let todo = if cache.warming { 16 } else if tier > 0 { 1 } else { 2 }
+    cache.remaining = 0
+    cache.starts = 0
+    for j in 0..(front-back+1).to_u64() {
+        let n = back+j.to_i32()
+        let delta = n-center
+        let level = if delta <= 9 { 2 } else if delta <= near { 1 } else { 0 }
+        if keep_slot(cache.slots[tile_slot(n)],n,level,m) { continue }
+        if (delta >= -3 && delta <= 9) || cache.starts < todo {
+            consume_slot(mut cache,m,n,level)
+        } else { cache.remaining += 1 }
+    }
+    cache.warming = false
+    cache.current = center
+    cache.near = near
+}
+
+priv fn cast_cell(c: TrailCell, b: Batch, sky: SkyLight) needs { GLDevice } {
+    let s = sky.sun
+    let p = c.mid
+    if b.shade != 0 {
+        gl_cached_shadow(b.shade,p.x,p.y,p.z,0.0,c.slope,s.x,s.y,s.z,sky.light)
+    } else if c.detail > 0 && !b.backup.is_empty() {
+        gl_shadow(b.backup,p.x,p.y,p.z,0.0,c.slope,s.x,s.y,s.z,sky.light)
+    }
+}
+
+priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32,
+                     pose_data: [f64], pass: i32, flight: bool) needs { GLDevice } {
+    let len = (cache.front-cache.back+1).to_u64()
+    let ahead = pose_data[5] >= pose_data[2]
+    for j in 0..len {
+        let reverse = (pass == 3) == ahead
+        let n = if reverse { cache.front-j.to_i32() } else { cache.back+j.to_i32() }
+        if cache.slots[tile_slot(n)] is .Some(c) {
+            if c.index != n { continue }
+            let dz = c.mid.z-pose_data[2]
+            if !flight && ahead && dz < -42.0 { continue }
+            // Continue to prepare beyond the fog. Once fog transmittance
+            // falls below 1/1000 the entire cell can skip submission.
+            if dz.abs() > cache.visible && pass != 1 { continue }
+            if pass == 0 {
+                let t = textures[c.id.to_u64()]
+                batch_draw(c.ground,t,64)
+                batch_draw(c.banks,t,64)
+            } else if pass == 1 {
+                if c.detail > 0 && dz.abs() < cache.range[7] && sky.light > 0.045 {
+                    cast_cell(c,c.stand,sky)
+                    cast_cell(c,c.trees,sky)
+                }
+            } else if pass == 2 {
+                batch_draw(c.stand,0,0)
+                batch_draw(c.trees,bark,4)
+            }
+            else { batch_draw(c.water,0,2) }
+        }
+    }
+}

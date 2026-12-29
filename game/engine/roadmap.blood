@@ -1,0 +1,823 @@
+/// Route ownership and workshop parameters shared by the rider, terrain,
+/// camera and placement logic. One map owns one continuous layer of a ride.
+namespace underbough
+
+priv const MAP_SPAN: f64 = 1344.0
+priv const MAP_BLEND: f64 = 36.0
+priv const MAP_REVEAL: f64 = 67.0
+
+// Fast lane width, shortcut gain, split length, site spacing, station, jitter,
+// launch cadence, secret cadence, jump height, inside/outside width, banking.
+// Per biome: grip, current, drag, spring, gravity, bounce, dirt, standing water,
+// launch coefficient, landmark probability, fork probability, banking.
+priv const MAP_RECIPE: [f64; 216] = [
+    1.55, 3.2, 70.0, 2.0, 108.0, 5.0, 2.0, 2.0, 1.04, 1.08, 4.15, 1.0,
+    1.12, 0.03, -0.55, 0.92, 1.0, 0.16, 0.2, 0.08, 1.0, 1.0, 1.0, 1.0, // Redwood Trails
+    1.16, 0.11, 0.85, 0.86, 1.02, 0.08, 0.45, 0.62, 1.0, 1.0, 1.0, 0.94, // Fern Basin
+    0.89, 0.02, -0.35, 1.03, 0.96, 0.22, 0.22, 0.12, 1.0, 1.0, 1.0, 1.1, // Birch Run
+    1.03, 0.01, -0.83, 1.13, 1.08, 0.53, 0.21, 0.03, 1.0, 1.0, 1.0, 1.06, // Granite Shelf
+    0.93, 0.02, 0.35, 0.95, 1.0, 0.19, 0.36, 0.19, 1.0, 1.0, 1.0, 1.12, // Maple Vale
+    1.27, 0.3, 2.32, 0.76, 1.08, 0.045, 0.97, 0.78, 1.0, 1.0, 1.0, 0.91, // Alder Marsh
+    0.83, 0.07, 0.45, 1.04, 1.06, 0.36, 0.63, 0.03, 1.0, 1.0, 1.0, 1.16, // Ochre Gorge
+    0.39, 0.04, -1.05, 0.97, 0.99, 0.3, 0.37, 0.09, 1.0, 1.0, 1.0, 0.88, // Snowline
+    1.09, 0.03, -0.42, 1.1, 0.96, 0.29, 0.23, 0.22, 1.0, 1.0, 1.0, 1.24, // Bamboo Hollow
+    0.83, 0.48, 0.31, 0.96, 1.0, 0.2, 0.21, 0.61, 1.0, 1.0, 1.0, 0.97, // Heather Coast
+    0.96, 0.04, 0.29, 1.08, 0.86, 0.3, 0.42, 0.18, 1.0, 1.0, 1.0, 1.13, // Silvercanopy
+    1.18, 0.62, 1.83, 0.84, 1.03, 0.12, 0.92, 0.88, 1.0, 1.0, 1.0, 0.93, // Estuary Tangle
+    0.96, 0.52, -0.41, 1.12, 1.11, 0.45, 0.29, 0.74, 1.0, 1.0, 1.0, 1.17, // Basalt Breakers
+    0.66, 0.57, 2.51, 0.82, 0.59, 0.055, 0.45, 1.0, 1.0, 1.0, 1.0, 0.84, // Underwater
+    0.65, 0.39, 1.91, 0.83, 1.04, 0.07, 0.91, 0.0, 1.0, 1.0, 1.0, 1.05, // Erg Dunes
+    0.95, 0.18, 0.24, 1.02, 1.03, 0.26, 0.77, 0.07, 1.0, 1.0, 1.0, 1.07, // Painted Badlands
+    0.74, 0.28, -0.69, 1.05, 1.02, 0.32, 0.54, 0.46, 1.0, 1.0, 1.0, 1.08  // Salt Playa
+]
+
+priv const MAP_WARP: [f64; 17] = [0.0, 1.05, 0.7, 2.5, 1.12, 0.51, 3.05, 1.75, 0.85, 2.17, 1.36, 0.18, 2.81, 0.64, 0.18, 1.58, 0.07]
+priv const MAP_DZ: [f64; 17] = [0.0, 0.46, 0.47, 0.86, 0.52, 0.24, 0.91, 0.65, 0.43, 0.77, 0.62, 0.06, 0.72, 0.43, 0.14, 0.37, 0.05]
+priv const MAP_BANK: [f64; 17] = [0.0, -0.2, 0.03, 0.37, -0.13, -0.58, 0.58, 0.38, -0.1, 0.12, -0.08, -1.54, 0.24, -0.65, -0.27, 0.11, -1.03]
+priv const MAP_WATER: [f64; 17] = [0.0, 0.58, 0.12, -0.84, 0.25, 3.8, -1.27, -0.63, 0.37, 1.77, 0.16, 4.9, 1.67, 2.5, -0.88, -1.35, -1.25]
+priv const MAP_FLOW: [f64; 17] = [1.0, 0.72, 0.44, 0.28, 0.53, 1.56, 0.0, 0.19, 0.39, 0.61, 0.89, 1.94, 0.83, 0.0, 0.02, 0.025, 0.02]
+priv const MAP_VALLEY: [f64; 17] = [0.0, 5.0, -11.0, 28.0, -6.0, -37.0, 39.0, 45.0, -8.0, -34.0, 11.0, -29.0, 19.0, -13.0, -59.0, -21.0, -70.0]
+priv const MAP_SPURS: [f64; 17] = [15.0, 18.0, 11.0, 32.0, 13.0, 6.0, 25.0, 34.0, 19.0, 18.0, 16.0, 8.0, 28.0, 21.0, 9.0, 23.0, 33.0]
+
+pub fn biome_name(id: i32) -> str {
+    match id {
+        1 => "Fern Basin",
+        2 => "Birch Run",
+        3 => "Granite Shelf",
+        4 => "Maple Vale",
+        5 => "Alder Marsh",
+        6 => "Ochre Gorge",
+        7 => "Snowline",
+        8 => "Bamboo Hollow",
+        9 => "Heather Coast",
+        10 => "Silvercanopy",
+        11 => "Estuary Tangle",
+        12 => "Basalt Breakers",
+        13 => "Underwater",
+        14 => "Erg Dunes",
+        15 => "Painted Badlands",
+        16 => "Salt Playa",
+        _ => "Redwood Trails",
+    }
+}
+
+pub struct TrailMap {
+    pub seed: u32
+    pub depth: u32
+    pub edition: i32
+    pub trial: bool
+    pub limit: f64
+    pub offset: f64
+    pub profile: Vec<f64>
+    pub plan: Vec<f64>
+    pub recipe: Vec<f64>
+    pub land: Vec<f64>
+}
+
+@derive(Copy)
+pub struct SiteRow {
+    pub n: i32
+    pub z: f64
+    pub id: i32
+    pub side: f64
+    pub variant: i32
+    pub seed: u32
+    pub flags: i32
+    pub form: i32
+    pub shape: i32
+}
+
+priv fn road_owned(values: [f64]) -> Vec<f64> {
+    let dst: Vec<f64> = Vec.with_capacity(values.len())
+    for i in 0..values.len() { dst.push(values[i]) }
+    dst
+}
+
+pub fn native_recipe() -> Vec<f64> {
+    road_owned(MAP_RECIPE)
+}
+
+pub fn make_map(seed: u32, depth: u32, edition: i32, trial: bool, limit: f64,
+                offset: f64, plan: [f64]) -> TrailMap {
+    let values: [f64; 14] = [0.0; 14]
+    let _ = route(mut values, seed)
+    let profile: Vec<f64> = Vec.with_capacity(15)
+    for i in 0..9 { profile.push(values[i]) }
+    profile.push(values[0]*values[2].sin() + values[3]*values[5].sin() + values[6]*values[8].sin())
+    for i in 9..13 { profile.push(values[i]) }
+    profile.push(depth.to_f64())
+    TrailMap {
+        seed, depth, edition, trial, limit, offset, profile,
+        plan: road_owned(plan), recipe: native_recipe(), land: road_owned(MAP_WARP)
+    }
+}
+
+pub fn map_biome(m: TrailMap, z: f64) -> i32 {
+    if m.plan.len() == 0 { return 0 }
+    let id = biome_at(m.plan, z+m.offset, MAP_SPAN)
+    if id < 0 { 0 } else { id }
+}
+
+priv fn road_field(m: TrailMap, z: f64, mut f: [f64]) {
+    if m.plan.len() == 0 || biome_field(m.plan, mut f, z+m.offset, MAP_SPAN, MAP_BLEND) < 0 {
+        f[0] = 0.0
+        f[1] = 0.0
+        f[2] = 0.0
+    }
+}
+
+pub fn map_axis(m: TrailMap, z: f64, axis: f64, speed: f64, hop: f64) -> f64 {
+    route_steer(m.profile, m.plan, m.land, z, m.offset, (m.seed%3199).to_f64()*0.0203,
+        MAP_SPAN, MAP_BLEND, axis, speed, hop)
+}
+
+pub fn map_section(m: TrailMap, n: i32) -> SiteRow {
+    if n < 0 || m.trial {
+        return SiteRow { n, z: n.to_f64()*SECTION+108.0, id: 0, side: 1.0,
+            variant: 0, seed: m.seed, flags: 0, form: 0, shape: 0 }
+    }
+    let q: [f64; 8] = [0.0; 8]
+    let _ = station(mut q, m.recipe, m.seed, m.depth, n.to_f64())
+    let z = q[1]
+    let id = map_biome(m,z)
+    let solid = if map_biome(m,z-38.0)==id && map_biome(m,z+38.0)==id { 1 } else { 0 }
+    let _ = layout(mut q, m.recipe, id.to_u32(), m.depth, n.to_f64(), solid, 3)
+    let v = q[6].to_i32()
+    SiteRow { n, z, id, side: q[2], variant: v, seed: q[0].to_u32(),
+        flags: q[7].to_i32(), form: id, shape: v }
+}
+
+/// The station governing this 180 m section, including a possible fork.
+pub fn map_sites(m: TrailMap, z: f64) -> SiteRow {
+    map_section(m, (z/SECTION).floor().to_i32())
+}
+
+pub fn map_reserved(m: TrailMap, z: f64) -> bool {
+    if m.trial || z < 0.0 { return false }
+    let q = map_sites(m,z)
+    if (q.flags & 8) != 0 && (z-q.z).abs() < 25.0 { return true }
+    if (q.flags & 16) != 0 && z > q.z+20.0 && z < q.z+MAP_REVEAL { return true }
+    if z % SECTION < 48.0 && q.n > 0 {
+        let prev = map_section(m,q.n-1)
+        if (prev.flags & 16) != 0 && z-prev.z < MAP_REVEAL { return true }
+    }
+    false
+}
+
+// Lattice coordinates wrap exactly as 32-bit route seeds do. The shift is
+// logical. Rounding properties of negative valley coordinates matter here.
+@overflow(wrap)
+priv fn road_hash(i: u32, j: u32, seed: u32) -> f64 {
+    let n = (i*0x68e31da5) ^ (j*0x19349663) ^ seed
+    n = (n^(n>>16))*0x045d9f3b
+    (n^(n>>16)).to_f64()/4294967295.0
+}
+
+@overflow(wrap)
+priv fn road_noise(x: f64, z: f64, seed: u32) -> f64 {
+    let ix = x.floor()
+    let iz = z.floor()
+    let i = ix.to_i64().to_u32()
+    let j = iz.to_i64().to_u32()
+    let u = smooth(0.0,1.0,x-ix)
+    let w = smooth(0.0,1.0,z-iz)
+    mix(mix(road_hash(i,j,seed),road_hash(i+1,j,seed),u),
+        mix(road_hash(i,j+1,seed),road_hash(i+1,j+1,seed),u),w)
+}
+
+priv fn road_layers(z: f64, x: f64, seed: u32, scale: f64) -> f64 {
+    0.54*road_noise(x*0.324*scale,z*0.19*scale,seed^0x259cba3) +
+    0.29*road_noise(x*0.99*scale,z*0.77*scale,seed^0x354a7f) +
+    0.17*road_noise(x*2.39*scale,z*1.39*scale,seed^0x1139ae)
+}
+
+pub struct TrailLine {
+    pub z: f64
+    pub seed: u32
+    pub id: i32
+    pub center: f64
+    pub altitude: f64
+    pub slope: f64
+    pub normal_x: f64
+    pub site: SiteRow
+    pub water: f64
+    pub pond: f64
+    pub a: f64
+    pub b: f64
+    pub left: i32
+    pub right: i32
+    pub t: f64
+    pub split: f64
+    pub rill: f64
+    pub cut: f64
+    pub detour: f64
+    pub jump: f64
+    pub bank: f64
+    pub turn: f64
+    pub phase: f64
+    pub relief: f64
+    pub shape: f64
+    pub bias: f64
+    pub saddle: f64
+}
+
+priv fn road_morph(a: i32, b: i32, t: f64, id: i32) -> f64 {
+    if a == b { if a == id { 1.0 } else { 0.0 } }
+    else if a == id { 1.0-t } else if b == id { t } else { 0.0 }
+}
+
+priv fn road_weight(line: TrailLine, id: i32) -> f64 {
+    road_morph(line.left,line.right,line.t,id)
+}
+
+priv fn road_slope(m: TrailMap, z: f64) -> f64 {
+    if m.plan.len() == 0 {
+        return (route_profile(m.profile,z+0.08,0.0,0)-route_profile(m.profile,z-0.08,0.0,0))/0.16
+    }
+    ride_slope(m.profile,m.plan,m.land,z,m.offset,(m.seed%3199).to_f64()*0.0203,MAP_SPAN,MAP_BLEND)
+}
+
+priv fn road_reveal(m: TrailMap, q: SiteRow, z: f64) -> f64 {
+    let since = -1.0
+    if (q.flags & 16) != 0 { since = z-q.z }
+    else if !m.trial && q.n > 0 && z%SECTION < 53.0 {
+        let prev = map_section(m,q.n-1)
+        if (prev.flags&16) != 0 { since = z-prev.z }
+    }
+    14.0*smooth(7.0,28.0,since)*(1.0-smooth(MAP_REVEAL,MAP_REVEAL+31.0,since))
+}
+
+priv fn road_rill(seed: u32, z: f64, mean: f64) -> f64 {
+    let r = road_layers(z,11.0,seed,0.45)
+    let intermittent = if mean < 0.67 { smooth(0.23,0.72,r)*0.82+0.13 } else { 0.68+0.45*r }
+    mean*(0.31+1.01*r)*intermittent
+}
+
+/// All longitudinal work is done once per mesh row. The placement,
+/// collision, and free-camera paths can use the same evaluator at arbitrary x.
+@budget(max_heap_allocs: 0)
+pub fn map_line(m: TrailMap, z: f64) -> TrailLine {
+    let field: [f64; 3] = [0.0; 3]
+    road_field(m,z,mut field)
+    let i = field[0].to_u64()
+    let j = field[1].to_u64()
+    let a = i.to_i32()
+    let b = j.to_i32()
+    let t = field[2]
+    let amplitude = mix(m.land[i],m.land[j],t)
+    let dz = mix(MAP_DZ[i],MAP_DZ[j],t)
+    let theta = (m.seed%3199).to_f64()*0.0203
+    let center = route_profile(m.profile,z,route_warp(z,theta,amplitude,0),0)
+    let slope = road_slope(m,z)
+    let normal_x = 1.0/(1.0+slope*slope).sqrt()
+    let altitude = route_profile(m.profile,z,route_warp(z,theta,dz,1),1)
+    let q = map_sites(m,z)
+    let d = z-q.z
+    let split = if (q.flags&1) != 0 { split_strength(m.recipe[2],z,q.z) } else { 0.0 }
+    let turn = if !m.trial && q.n >= 0 && d > -43.0 && d < 55.0 {
+        bound((road_slope(m,z+6.0)-road_slope(m,z-6.0))*4.1,-1.0,1.0)
+    } else { 0.0 }
+    let water = mix(MAP_WATER[i],MAP_WATER[j],t)
+    let channel_flow = mix(MAP_FLOW[i],MAP_FLOW[j],t)
+    let rill = if i == 0 && j == 0 { 1.0 } else { road_rill(m.seed,z,channel_flow) }
+    let scene = 1.0-road_morph(a,b,t,0)
+    let tidal = road_morph(a,b,t,11)
+    let basalt = road_morph(a,b,t,12)
+    let coast = basalt+road_morph(a,b,t,9)
+    let wetland = tidal+road_morph(a,b,t,5)
+    let opening = creek(z)
+    let west = inside_bank(z,opening)
+    let span = channel_width(z,opening,water)
+    let twist = 0.82*(z*0.139+0.58).sin()*(z*0.038-0.91).cos()
+    let scallop = 0.21*(z*0.61+0.6).sin()+0.14*(z*0.99).sin()
+    let wave = std.f64.max(0.0,(z*0.209+0.7).sin())
+    let shoal = 1.44*wave*wave*wave
+    let base = std.f64.max(6.08,west+twist+scallop+shoal)
+    let old = std.f64.max(base+1.25,west+span+twist+0.63*(z*0.197-1.2).sin()-0.31*(z*0.633).sin())
+    let drift = (2.6*(z*0.051+0.55).sin()+1.4*(z*0.123).cos())*std.f64.min(1.0,rill+0.39)
+    let inner = std.f64.max(6.08,base+drift)
+    let outer = inner+bound(rill,0.13,1.8)*(std.f64.max(1.7,span)+0.68*(z*0.287).cos())
+    let bank = mix(base,inner,scene)
+    let tide = bound(bank+10.0+4.0*(z*0.039).sin()+2.7*(z*0.105).cos(),bank+4.1,23.5)
+    let basalt_edge = bound(bank+5.25+2.10*(z*0.084).cos(),bank+2.55,23.5)
+    let shore = mix(bank,7.15+0.67*(0.124*z).sin()+0.27*(0.51*z).cos()+0.79*shoal,coast)
+    let flood = mix(mix(mix(old,outer,scene),tide,tidal),basalt_edge,basalt)
+    let east = std.f64.max(shore+1.23,mix(flood,shore+6.5+3.1*(z*0.09).sin(),coast))
+    let estuary = mix(creek_bed(z,opening)+0.135,-0.75+0.14*(z*0.091).sin(),wetland)
+    let sea = -1.32-0.33*(z*0.037+0.25).sin()-0.094*(z*0.135).cos()
+    TrailLine {
+        z, seed: m.seed, id: map_biome(m,z), center, altitude, slope, normal_x, site: q,
+        water, pond: altitude+mix(estuary,sea,coast), a: shore, b: east,
+        left: a, right: b, t, split, rill, cut: m.recipe[9], detour: m.recipe[10],
+        jump: if (q.flags&4) != 0 { m.recipe[8] } else { 0.0 },
+        bank: m.recipe[11]*m.recipe[row(q.id.to_u32())+11], turn,
+        phase: (m.seed%997).to_f64()*0.0123, relief: amplitude, shape: dz,
+        bias: mix(MAP_BANK[i],MAP_BANK[j],t), saddle: road_reveal(m,q,z)
+    }
+}
+
+priv fn road_riding(line: TrailLine, x: f64) -> f64 {
+    let s = line.site
+    let d = line.z-s.z
+    let bowl = channel(line.split,s.side,line.z,x)
+    tread(line.z,x,rise(bowl,d,x,s.side,d-25.0,line.jump,line.bank,line.turn))
+}
+
+@budget(max_heap_allocs: 0)
+pub fn map_explore(m: TrailMap, mut s: [f64], dt: f64, axis: f64, gas: f64) -> i32 {
+    if s.len()!=24 || m.trial { return -1 }
+    let z = s[0]
+    let q = map_sites(m,z)
+    let f: [f64; 3] = [0.0; 3]
+    road_field(m,z,mut f)
+    let status = explore(mut s,m.recipe,dt,axis,gas,f[0].to_u32(),f[1].to_u32(),f[2],
+        q.id.to_u32(),q.n.to_f64(),q.z,q.side,q.flags&7)
+    if status != 1 { return status }
+    // Both samples use the new lateral coordinate. The absolute descent
+    // phase does not contribute to vertical impulse on the riding surface.
+    let x = s[1]
+    let old = road_riding(map_line(m,z),x)
+    let next = road_riding(map_line(m,s[0]),x)
+    settle(mut s,old,next)
+}
+
+priv fn road_dune(z: f64, x: f64, seed: u32, spread: f64) -> f64 {
+    let wind = (seed%1231).to_f64()*0.025
+    let along = x*1.10+z*0.37+0.70*(z*0.033+wind).sin()
+    let ripple = road_noise(x*0.024+5.68,z*0.019,seed^0x15c9dd)
+    let phase = along/spread+(ripple-0.5)*0.49+wind
+    let p = phase-phase.floor()
+    smooth(0.02,0.74,p)*(1.0-smooth(0.74,0.988,p))*(0.42+0.70*ripple)
+}
+
+priv fn road_sand(z: f64, x: f64, seed: u32, id: i32) -> f64 {
+    let d = x.abs()
+    let side = sign(x)
+    let sheet = road_noise(z*0.034,side*3.1+x*0.041,seed^0x573cd9)
+    if id == 14 {
+        let wind = z*0.073+side*0.61+(seed%1013).to_f64()*0.51
+        let axis = 11.6+2.06*wind.sin()+1.62*(0.39*wind+side).cos()
+        let reach = 1.0-smooth(0.0,if d>axis { 6.7 } else { 4.7 },(d-axis).abs())
+        let slip = reach*(0.42+0.58*smooth(-0.62,0.55,(wind*1.73+0.83*side).sin()))
+        return smooth(6.6,17.4,d)*(1.4+5.1*road_dune(z,x,seed,24.5)+3.6*sheet)+
+            smooth(15.0,35.0,d)*3.1*road_dune(z+77.0,x,seed^367,33.2)+1.63*slip-1.0
+    }
+    if id == 15 {
+        let g = road_noise(z*0.081+side*0.37,x*0.135,seed^0x147457)
+        let wash = 1.0-(2.0*g-1.0).abs()
+        return smooth(6.9,19.1,d)*(4.1*(sheet-0.35)+1.85*(1.0-wash*wash))
+    }
+    smooth(8.0,28.0,d)*(-2.87+0.28*(2.0*sheet-1.0))
+}
+
+priv fn road_local(z: f64, x: f64, seed: u32, id: i32) -> f64 {
+    let d = x.abs()
+    if id == 0 || d<=5.45 || d>=51.0 { return 0.0 }
+    let skirt = smooth(5.45,7.65,d)*(1.0-smooth(39.0,51.0,d))
+    if id>=14 { return skirt*road_sand(z,x,seed,id) }
+    let ward = road_layers(z,x,seed,0.37)
+    if id == 1 {
+        return skirt*((ward-0.36)*3.9*smooth(7.0,15.0,d)+
+            0.90*smooth(0.38,0.77,road_layers(z+17.0,x,seed,0.7)))
+    }
+    if id == 7 {
+        return skirt*(1.65*smooth(0.24,0.79,ward)*smooth(5.3,12.0,d)+(z*0.17+x*0.36).sin()*0.19)
+    }
+    if id == 6 {
+        let cut = smooth(0.29,0.75,road_noise(z*0.031,x*0.095,seed^7991))
+        return skirt*(smooth(6.7,22.0,d)*((ward-0.41)*7.5+cut*1.89)-std.f64.max(0.0,0.55-cut)*0.52)
+    }
+    let hill = smooth(7.0,26.0,d)
+    let shelf = smooth(10.0,31.0,d)
+    let river = road_noise(z*0.034+sign(x)*0.79,x*0.064,seed^0x83a59c)
+    let rib = 1.0-(2.0*river-1.0).abs()
+    let h = match id {
+        2 => (ward-0.46)*2.41*hill+0.56*(z*0.06+x*0.13).sin()*shelf,
+        3 => (ward-0.53)*3.76*hill+(1.45*smooth(0.28,0.59,river)+1.62*smooth(0.66,0.78,river))*shelf,
+        4 => ((x*0.31+1.6*river+z*0.051).sin()*0.83+2.17*(ward-0.52))*hill,
+        5 => ((0.33+rib*0.63)*smooth(0.49,0.83,ward)-0.46)*hill,
+        8 => (0.96*smooth(0.32,0.54,ward)+0.59*smooth(0.58,0.68,ward)+river-1.0)*hill,
+        9 => if x<0.0 { ((ward-0.32)*3.1+1.39*smooth(0.42,0.63,river))*hill }
+            else { -shelf*(1.71+2.47*smooth(0.40,0.80,river)) },
+        10 => (rib.pow(2.2)*3.43+(ward-0.46)*2.32-1.11)*hill,
+        11 => (smooth(0.43,0.69,ward)*0.76-0.69)*hill+0.31*river,
+        12 => ((ward-0.40)*3.36+1.59*smooth(0.49,0.57,rib)+1.81*smooth(0.72,0.79,rib))*shelf,
+        13 => ((smooth(0.39,0.75,ward)-0.34)*2.13-smooth(0.41,0.78,river)*2.7+0.51*rib)*hill+
+            0.28*(x*0.69+z*0.21).sin()*shelf,
+        _ => 0.0,
+    }
+    skirt*h
+}
+
+// Continue the same crossfall through the join. Keep river depth, cliff cuts
+// and vegetation aligned even at biome blends and on a widened shortcut.
+priv fn road_soil(line: TrailLine, x: f64) -> f64 {
+    let z = line.z
+    let d = x.abs()
+    let side = sign(x)
+    let edge = std.f64.max(4.65,verge(z,side))
+    if d<=edge { return road_riding(line,x) }
+    let offset = d-edge
+    let lip = road_riding(line,side*edge)
+    let coast = if x>0.0 { road_weight(line,9)+road_weight(line,12) } else { 0.0 }
+    let wet = road_weight(line,5)+road_weight(line,11)
+    let salt = road_weight(line,16)
+    let dunes = road_weight(line,14)
+    let above = line.pond-line.altitude
+    let lump = 0.59*grain_at(z*0.73,side*3.1)+0.41*grain_at(z*0.31,side*2.7+x*0.73)
+    let pan = lip-0.039+0.093*lump+0.047*(z*0.29+x*0.79).sin()
+    if salt == 1.0 && d<=28.0 { return mix(lip,pan,smooth(0.0,0.65,offset)) }
+    if coast == 1.0 && x>=line.a { return above-0.25-1.7*smooth(line.a,line.a+8.0,x) }
+    let local = road_local(z,x,line.seed,line.left)
+    if line.left!=line.right { local = mix(local,road_local(z,x,line.seed,line.right),line.t) }
+    let relief = ridge(z,x,line.phase,line.relief,line.shape,line.bias)
+    // The dry upland has its own phase on either flank. Carve the actual
+    // river below after applying the local geology, without a second channel.
+    let shoulder = -0.72+0.24*(z*0.17+0.61*x).sin()
+    let upland = -1.75+0.48*(z*0.042+x*0.25).sin()
+    let y = mix(shoulder,upland,smooth(5.35,15.0,d))+relief+local
+    let earth = 1.0-road_weight(line,0)
+    let salt_key: f64 = if x < 0.0 { -29.0 } else { 37.0 }
+    let rag = smooth(0.15,0.83,0.77*road_noise(salt_key,z*0.167,line.seed^17741279)+
+        0.23*road_noise(salt_key*0.87,z*0.49,line.seed^176349))
+    let rock = road_weight(line,3)+road_weight(line,6)+road_weight(line,12)+road_weight(line,15)
+    let mud = 0.76*wet+0.19*road_weight(line,10)
+    let aeolian = dunes+0.78*road_weight(line,15)+0.87*salt
+    let ramp = smooth(-0.21,1.53,offset)
+    let soil = lip-0.108+(0.108+(0.17+0.75*rag+0.31*lump)*(1.0-0.70*mud)+
+        0.097*grain_at(z,x)+0.165*lump+0.21*rock+0.15*(road_weight(line,7)+dunes))*ramp
+    let shoulders = mix(soil,lip-0.068-0.09*std.f64.min(0.61,offset)+ramp*(0.13+0.28*rag+0.24*lump),aeolian)
+    y = mix(y,shoulders,earth*(1.0-smooth(0.56,4.1+1.6*rock,offset)))
+    if wet>0.0 {
+        let marsh = above+0.12+0.21*lump+0.082*(z*0.41+x*0.62).sin()
+        y = mix(y,marsh,wet*smooth(0.28,3.1,offset)*(1.0-smooth(19.0,44.0,d)))
+        if x<0.0 {
+            let pool = smooth(8.25,9.0,d)*(1.0-smooth(18.0,19.0,d))
+            y = mix(y,above-0.13,wet*pool)
+        }
+    }
+    if dunes>0.0 {
+        let lee = lip+0.927+0.18*lump+road_sand(z,x,line.seed,14)*0.86
+        y = mix(y,lee,dunes*smooth(0.04,2.1,offset)*(1.0-smooth(35.0,52.0,d)))
+    }
+    if salt>0.0 { y = mix(y,pan,salt*(1.0-smooth(28.0,53.0,d))) }
+    if x>0.0 {
+        let streams = 1.0-road_weight(line,6)-road_weight(line,7)-road_weight(line,13)-
+            road_weight(line,14)-road_weight(line,15)-road_weight(line,16)
+        let river = smooth(line.a-1.05,line.a,x)*(1.0-smooth(line.b,line.b+1.64,x))
+        y = mix(y,above-0.17+0.037*grain_at(z,x),river*streams)
+        if coast>0.0 {
+            y = mix(y,above-0.25-1.7*smooth(line.a,line.a+8.0,x),coast*smooth(0.1,line.a-edge,offset))
+        }
+    }
+    if line.site.form==8 && line.site.shape==0 && (line.site.flags&8)!=0 {
+        let abyss = smooth(4.85,7.05,d)*(1.0-smooth(15.0,35.0,d))*
+            (1.0-smooth(13.0,25.0,(z-line.site.z).abs()))
+        y -= abyss*(9.6+0.5*(z*0.44).cos())
+    }
+    y -= (1.0-coast)*line.saddle*smooth(5.8,20.0,d)*(1.0-smooth(36.0,51.0,d))
+    y += channel(line.split,line.site.side,z,x)*(1.0-smooth(5.0,10.0,d))
+    let tangent = bound((lip-road_riding(line,side*(edge-0.43)))/0.43,-0.32,0.42)
+    let toes = lip+offset*(0.54*tangent+0.023)+
+        (0.052+0.153*rag+0.067*lump)*(1.0-0.71*wet-0.31*coast)*offset*offset
+    let width = if side>0.0 && (coast>0.0 || line.rill>0.0) {
+        bound(line.a-edge,0.3,2.82)
+    } else { 2.82 }
+    mix(toes,y,smooth(0.0,width,offset))
+}
+
+priv fn road_desert_ridge(z: f64, x: f64, seed: u32, id: i32) -> f64 {
+    let d = x.abs()
+    let side = sign(x)
+    let r = road_noise(d*0.0082,z*0.0077+side*0.93,seed^0x46fe63)
+    let fringe = road_noise(d*0.018,z*0.0185+side*0.77,seed^0x3fca73)
+    if id==14 {
+        let bend = (r-0.5)*31.0+11.0*(z*0.023+side*2.7).sin()
+        let dune = road_dune(z,x+bend,seed,58.4)
+        let distant = road_dune(z+110.0,x-1.42*bend,seed^451,119.0)
+        let swale = road_dune(z+25.0,x+0.51*bend,seed^17,87.6)
+        return dune*(8.1+9.4*smooth(54.0,224.0,d))+(7.1*r-6.3)+swale*6.37+
+            smooth(120.0,414.0,d)*(6.1+18.0*distant)
+    }
+    if id==15 {
+        let gullies = road_noise(d*0.051+0.72*fringe,z*0.058+side*0.46,seed^0x2d0b41)
+        let flutes = 1.0-(2.0*gullies-1.0).abs()
+        let wash = smooth(0.14,0.46,fringe)*(1.0-smooth(0.64,0.82,fringe))
+        let rim = smooth(0.29,0.64,r+0.15*(gullies-0.5))
+        let plateau = smooth(0.58,0.79,r+0.13*(fringe-0.47))*smooth(141.0,236.0,d)
+        let cut = flutes*flutes*(1.9+5.7*rim)+3.1*(0.52-gullies)
+        let bench = smooth(0.19,0.62,fringe+0.22*r)*smooth(65.0,118.0,d)
+        return 5.1+21.4*rim-5.73*wash+39.0*plateau+(fringe-0.5)*16.2+
+            5.82*bench-cut+(9.1+22.1*r)*smooth(179.0,430.0,d)
+    }
+    let spur = 1.0-(2.0*road_noise(d*0.013+side*0.4,z*0.0098,seed^0x1556)-1.0).abs()
+    let fan = (0.36+r*0.59)*smooth(180.0,282.0,d)
+    -1.11+0.42*(fringe-0.47)+fan*(8.0+20.0*fringe+22.0*spur*spur)+
+        smooth(254.0,444.0,d)*(8.0+39.0*r+17.0*fringe)
+}
+
+priv fn road_distant(z: f64, x: f64, seed: u32, id: i32) -> f64 {
+    if id == 0 { return 0.0 }
+    let d = x.abs()
+    let side = sign(x)
+    let rib = 1.0-(2.0*road_noise(d*0.019+side*0.37,z*0.017,seed^7345)-1.0).abs()
+    let big = road_noise(d*0.007,z*0.008,seed^4489)
+    let wash = road_layers(z,x,seed,0.16)
+    let middle = smooth(57.0,162.0,d)
+    let outer = smooth(129.0,342.0,d)
+    match id {
+        1 => smooth(56.0,142.0,d)*(14.8*big-13.0*rib*rib)*(1.0-smooth(245.0,410.0,d)),
+        2 => middle*(4.1*wash-7.4*rib*rib)-outer*8.6,
+        3 => smooth(58.0,180.0,d)*(13.8*big-6.1*smooth(0.13,0.82,wash)+11.6*(rib*rib*rib-0.24)),
+        4 => middle*(8.61*wash+6.52*big-5.3*rib)+outer*(9.76*(x*0.032+z*0.019).sin()-3.4),
+        5 => -middle*(13.9+5.9*rib)+outer*(8.3*big-3.4),
+        6 => {
+            let swale = road_noise(d*0.011+side*0.37,z*0.009,seed^7345)
+            smooth(56.0,178.0,d)*(big.pow(0.68)*13.0-8.3*smooth(0.23,0.72,swale)+wash*3.1)
+        },
+        7 => smooth(67.0,254.0,d)*(9.0*big+(1.0-rib*rib)*21.0)*(0.51+0.57*wash),
+        8 => middle*(14.7*rib.pow(3.8)*wash-4.9)+outer*(big*23.4-8.6),
+        9 => {
+            let head = road_noise(d*0.0042+side,z*0.0044,seed^20981)
+            let exposed = smooth(0.12,0.77,road_noise(z*0.0031,side*27.0,seed^63871))
+            -smooth(58.0,173.0,d)*(16.0+29.0*exposed)*(0.84-0.40*head)+smooth(85.0,170.0,d)*big*3.0
+        },
+        10 => middle*((smooth(0.37,0.69,wash)-0.48)*19.9+rib*rib*13.8-4.13)+outer*big*15.4,
+        11 => {
+            let delta = 1.0-(2.0*road_noise(d*0.019,z*0.010,seed^0x3413e7)-1.0).abs()
+            let barrier = smooth(62.0,107.0,d)*(1.0-smooth(112.0,164.0,d))
+            let inland = smooth(135.0,242.0,d)*(1.0+0.53*smooth(240.0,390.0,d))
+            -smooth(56.0,95.0,d)*(11.2-5.0*big)+barrier*(1.4+8.9*delta*delta)+inland*(4.4+19.2*big+9.1*wash)
+        },
+        12 => {
+            let stack = road_noise(d*0.010,z*0.023,seed^0x7baf1f)
+            smooth(57.0,136.0,d)*(5.8+23.0*big.pow(1.3)+9.7*rib)+
+                smooth(96.0,198.0,d)*smooth(0.28,0.75,stack)*(2.6+12.9*big)
+        },
+        _ => {
+            let trench = smooth(0.20,0.77,road_noise(d*0.013+side*0.37,z*0.022,seed^7991))
+            smooth(55.0,123.0,d)*(big*13.9-22.1*trench)+smooth(85.0,242.0,d)*(wash*24.4+rib*10.9)
+        },
+    }
+}
+
+priv fn road_ridge(z: f64, x: f64, seed: u32, id: i32) -> f64 {
+    if x > 0.0 && (id == 9 || id == 12) { return 0.0 }
+    let d = x.abs()
+    let side = sign(x)
+    let catchment = road_noise(0.007*x-0.003*z,0.006*z+0.004*x,seed^0x51af1)
+    let stream = z+0.31*x+42.0*catchment
+    let rib = 1.0-(2.0*road_noise(x*0.009,stream*0.018,seed^0x1838d)-1.0).abs()
+    let gully = 1.0-(2.0*road_noise(0.015*x,0.028*stream-0.018*x,seed^0x371ab)-1.0).abs()
+    let skirt = if id==16 { smooth(180.0,259.0,d) } else { smooth(55.0,114.0,d) }
+    let spurs = MAP_SPURS[id.to_u64()]*skirt*(0.57+0.43*smooth(95.0,245.0,d))*
+        ((0.23+0.82*catchment)*(0.23+0.82*rib*rib)-0.29*gully*gully-0.08)
+    let inner_edge: f64 = if x < 0.0 { 52.0 } else { 54.0 }
+    if id>=14 {
+        return spurs+smooth(inner_edge,inner_edge+20.0,d)*road_desert_ridge(z,x,seed,id)
+    }
+    let shelf = smooth(inner_edge,120.0,d)
+    let inner = smooth(85.0,196.0,d)
+    let outer = smooth(167.0,407.0,d)
+    let roll = road_noise(d*0.006+side*2.7,z*0.011,seed^67)
+    let massif = road_noise(d*0.0032,z*0.0057+side*2.1,seed^15453)
+    let folds = 1.0-(2.0*road_noise(d*0.017+side*0.9,z*0.012,seed^6671)-1.0).abs()
+    let crown = 0.67*road_noise(d*0.039,z*0.031,seed^273)+0.33*road_noise(d*0.091,z*0.082,seed^783)
+    let wood = smooth(0.23,0.71,0.68*road_noise(x*0.022,z*0.017,seed^85337)+
+        0.32*road_noise(x*0.083,z*0.059,seed^23711))
+    let hills = shelf*(6.8+10.2*roll)+inner*(10.0+31.0*roll-9.0*folds*folds)+
+        outer*(18.0+66.0*massif)+shelf*((crown-0.43)*(3.6+5.1*wood)-3.4*(1.0-wood))
+    let scale = MAP_VALLEY[id.to_u64()]
+    hills+spurs+scale*(outer*(0.76+massif*0.48)+0.53*inner*(0.55+0.45*roll))+road_distant(z,x,seed,id)
+}
+
+priv fn road_height(line: TrailLine, x: f64) -> f64 {
+    if x.abs()<=4.65 { return road_riding(line,x) }
+    let edge: f64 = if x<0.0 { 52.0 } else { 54.0 }
+    if x.abs()<=edge { return road_soil(line,x) }
+    let shore = road_soil(line,sign(x)*edge)
+    let low = road_ridge(line.z,x,line.seed,line.left)
+    if line.left == line.right { return shore+low }
+    shore+mix(low,road_ridge(line.z,x,line.seed,line.right),line.t)
+}
+
+priv fn road_widen(line: TrailLine, x: f64) -> f64 {
+    if line.split<=0.0 { return x }
+    widen(x,line.site.side,line.split,line.cut,line.detour)
+}
+
+// The first six metres follow the exact cross-section normal. On broad
+// banks, ease the normal displacement towards eight metres and keep the
+// remaining offset on world X so adjacent rows do not sweep over each other.
+priv fn road_cross(x: f64) -> f64 {
+    let d = x.abs()
+    if d<=6.0 { x } else { sign(x)*(6.0+2.0*(1.0-((6.0-d)*0.5).exp())) }
+}
+
+/// Project the lateral coordinate once per vertex. Y is the centreline
+/// datum for that row, so water and ridge caches can supply their own height.
+@budget(max_heap_allocs: 0)
+pub fn map_basis(line: TrailLine, x: f64) -> Point {
+    let lateral = road_widen(line,x)
+    let near = road_cross(lateral)
+    pt(line.center+near*line.normal_x+(lateral-near),line.altitude,
+        line.z-near*line.slope*line.normal_x)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn map_at(line: TrailLine, x: f64) -> Point {
+    let p = map_basis(line,x)
+    pt(p.x,p.y+road_height(line,x),p.z)
+}
+
+// Invert x = lateral - (1-normal_x)*near(lateral). Beyond the exact
+// normal band the derivative stays in [normal_x,1]. Newton starts at an
+// upper bound, so the sequence converges from the outside of either bank.
+priv fn road_unproject(dx: f64, normal_x: f64) -> f64 {
+    let target = dx.abs()
+    if target<=6.0*normal_x { return dx/normal_x }
+    let shrink = 1.0-normal_x
+    let d = target+8.0*shrink
+    for _ in 0..6 {
+        let decay = ((6.0-d)*0.5).exp()
+        let err = d-shrink*(8.0-2.0*decay)-target
+        if err.abs()<0.000000001 { break }
+        d -= err/(1.0-shrink*decay)
+    }
+    sign(dx)*d
+}
+
+priv fn road_unwiden(line: TrailLine, lateral: f64) -> f64 {
+    let x = lateral
+    if line.split>0.0 && lateral.abs()<26.0 && lateral!=0.0 {
+        let span = if lateral*line.site.side>0.0 { line.cut } else { line.detour }
+        let lo = std.f64.max(0.0,lateral.abs()-span*line.split)
+        let hi = lateral.abs()
+        let side = sign(lateral)
+        // The middle of a split and the outer apron are nonlinear, with
+        // a straight shoulder in between. Bisection handles both at once.
+        for _ in 0..28 {
+            let mid = 0.5*(lo+hi)
+            if road_widen(line,mid*side).abs()<lateral.abs() { lo=mid } else { hi=mid }
+        }
+        x = 0.5*side*(lo+hi)
+    }
+    x
+}
+
+/// Intersect a fixed route row with a world X coordinate. The returned Z
+/// includes the normal displacement, so it may differ from the row station.
+@budget(max_heap_allocs: 0)
+pub fn map_at_world(line: TrailLine, world_x: f64) -> Point {
+    let lateral = road_unproject(world_x-line.center,line.normal_x)
+    let x = road_unwiden(line,lateral)
+    pt(world_x,line.altitude+road_height(line,x),line.z-road_cross(lateral)*line.slope*line.normal_x)
+}
+
+// Only the projected X and the slope affect displaced Z. Fork widening
+// need not be undone until we actually query the height on the final row.
+priv fn road_intercept(m: TrailMap, wx: f64, wz: f64, z: f64) -> f64 {
+    let cx = if m.plan.len() == 0 { route_profile(m.profile,z,0.0,0) }
+        else { ride_center(m.profile,m.plan,m.land,z,m.offset,
+            (m.seed%3199).to_f64()*0.0203,MAP_SPAN,MAP_BLEND) }
+    let slope = road_slope(m,z)
+    let nx = 1.0/(1.0+slope*slope).sqrt()
+    let lateral = road_unproject(wx-cx,nx)
+    (z-wz)-road_cross(lateral)*slope*nx
+}
+
+/// Solve for the station in world coordinates. Displacement is bounded by
+/// eight metres, so a safeguarded secant solve has a finite initial bracket.
+@budget(max_heap_allocs: 0)
+priv fn road_world_row(m: TrailMap, world_x: f64, world_z: f64) -> TrailLine {
+    let lo = world_z-8.0
+    let hi = world_z+8.0
+    let z = world_z
+    let prior = z
+    let before = 0.0
+    for i in 0..32 {
+        let residual = road_intercept(m,world_x,world_z,z)
+        if residual.abs()<0.00000001 || hi-lo<0.00000001 { break }
+        if residual>0.0 { hi=z } else { lo=z }
+        let next = z-residual
+        if i>0 && (residual-before).abs()>0.000000000001 {
+            next = z-residual*(z-prior)/(residual-before)
+        }
+        prior=z
+        before=residual
+        if i>=6 || next<=lo || next>=hi { z=0.5*(lo+hi) } else { z=next }
+    }
+    map_line(m,z)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn map_point(m: TrailMap, z: f64, x: f64) -> Point {
+    map_at(map_line(m,z),x)
+}
+
+pub fn map_base(m: TrailMap, z: f64) -> Point {
+    map_point(m,z,0.0)
+}
+
+// Material floor for collision queries. Octave relief and the splits use
+// the same underlying station, including on an unaligned tile boundary.
+@budget(max_heap_allocs: 0)
+pub fn map_height_at(m: TrailMap, world_x: f64, world_z: f64) -> f64 {
+    map_at_world(road_world_row(m,world_x,world_z),world_x).y
+}
+
+// Allow for the crest of a wave even in a triangle that interpolates
+// neighbouring samples with different ripple phases. A dry wash adds no floor.
+@budget(max_heap_allocs: 0)
+pub fn map_clearance_at(m: TrailMap, world_x: f64, world_z: f64) -> f64 {
+    let line = road_world_row(m,world_x,world_z)
+    let x = road_unwiden(line,road_unproject(world_x-line.center,line.normal_x))
+    let floor = line.altitude+road_height(line,x)
+    if x>=-18.66 && x<=-8.13-0.66*(line.z*0.264).sin() && road_weight(line,5)+road_weight(line,11)>0.0 {
+        return std.f64.max(floor,line.pond+0.03)
+    }
+    if x<line.a-0.44 { return floor }
+    let coast = road_weight(line,9)+road_weight(line,12)
+    if coast>0.0 && x<=line.b+549.52 {
+        return std.f64.max(floor,line.pond+0.03+0.062*coast)
+    }
+    if line.rill>0.045 && x<=line.b+0.52 {
+        let dry = road_weight(line,6)+road_weight(line,7)+road_weight(line,13)+
+            road_weight(line,14)+road_weight(line,15)+road_weight(line,16)
+        if dry<0.999999 { return std.f64.max(floor,line.pond+0.03) }
+    }
+    floor
+}
+
+test "native map preserves seed 137 and the Snowline lip and landing" {
+    let epochs: [f64; 19] = [0.0; 19]
+    epochs[1]=1.0
+    epochs[2]=7.0
+    let m = make_map(137,0,3,false,0.0,0.0,epochs)
+    assert m.profile.len()==15 && m.recipe.len()==216 && m.land.len()==17
+    let q = map_section(m,0)
+    assert q.id==7 && (q.flags&4)!=0 && (q.flags&8)!=0
+    assert q.z>=103.0 && q.z<113.0 && map_reserved(m,q.z)
+    let s: [f64; 24] = [0.0; 24]
+    assert start(mut s,1,q.z+24.98,1.5,0.0,31.0,0.0,0.0)==0
+    let steer = map_axis(m,s[0],0.0,s[2],s[3])
+    assert map_explore(m,mut s,0.008,steer,1.0)==0
+    assert s[3]>0.0
+    for _ in 0..300 {
+        assert map_explore(m,mut s,0.008,0.0,1.0)==0
+    }
+    assert s[3]==0.0
+    let bare: [f64; 0] = []
+    let trial = make_map(137,0,3,true,1100.0,0.0,bare)
+    let point = map_base(trial,76.8)
+    assert point.x==route_profile(trial.profile,76.8,0.0,0)
+    assert point.y==route_profile(trial.profile,76.8,0.0,1)
+    assert map_sites(trial,108.0).flags==0
+}
+
+test "native map shares all banks and fork geometry across the 17 landscapes" {
+    let epochs: [f64; 19] = [0.0; 19]
+    epochs[1] = 17.0
+    for id in 0..17 { epochs[2+id]=id.to_f64() }
+    let m = make_map(137,0,3,false,0.0,0.0,epochs)
+    let lanes: [f64; 9] = [-330.0,-52.0,-8.0,-4.65,0.0,4.65,10.0,54.0,310.0]
+    for id in 0..17 {
+        let z = id.to_f64()*1344.0+94.0
+        let line = map_line(m,z)
+        assert line.id==id.to_i32() && line.b>line.a
+        assert line.pond.is_finite()
+        assert biome_name(line.id).len()>0
+        for x in lanes {
+            let p = map_at(line,x)
+            assert p.x.is_finite() && p.y.is_finite() && (p.z-z).abs()<=8.0
+            assert (p.y-map_height_at(m,p.x,p.z)).abs()<0.00001
+            assert p.y==map_point(m,z,x).y
+        }
+    }
+    let q = map_section(m,1)
+    assert (q.flags&1)!=0
+    let fork = map_line(m,q.z)
+    assert fork.split==1.0
+    let x = -q.side*2.7
+    let p = map_at(fork,x)
+    assert (p.x-fork.center).abs()>x.abs()
+    assert (p.y-map_height_at(m,p.x,p.z)).abs()<0.00001
+    assert (p.y-map_at_world(fork,p.x).y).abs()<0.0001
+    assert map_line(m,-7.0).center==0.0
+}
+
+test "native map normal frame and sea clearance use the same projected station" {
+    let epochs: [f64; 19] = [0.0; 19]
+    epochs[1] = 1.0
+    epochs[2] = 9.0
+    let m = make_map(137,0,3,false,0.0,0.0,epochs)
+    let line = map_line(m,69.0)
+    let u = map_basis(line,3.8)
+    let inv = 1.0/(1.0+line.slope*line.slope).sqrt()
+    assert (u.x-line.center-3.8*inv).abs() < 0.0000001
+    assert (u.z-line.z+3.8*line.slope*inv).abs() < 0.0000001
+    let p = map_at(line,45.0)
+    assert (p.y-map_height_at(m,p.x,p.z)).abs() < 0.00001
+    assert map_clearance_at(m,p.x,p.z)>line.pond+0.09
+    assert map_clearance_at(m,u.x,u.z)==map_height_at(m,u.x,u.z)
+}

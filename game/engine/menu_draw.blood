@@ -1,0 +1,323 @@
+/// Non-modal ride controls and the final pass over the menu. The caller
+/// sets the current orthographic viewport using gl_overlay once per frame.
+namespace underbough
+
+priv fn ui_splits(u: Menu,r: Tableau) needs { GLDevice } {
+    let cx = r.w*0.5
+    let width = if r.narrow { 348.0 } else { 515.0 }
+    let top = r.cy-270.0
+    let left = cx-width*0.5
+    let right = left+width
+    gl_rect(0.0,0.0,r.w,r.h,UI_DEEP,0.90)
+    ui_type(u.press,"100 m splits",left,top,34.0,true,UI_PARCHMENT,1.0)
+    ui_type(u.press,"DISTANCE",left,top+57.0,13.0,false,UI_HONEY,1.0)
+    ui_end(u.press,"TIME",cx+35.0,top+57.0,13.0,false,UI_HONEY,1.0)
+    ui_end(u.press,"VS BEST",right,top+57.0,13.0,false,UI_HONEY,1.0)
+    for k in 0..std.num.min(11,u.splits.len()) {
+        let y = top+94.0+k.to_f64()*38.0
+        let now = u.splits[k]
+        let previous = if k < u.prior_splits.len() { u.prior_splits[k] } else { 0.0 }
+        let diff = now - previous
+        let have = previous > 0.0 && now > 0.0
+        let delta = if have { ui_delta(diff) } else { "-" }
+        let c = if !have { UI_MIST } else if diff > 0.0 { 0xffbaa2 } else { UI_SPRING }
+        gl_rect(left,y-19.0,width,1.0,UI_MIST,0.15)
+        ui_type(u.press,ui_distance((k+1).to_f64()*100.0),left,y,17.0,false,UI_MIST,1.0)
+        let time = if now > 0.0 { ui_time(now) } else { "-" }
+        ui_end(u.press,time,cx+35.0,y,18.0,false,UI_PARCHMENT,1.0)
+        ui_end(u.press,delta,right,y,17.0,false,c,1.0)
+    }
+}
+
+priv fn ui_hud_line(u: Menu,s: str,x: f64,y: f64,pt: f64,ink: u32,a: f64,center: bool) needs { GLDevice } {
+    let l = if center { x-0.5*ui_width(u.press,s,pt,false) } else { x }
+    ui_type(u.press,s,l+1.0,y+1.6,pt,false,0x080e0c,a*0.95)
+    ui_type(u.press,s,l,y,pt,false,ink,a)
+}
+
+priv fn ui_riding(u: Menu,r: Tableau) needs { GLDevice } {
+    if menu_confirming(u) {
+        ui_wash(u,r)
+        ui_title(u,r,"LAN RACE","Leave the race?","Riders keep moving while you decide.",r.cy-159.0)
+        let rows = ui_zones(u,r)
+        for k in 0..rows.len() { ui_rail(u,rows[k]) }
+        return
+    }
+    let a = bound(u.opacity,0.0,1.0)*(if u.pinned { 1.0 } else { bound(u.reveal,0.0,1.0) })
+    if u.stick && u.room.len() == 0 {
+        let x = u.stick_x/r.scale
+        let y = u.stick_y/r.scale
+        let rad = u.stick_radius/r.scale
+        let norm = std.f64.max(1.0,(u.stick_dx*u.stick_dx+u.stick_dy*u.stick_dy).sqrt())
+        let tx = x+u.stick_dx*rad/norm
+        let ty = y+u.stick_dy*rad/norm
+        ui_disc(u.press,x,y,rad,UI_PARCHMENT,0.10)
+        ui_disc(u.press,x,y,rad*0.098,UI_PARCHMENT,0.23)
+        ui_disc(u.press,tx,ty,rad*0.34,UI_PARCHMENT,0.24)
+    }
+    let mid = r.w*0.5
+    if u.room.len() > 0 {
+        let width = std.f64.min(600.0,r.w-46.0)
+        let extra = if u.network && !u.address.is_empty() { 34.0 } else { 0.0 }
+        ui_round(u.press,mid-width*0.5,r.h-121.0-extra,width,58.0+extra,28.0,UI_DEEP,0.85)
+        if extra != 0.0 {
+            ui_hud_line(u,"${u.address}:22471",mid,r.h-125.0,19.5,UI_HONEY,1.0,true)
+        }
+        let size = ui_fit(u.press,u.room,width-32.0,19.5,false)
+        ui_hud_line(u,u.room,mid,r.h-92.0,size,UI_PARCHMENT,1.0,true)
+        if u.network {
+            let lobby = ui_zones(u,r)
+            ui_badge(u,lobby[0],"Leave",false)
+            return
+        }
+    }
+    if a > 0.002 {
+        let distance = ui_distance(u.meters)
+        let speed = bound(u.speed*3.6+0.5,0.0,9999.0).floor().to_i32()
+        let caption = if u.trial || u.multi { ui_time(u.elapsed) } else { "$speed km/h" }
+        ui_hud_line(u,distance,36.0,40.0,22.0,UI_PARCHMENT,a,false)
+        ui_hud_line(u,caption,36.0,67.0,16.0,UI_PARCHMENT,a,false)
+        if u.multi && u.rank > 0 {
+            ui_hud_line(u,"#${u.rank}",mid,43.0,21.0,UI_HONEY,a,true)
+        } else if u.chasing {
+            let gap = ui_distance(u.ghost_lead.abs())
+            let label = if u.ghost_lead > 0.0 { "$gap behind" } else { "$gap ahead" }
+            ui_hud_line(u,label,mid,43.0,17.0,UI_HONEY,a,true)
+        } else if u.trial {
+            let width = std.f64.min(304.0,r.w-262.0)
+            gl_rect(mid-width*0.5,41.0,width,2.0,UI_PARCHMENT,a*0.6)
+            let x = mid+width*(bound(u.meters/1100.0,0.0,1.0)-0.5)
+            ui_disc(u.press,x,42.0,5.0,UI_HONEY,a)
+        }
+        let cx = r.w-116.0
+        let left = cx-11.0
+        // A camera silhouette and cut-out lens, in the same fading ink as pause.
+        ui_line(left,44.0,left,58.0,2.1,UI_PARCHMENT,a)
+        ui_line(cx+11.0,44.0,cx+11.0,58.0,2.1,UI_PARCHMENT,a)
+        ui_line(left,58.0,cx+11.0,58.0,2.1,UI_PARCHMENT,a)
+        ui_line(left,44.0,cx+11.0,44.0,2.1,UI_PARCHMENT,a)
+        ui_line(cx-5.0,41.0,cx+5.0,41.0,2.4,UI_PARCHMENT,a)
+        ui_disc(u.press,cx,51.0,4.0,UI_PARCHMENT,a)
+        let x = r.w-58.0
+        if u.network {
+            ui_line(x-9.0,39.0,x-9.0,61.0,2.4,UI_PARCHMENT,a)
+            ui_line(x-9.0,40.0,x+1.0,40.0,2.4,UI_PARCHMENT,a)
+            ui_line(x-9.0,60.0,x+1.0,60.0,2.4,UI_PARCHMENT,a)
+            ui_line(x-4.0,50.0,x+11.0,50.0,2.4,UI_PARCHMENT,a)
+            ui_arrow(x+8.0,50.0,1.0,UI_PARCHMENT,a)
+        } else {
+            gl_rect(x-7.5,40.0,4.5,20.0,UI_PARCHMENT,a)
+            gl_rect(x+3.0,40.0,4.5,20.0,UI_PARCHMENT,a)
+        }
+        if u.announce && u.tip.len() > 0 {
+            let size = ui_fit(u.press,u.tip,r.w-70.0,20.0,false)
+            ui_hud_line(u,u.tip,mid,110.0,size,UI_HONEY,a,true)
+        }
+    }
+}
+
+priv fn ui_freecam(u: Menu,r: Tableau,rows: [UiZone]) needs { GLDevice } {
+    let active = u.stick && ui_flight_slot(r,u.stick_x/r.scale,u.stick_y/r.scale) != 0
+    let visible = if active || u.pinned { 1.0 } else { 1.0-smooth(5.5,7.0,u.age) }
+    if visible <= 0.002 { return }
+    let mid = r.w*0.5
+    ui_flight_controls(u,r,visible)
+    let label = ui_name(u,u.area)
+    ui_hud_line(u,label,mid,51.0,20.0,UI_PARCHMENT,visible,true)
+    for i in 0..rows.len() {
+        let q = rows[i]
+        let focus = u.hover == q.id
+        let label_text = match q.id {
+            32 => if u.freeze { "Unfreeze" } else { "Freeze" },
+            33 => "Time of day",
+            _ => "Exit"
+        }
+        let c = if focus { UI_INK } else { UI_PARCHMENT }
+        ui_round(u.press,q.x,q.y,q.w,q.h,24.0,if focus { UI_HONEY } else { UI_DEEP },visible*0.87)
+        ui_center(u.press,label_text,q.x+0.5*q.w,q.y+0.5*q.h,16.5,false,c,visible)
+    }
+    let hint = if r.narrow { "Drag to look around" } else if device_tier() > 0 {
+        "Drag to look around. Pinch to zoom."
+    } else {
+        "WASD   Move      Q / E   Height      Shift   Fast      Drag   Look      Scroll   Zoom      F   Freeze      T   Light      Esc   Exit"
+    }
+    ui_hud_line(u,hint,mid,r.h-110.0,15.0,UI_PARCHMENT,visible,true)
+}
+
+priv fn ui_screen(u: Menu,r: Tableau) needs { GLDevice } {
+    if u.page == 1 { ui_riding(u,r)
+        return
+    }
+    let rows = ui_zones(u,r)
+    if u.page == 4 { ui_freecam(u,r,rows)
+        return
+    }
+    if u.page == 9 && u.panel == 3 {
+        ui_lan_panel(u,r,rows)
+        return
+    }
+    let report = u.page == 3 && (u.panel == 1 || u.panel == 2)
+    let book = u.page == 6 || u.page == 8
+    if report {
+        if u.panel == 2 { ui_daily_board(u,r) } else { ui_splits(u,r) }
+    } else if book {
+        ui_journal(u,r)
+    } else {
+        ui_wash(u,r)
+        match u.page {
+            0 => ui_trailhead(u,r),
+            2 => ui_pause_header(u,r),
+            3 => ui_results(u,r),
+            5 => ui_title(u,r,"PREFERENCES","Settings","Opacity applies to ride controls and prompts.",r.cy-291.0),
+            7 => ui_tailor_title(u,r),
+            9 => ui_title(u,r,"TIME AND RIVALS","Race",if u.race_trial { "First to 1,100 m wins." } else { "Go further than the other riders." },r.cy-294.0),
+            _ => ()
+        }
+    }
+    for i in 0..rows.len() {
+        let q = rows[i]
+        if report {
+            ui_badge(u,q,"Back",false)
+        } else if book {
+            ui_journal_row(u,q)
+        } else if u.page == 9 && q.id >= 51 && q.id <= 53 {
+            ui_pack(u,q)
+        } else if u.page == 7 {
+            ui_tailor(u,q)
+        } else if u.page == 5 || q.id == 31 {
+            ui_settings(u,q)
+        } else if u.page == 0 && (q.id == 26 || q.id == 20 || q.id == 13 || q.id == 22) {
+            ui_toolbar_item(u,q)
+        } else {
+            ui_rail(u,q)
+        }
+    }
+}
+
+pub fn menu_draw(u: Menu,w: i32,h: i32) needs { GLDevice } {
+    if w < 1 || h < 1 { return }
+    let r = ui_frame(w,h)
+    gl_push(0.0,0.0,0.0,0.0,0.0,0.0,r.scale)
+    ui_screen(u,r)
+    gl_pop()
+}
+
+priv fn ui_pack(u: Menu,q: UiZone) needs { GLDevice } {
+    let field = match q.id { 51 => if u.panel == 3 { "Host course" } else { "Course" }, 52 => "Rivals", _ => "Pace" }
+    let label = if q.id == 51 {
+        if u.race_trial { "Time trial" } else { "Endless" }
+    } else if q.id == 52 {
+        let n = u.racers
+        if n == 1 { "1 rider" } else { "$n riders" }
+    } else {
+        match u.race_pace { 0 => "Casual", 1 => "Standard", _ => "Fast" }
+    }
+    let y = q.y+q.h*0.5
+    let l = q.x+142.0
+    let r = q.x+q.w-22.0
+    let c = if ui_focus(u,q) { UI_HONEY } else { UI_MIST }
+    ui_field(u,q,field)
+    ui_arrow(l,y,-1.0,c,1.0)
+    ui_arrow(r,y,1.0,c,1.0)
+    ui_center(u.press,label,0.5*(l+r),y,17.5,false,UI_PARCHMENT,1.0)
+}
+
+priv fn ui_daily_board(u: Menu,r: Tableau) needs { GLDevice } {
+    let cx = r.w*0.5
+    let width = if r.narrow { 348.0 } else { 435.0 }
+    let top = r.cy-220.0
+    let left = cx-0.5*width
+    let title = if u.race_trial { "Fastest times" } else { "Longest rides" }
+    gl_rect(0.0,0.0,r.w,r.h,UI_DEEP,0.90)
+    ui_stamp(u.press,"DAILY RACE",left,top)
+    ui_type(u.press,title,left,top+51.0,35.0,true,UI_PARCHMENT,1.0)
+    ui_type(u.press,"Personal bests today",left,top+96.0,17.0,false,UI_MIST,1.0)
+    for k in 0..std.num.min(5,u.board.len()) {
+        let y = top+157.0+k.to_f64()*56.0
+        let n = k+1
+        let score = if u.race_trial { ui_time(u.board[k]) } else { ui_distance(u.board[k]) }
+        let c = if k == 0 { UI_HONEY } else { UI_PARCHMENT }
+        gl_rect(left,y-28.0,width,1.0,UI_MIST,0.18)
+        ui_type(u.press,"$n",left,y,20.0,true,c,0.87)
+        ui_end(u.press,score,left+width,y,21.0,false,c,1.0)
+    }
+}
+
+priv fn ui_flight_controls(u: Menu,r: Tableau,visible: f64) needs { GLDevice } {
+    let cx = 104.0
+    let rx = r.w-82.0
+    let cy = r.h-206.0
+    let axes: [f64;3] = [0.0;3]
+    let capture = menu_flight(u,(r.w*r.scale+0.5).to_i32(),(r.h*r.scale+0.5).to_i32(),
+                              u.mouse_x,u.mouse_y,u.stick,mut axes)
+    let active = capture && (axes[0] != 0.0 || axes[1] != 0.0)
+    let a = visible*0.73
+    ui_disc(u.press,cx,cy,71.0,UI_DEEP,0.39*a)
+    ui_disc(u.press,cx,cy,69.0,UI_PARCHMENT,0.12*a)
+    ui_arrow(cx-49.0,cy,-1.0,UI_PARCHMENT,a)
+    ui_arrow(cx+49.0,cy,1.0,UI_PARCHMENT,a)
+    for k in 0..2 {
+        let sign = if k == 0 { -1.0 } else { 1.0 }
+        let y = cy+sign*35.0
+        let selected = axes[2]*sign < 0.0
+        ui_line(cx-6.0,cy+sign*46.0,cx,cy+sign*52.0,2.1,UI_PARCHMENT,a)
+        ui_line(cx+6.0,cy+sign*46.0,cx,cy+sign*52.0,2.1,UI_PARCHMENT,a)
+        ui_disc(u.press,rx,y,28.5,if selected { UI_HONEY } else { UI_DEEP },if selected { a } else { a*0.58 })
+        let c = if selected { UI_INK } else { UI_PARCHMENT }
+        ui_line(rx,y-sign*8.0,rx,y+sign*8.0,2.2,c,a)
+        ui_line(rx-7.0,y+sign,rx,y+sign*8.0,2.2,c,a)
+        ui_line(rx+7.0,y+sign,rx,y+sign*8.0,2.2,c,a)
+    }
+    ui_disc(u.press,cx+axes[1]*36.0,cy-axes[0]*36.0,17.0,if active { UI_HONEY } else { UI_PARCHMENT },if active { a } else { a*0.52 })
+}
+
+
+priv fn ui_lan_panel(u: Menu,r: Tableau,rows: [UiZone]) needs { GLDevice } {
+    ui_wash(u,r)
+    let x = r.left
+    let y = r.cy
+    let right = x+r.wide
+    ui_title(u,r,"PRIVATE NETWORK","LAN race","Connect both devices to the same Wi-Fi.",y-310.0)
+    ui_end(u.press,"PORT 22471",right,y-310.0,14.0,false,UI_MIST,1.0)
+    let message = if !u.lan_note.is_empty() { u.lan_note.clone() } else {
+        "Enter your IPv4 to host, or the host's to join."
+    }
+    ui_type(u.press,message,x+1.0,y-180.0,ui_fit(u.press,message,r.wide,16.0,false),false,UI_HONEY,1.0)
+    let blank = u.address.is_empty()
+    let address = if blank { "192.168.1.23" } else { u.address.clone() }
+    let c = if blank { UI_MIST } else { UI_PARCHMENT }
+    ui_type(u.press,address,x+3.0,y-125.5,ui_fit(u.press,address,r.wide-86.0,25.0,false),false,c,if blank { 0.52 } else { 1.0 })
+    gl_rect(x,y-98.0,r.wide,1.5,UI_HONEY,0.68)
+    for k in 0..rows.len() {
+        let q = rows[k]
+        if q.id == 51 {
+            ui_pack(u,q)
+        } else if q.id == 58 || q.id == 59 {
+            ui_badge(u,q,if q.id == 58 { "Host" } else { "Join" },false)
+        } else if q.id == 25 {
+            ui_rail(u,q)
+        } else {
+            let active = ui_focus(u,q)
+            let ink = if active { UI_INK } else { UI_PARCHMENT }
+            let tx = q.x+q.w*0.5
+            let ty = q.y+q.h*0.5
+            if active {
+                ui_round(u.press,q.x,q.y,q.w,q.h,10.0,UI_HONEY,0.96)
+            } else if q.id != 82 {
+                ui_round(u.press,q.x,q.y,q.w,q.h,10.0,UI_MIST,0.13)
+            }
+            if q.id == 81 {
+                ui_arrow(tx-9.0,ty,-1.0,ink,1.0)
+                ui_line(tx-12.0,ty,tx+10.0,ty,2.0,ink,1.0)
+                ui_line(tx+10.0,ty-6.0,tx+10.0,ty,2.0,ink,1.0)
+            } else if q.id == 80 {
+                ui_disc(u.press,tx,ty+3.0,3.0,ink,1.0)
+            } else if q.id == 82 {
+                ui_center(u.press,"Clear",tx,ty,16.0,false,ink,1.0)
+            } else {
+                let digit = q.id-70
+                ui_center(u.press,"$digit",tx,ty,21.0,false,ink,1.0)
+            }
+        }
+    }
+}

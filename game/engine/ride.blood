@@ -1,0 +1,237 @@
+/// One rider owns the clocks, the collision horizon and the current and
+/// destination strata. Drawing, sound and the journal only consume this state.
+namespace underbough
+
+priv const HOME_RIDE: i32 = 0
+priv const ENDLESS_RIDE: i32 = 1
+priv const TRIAL_RIDE: i32 = 2
+priv const PRACTICE_RIDE: i32 = 3
+priv const DAILY_RIDE: i32 = 4
+priv const ROOM_RIDE: i32 = 5
+priv const SCOUT_RIDE: i32 = 6
+
+pub struct Ride {
+    pub kind: i32
+    pub seed: u32
+    pub map: TrailMap
+    pub lower: TrailMap
+    pub rider: [f64; 24]
+    pub clock: [f64; 6]
+    pub session: [f64; 7]
+    pub shaft: [f64; 28]
+    pub hole: Prop
+    pub falling: bool = false
+    pub rows: Vec<Prop>
+    pub near_section: i32 = -1
+    pub last_hit: i32 = -1
+    pub signal_id: i32 = 0
+    pub pop: str = ""
+    pub pop_seconds: f64 = 0.0
+    pub action_time: f64 = 0.0
+    pub solar_time: f64 = 0.0
+    pub checkpoint: bool = false
+    pub updated: bool = false
+    pub stamp_id: i32 = 0
+    pub rivals: League
+}
+
+priv fn ride_course(id: i32) -> Vec<f64> {
+    let v = Vec.filled<f64>(EPOCH,0.0)
+    v[1] = 1.0
+    v[2] = std.num.clamp(id,0,16).to_f64()
+    v
+}
+
+priv fn ride_shared(seed: u32) -> Vec<f64> {
+    let ids: [f64; 17] = [0.0; 17]
+    let n = shared_order(mut ids,seed)
+    let v = Vec.filled<f64>(EPOCH,0.0)
+    v[1] = n.to_f64()
+    for i in 0..n.to_u64() { v[2+i] = ids[i] }
+    v
+}
+
+pub fn ride_new(p: Profile, seed: u32, kind: i32, edition: i32, chosen: i32, u: Menu) -> Ride {
+    let field = kind == PRACTICE_RIDE || kind == DAILY_RIDE
+    let shared = field || kind == ROOM_RIDE
+    let trial = kind == TRIAL_RIDE || (kind == ROOM_RIDE && chosen != 0) || (field && u.race_trial)
+    let preview = kind == HOME_RIDE || kind == SCOUT_RIDE
+    let limit = if trial { 1100.0 } else { std.f64.INFINITY }
+    let plan: Vec<f64> = if trial { [] } else if preview { ride_course(chosen) }
+        else if shared { ride_shared(seed) } else { profile_plan(p,seed,-1) }
+    let m = make_map(seed,0,edition,trial,limit,0.0,plan)
+    let placeholder = make_map(seed,0,edition,trial,limit,0.0,plan)
+    let mode: [f64; 7] = [0.0; 7]
+    let _ = command(mut mode,1,0,0,0,edition,0,0)
+    if kind == SCOUT_RIDE { let _ = command(mut mode,7,0,0,0,edition,0,0) }
+    if !preview {
+        let c = if kind == ROOM_RIDE { 2 } else if kind == PRACTICE_RIDE || kind == DAILY_RIDE { 1 } else { 0 }
+        let _ = command(mut mode,2,if trial { 1 } else { 0 },c,0,edition,edition,0)
+        let _ = command(mut mode,3,0,0,0,edition,0,0)
+    }
+    let s: [f64; 24] = [0.0; 24]
+    let at = if preview { 8.0 } else { 0.0 }
+    let _ = start(mut s,if trial || shared { 0 } else { 1 },at,0.0,0.0,MIN_SPEED,limit,0.0)
+    let clock: [f64; 6] = [0.0; 6]
+    let _ = reset_clock(mut clock,if trial { 1100.0 } else { 0.0 })
+    let slots = if field { u.racers } else { 0 }
+    Ride {
+        kind, seed, map: move m, lower: move placeholder, session: mode, rider: s, clock,
+        shaft: [0.0; 28], rows: [], rivals: league_level(seed,slots,trial,u.race_pace),
+        hole: Prop { kind: MOUTH, index: 0, z: 0.0, x: 0.0, radius: 1.0, length: 1.0 },
+    }
+}
+
+priv fn ride_tip(mut r: Ride, text: str) {
+    r.pop = text.clone()
+    r.pop_seconds = 3.2
+}
+
+/// Enter a shaft at the substep crossing, so no road beyond the open
+/// aperture is credited. Render and simulation share the chosen lower seed.
+priv fn ride_through(mut r: Ride, p: Prop, t: f64, start_z: f64, start_x: f64) {
+    let z = mix(start_z,r.rider[Z],t)
+    let x = mix(start_x,r.rider[X],t)
+    let _ = progress(mut r.clock,2,r.rider[Z]-z,0.0)
+    r.rider[Z] = z
+    r.rider[X] = x
+    r.hole = p
+    r.falling = true
+    r.lower = dive_map(r.map,p,r.clock[0])
+    dive_start(mut r.shaft,r.map,p,z,x,r.rider[VX],r.rider[SPEED],r.rider[ROLL])
+    r.signal_id = MOUTH
+}
+
+priv fn ride_collide(mut r: Ride, z: f64, x: f64, airborne_before: bool) {
+    if r.rider[HOP] > 0.0 { return }
+    let n = (r.rider[Z]/SECTION).floor().to_i32()
+    if n != r.near_section {
+        r.near_section = n
+        r.rows = contact_rows(r.map,(n-1).to_f64()*SECTION,(n+2).to_f64()*SECTION)
+    }
+    for i in 0..r.rows.len() {
+        let p = r.rows[i]
+        if r.rider[Z] < p.z-p.length { break }
+        if z > p.z+p.length || p.index.to_i32() == r.last_hit { continue }
+        let t = intersect(p.kind,p.z,p.x,p.radius,p.length,z,x,r.rider[Z],r.rider[X],airborne_before)
+        if t < 0.0 { continue }
+        r.last_hit = p.index.to_i32()
+        if p.kind == MOUTH {
+            let from_z = if airborne_before { r.rider[Z] } else { z }
+            let from_x = if airborne_before { r.rider[X] } else { x }
+            ride_through(mut r,p,t,from_z,from_x)
+            break
+        }
+        if r.map.trial || r.kind == ROOM_RIDE || r.rivals.count > 0 {
+            let _ = hit(mut r.rider,p.kind,1.0,0.0,0.0)
+        } else {
+            let id = map_biome(r.map,p.z).to_u32()
+            let _ = material(mut r.rider,r.map.recipe,id,p.kind)
+        }
+        if p.kind == LEAF { let _ = progress(mut r.clock,3,0.0,0.0) }
+        r.signal_id = p.kind
+    }
+}
+
+priv fn ride_descend(mut r: Ride, dt: f64, steer: f64, gas: f64) -> bool {
+    let before = r.shaft[2]
+    let _ = fall(mut r.shaft,dt,steer,gas)
+    let _ = progress(mut r.clock,1,r.shaft[2]-before,dt)
+    let height = r.shaft[15]+map_point(r.lower,r.shaft[24],r.shaft[25]).y+RADIUS
+    if land(mut r.shaft,height) != 1 { return false }
+    let z = r.shaft[24]
+    let _ = progress(mut r.clock,4,z,0.0)
+    std.mem.swap(mut r.map,mut r.lower)
+    r.map.limit = r.clock[5]
+    let _ = start(mut r.rider,if r.map.trial || r.kind == ROOM_RIDE || r.rivals.count > 0 { 0 } else { 1 },z,r.shaft[25],
+        r.shaft[3],r.shaft[26],r.map.limit,r.shaft[18])
+    r.falling = false
+    r.near_section = -1
+    r.last_hit = -1
+    r.signal_id = 5
+    true
+}
+
+priv fn ride_visit(mut r: Ride, mut p: Profile, before: f64, flags: i32) {
+    let q = map_sites(r.map,r.rider[Z])
+    let signals = encounter(q.flags,before,r.rider[Z],q.z,flags)
+    if signals & 1 == 0 { return }
+    let i = q.id.to_u64()
+    let mark_id: u32 = 1 << q.variant.to_u32()
+    let key = q.id*3+q.variant
+    if p.marks[i] & mark_id == 0 {
+        p.marks[i] |= mark_id
+        r.checkpoint = true
+        r.updated = true
+        let paint: u32 = 1 << q.id.to_u32()
+        if award(q.id.to_u32(),p.marks[i],2,if p.enamels & paint != 0 { 1 } else { 0 }) >= 0 {
+            p.enamels |= paint
+            let name = glaze_name(q.id+6)
+            ride_tip(mut r,"$name unlocked")
+            return
+        }
+    }
+    ride_tip(mut r,landmark_title(key))
+}
+
+priv fn ride_step(mut r: Ride, mut p: Profile, dt: f64, steer: f64, gas: f64) {
+    let z = r.rider[Z]
+    let x = r.rider[X]
+    let before = r.rider[TIME]
+    let lifted = r.rider[HOP] > 0.0
+    let axis = map_axis(r.map,z,steer,r.rider[SPEED],r.rider[HOP])
+    if r.map.trial || r.kind == ROOM_RIDE || r.rivals.count > 0 {
+        let _ = race(mut r.rider,dt.to_f32(),axis.to_f32(),gas.to_f32())
+    } else {
+        let _ = map_explore(r.map,mut r.rider,dt,axis,gas)
+    }
+    let _ = progress(mut r.clock,0,r.rider[Z]-z,r.rider[TIME]-before)
+    if r.rider[COMPLETE] == 0.0 { ride_collide(mut r,z,x,lifted) }
+    let bits = drain(mut r.rider)
+    if r.kind == ENDLESS_RIDE {
+        let id = map_biome(r.map,z)
+        let result = profile_gain(mut p,id,r.rider[Z]-z)
+        if result >= 2 { r.checkpoint = true }
+        ride_visit(mut r,mut p,z,bits)
+        if result == 3 {
+            if p.book[2] != 0.0 {
+                profile_extend(p,mut r.map.plan,r.map.offset+r.rider[Z],r.seed)
+                if r.falling { r.lower.plan = r.map.plan.clone() }
+                r.stamp_id += 1
+            }
+            let name = biome_name(p.book[0].to_i32()-1)
+            ride_tip(mut r,"$name unlocked")
+            r.updated = true
+        }
+    }
+    if bits & 1 != 0 && !r.falling { r.signal_id = 5 }
+    if !lifted && r.rider[HOP] > 0.0 && r.signal_id == 0 { r.signal_id = 6 }
+    if bits & 2 != 0 {
+        let _ = command(mut r.session,6,0,0,0,3,0,0)
+        r.signal_id = 7
+    }
+}
+
+pub fn ride_tick(mut r: Ride, mut p: Profile, mut log: RaceLog, elapsed: f64, steer: f64, gas: f64) {
+    let steps: [f64; 30] = [0.0; 30]
+    let n = slices(r.session,mut steps,elapsed)
+    if n <= 0 { return }
+    for i in 0..n.to_u64() {
+        if r.session[0] != PLAYING.to_f64() { break }
+        let dt = steps[i]
+        if r.falling {
+            if ride_descend(mut r,dt,steer,gas) && r.kind == TRIAL_RIDE {
+                race_log_layer(mut log,r.map.seed)
+            }
+        } else { ride_step(mut r,mut p,dt,steer,gas) }
+        if r.kind == TRIAL_RIDE {
+            race_log_tick(mut log,r.clock[1],r.clock[0],r.rider[X],r.rider[HOP],r.map.depth,r.falling,r.rider[Z])
+        }
+    }
+    if r.rivals.count > 0 {
+        league_tick(mut r.rivals,r.map,elapsed,r.clock[1],r.clock[0],r.rider[COMPLETE] != 0.0)
+    }
+    r.pop_seconds = std.f64.max(0.0,r.pop_seconds-elapsed)
+    r.action_time += elapsed
+    r.solar_time += elapsed
+}

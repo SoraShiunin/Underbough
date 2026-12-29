@@ -1,0 +1,1750 @@
+/// Section landmarks. Build in trail space, then fit a seeded frame once.
+/// The near and distant cuts share their supports and major silhouettes.
+namespace underbough
+
+priv fn lm_lod(near: bool, high: u64, low: u64) -> u64 {
+    if near { high } else { low }
+}
+
+priv fn lm_side(i: u64) -> f64 {
+    if i%2 == 0 { -1.0 } else { 1.0 }
+}
+
+priv fn lm_shift(p: Point, x: f64, y: f64, z: f64) -> Point {
+    pt(p.x+x,p.y+y,p.z+z)
+}
+
+priv fn lm_radial(p: Point, a: f64, r: f64, h: f64) -> Point {
+    lm_shift(p,r*a.cos(),h,r*a.sin())
+}
+
+priv fn lm_dot(mut v: Vec<f32>, a: Point, w: f64, h: f64, d: f64, c: u32, near: bool) {
+    globe(mut v,a,pt(w,h,d),lm_lod(near,10,5),lm_lod(near,6,3),c)
+}
+
+priv fn lm_staff(mut v: Vec<f32>, a: Point, b: Point, r: f64, c: u32, near: bool) {
+    limb(mut v,a,b,r,r,lm_lod(near,7,4),c)
+}
+
+/// Grow a tuft, fern crown, flower or sea anemone around a common calyx.
+priv fn lm_rosette(mut v: Vec<f32>, p: Point, width: f64, height: f64, c: u32, accent: u32, near: bool) {
+    let count = lm_lod(near,21,7)
+    for i in 0..count {
+        let q = i.to_f64()
+        let t = q/count.to_f64()
+        let a = q*2.39996
+        let tip = lm_radial(p,a,width*(1.0-0.8*t),height*(0.14+0.87*t+0.08*(q*3.0).sin()))
+        plume(mut v,p,tip,width*(0.22+0.08*t),height*0.25,blend_rgb(c,accent,t))
+    }
+}
+
+/// Strata drift together. Taper toward the crown, breaking the skyline with
+/// a common set of vertical joints shared by every layer of the rock.
+priv fn lm_tor(mut v: Vec<f32>, center: Point, w: f64, d: f64, top: f64, lean: f64, base: u32, cap: u32, near: bool) {
+    let count = lm_lod(near,17,8)
+    let rows = lm_lod(near,11,4)
+    let phase = center.z*0.33+center.x*0.8
+    let low: [Point; 18] = [pt(0.0,0.0,0.0); 18]
+    let high: [Point; 18] = [pt(0.0,0.0,0.0); 18]
+    for j in 0..=rows {
+        let t = j.to_f64()/rows.to_f64()
+        let size = 1.0-0.34*t+0.082*(t*18.0+phase).cos()
+        let rim = if j == rows { 0.9 } else { 1.0 }
+        let pigment = if j == rows { cap } else { tint(base,0.82+t*0.26+0.10*(j.to_f64()*2.2+phase).cos()) }
+        for i in 0..count {
+            let a = TAU*i.to_f64()/count.to_f64()+phase
+            let wave = 0.063*(3.0*a+t).sin()+0.062*(a*7.0+phase).cos()
+            let r = size*rim*(1.0+wave)
+            let y = mix(-4.1,top,t)+t*(0.34*(2.0*a).sin()+0.22*(5.0*a).cos())
+            high[i] = lm_shift(center,w*r*a.cos()+t*lean,y,-d*r*a.sin())
+        }
+        if j>0 {
+            for i in 0..count {
+                let k = (i+1)%count
+                let color = tint(pigment,0.94+0.08*(i.to_f64()*3.32).sin())
+                quad(mut v,low[i],low[k],high[k],high[i],color)
+                if j == rows {
+                    tri(mut v,high[i],high[k],lm_shift(center,lean,top+0.13,0.0),cap)
+                }
+            }
+        }
+        low = high
+    }
+}
+
+/// A flared base with woody buttresses that spread in the running direction.
+priv fn lm_stump(mut v: Vec<f32>, p: Point, foot: Point, width: f64, bark: u32, near: bool) {
+    let mid = lm_shift(lerp3(foot,p,0.49),width*0.31,0.0,-0.6)
+    limb(mut v,foot,mid,width*1.6,width*0.92,lm_lod(near,15,7),tint(bark,0.83))
+    limb(mut v,mid,p,width,width*0.75,lm_lod(near,15,7),bark)
+    let count = lm_lod(near,9,4)
+    for i in 0..count {
+        let a = i.to_f64()*TAU/count.to_f64()
+        let root = lm_shift(foot,width*1.82*a.cos(),0.55,width*2.67*a.sin())
+        let knee = lm_shift(lerp3(mid,root,0.49),0.17,0.92,0.37)
+        limb(mut v,mid,knee,width*0.31,width*0.36,5,tint(bark,0.84+0.1*a.sin()))
+        limb(mut v,knee,root,width*0.36,width*0.19,5,bark)
+    }
+}
+
+priv fn lm_canopy(mut v: Vec<f32>, p: Point, size: f64, dark: u32, gold: u32, near: bool) {
+    lm_dot(mut v,p,size*0.81,size*0.33,size*0.76,dark,near)
+    let count = lm_lod(near,11,4)
+    for i in 0..count {
+        let k = i.to_f64()
+        let a = k*2.39996
+        let r = size*(0.38+0.063*(k*2.6).cos())
+        let t = k/count.to_f64()
+        let q = lm_radial(p,a,size*(0.8-t*0.48),size*(0.08+0.25*t))
+        let color = blend_rgb(dark,gold,0.32+t*0.68)
+        globe(mut v,q,pt(r,r*0.66,r),lm_lod(near,7,4),lm_lod(near,4,2),color)
+        if near {
+            for j in 0..6 {
+                let b = a+j.to_f64()*1.04
+                plume(mut v,lm_radial(q,b,r*0.54,0.0),lm_radial(q,b,r*1.41,-0.23*r),r*0.26,r*0.26,tint(color,1.08+0.19*b.sin()))
+            }
+        }
+    }
+}
+
+priv fn lm_bark(mut v: Vec<f32>, a: Point, b: Point, radius: f64, c: u32, near: bool) {
+    limb(mut v,a,b,radius,radius*0.67,lm_lod(near,12,6),c)
+    if near {
+        let dir = minus(b,a)
+        let axis = unit3(cross3(dir,pt(0.0,0.0,1.0)))
+        for i in 1..8 {
+            let t = i.to_f64()/9.0
+            let r = radius*(1.0-0.33*t)
+            let p = lm_shift(lerp3(a,b,t),0.0,0.0,-r)
+            let start = plus(p,times(axis,r*0.38*lm_side(i)))
+            let end = minus(p,times(axis,r*(0.35+0.32*(t*23.0).cos())*lm_side(i)))
+            limb(mut v,start,end,r*0.055,r*0.044,4,0x645749)
+        }
+    }
+}
+
+priv fn lm_spike(mut v: Vec<f32>, root: Point, end: Point, r: f64, c: u32, near: bool) {
+    let neck = lerp3(root,end,0.75)
+    let n = lm_lod(near,7,4)
+    limb(mut v,root,neck,r*0.86,r,n,c)
+    limb(mut v,neck,end,r,0.005,n,tint(c,1.24))
+}
+
+priv fn lm_moth(mut v: Vec<f32>, core: Point, r: f64, color: u32, near: bool) {
+    for s in 0..2 {
+        let d = lm_side(s)*r
+        let n = lm_lod(near,20,7)
+        let last = core
+        for i in 0..=n {
+            let a = i.to_f64()*TAU/n.to_f64()
+            let x = 0.91+0.87*a.cos()+0.22*(a*3.0).cos()
+            let y = a.sin()*(0.9+0.34*(2.0*a-1.1).cos())
+            let tip = lm_shift(core,x*d,y*r,-0.33*x*r)
+            if i>0 {
+                let rim = tint(color,0.87+0.18*(a*5.0).sin())
+                tri(mut v,core,last,tip,rim)
+                if near { lm_staff(mut v,last,tip,r*0.035,0x5a413f,false) }
+            }
+            last = tip
+        }
+        if near {
+            let mark = lm_shift(core,1.03*d,0.35*r,-0.36*r)
+            lm_dot(mut v,mark,r*0.29,r*0.27,r*0.08,0xffd57a,false)
+            lm_dot(mut v,lm_shift(mark,0.0,0.0,-0.04*r),r*0.17,r*0.16,r*0.079,0x3f3345,false)
+            limb(mut v,core,lm_shift(core,d*0.42,r*1.23,-0.27*r),r*0.028,r*0.012,4,0xd4a15b)
+        }
+    }
+    lm_dot(mut v,core,r*0.15,r*0.88,r*0.14,0x795332,near)
+}
+
+priv fn lm_window(i: u64, j: u64, n: u64, d: u64) -> bool {
+    let a = i.to_f64()/n.to_f64()
+    let b = j.to_f64()/d.to_f64()
+    (a>=0.375 && a<0.57 && b>=0.24 && b<0.48) ||
+    (a>=0.125 && a<0.25 && b>=0.48 && b<0.76) ||
+    (a>=0.69 && a<0.82 && b>=0.4 && b<0.61) ||
+    (a>=0.49 && a<0.62 && b>=0.66 && b<0.84)
+}
+
+priv fn lm_log_point(i: u64, j: u64, n: u64, d: u64, extra: f64) -> Point {
+    let a = (i.to_f64()/n.to_f64()-0.5)*4.27+TAU*0.25
+    let t = j.to_f64()/d.to_f64()
+    let lip = 0.81*(a*11.0).sin()+0.53*(a*4.0).cos()+0.44*(a*23.0).sin()
+    let z = -12.0+25.0*t+lip*(1.0-2.0*t)+0.25*(t*24.0+a*9.0).sin()
+    let r = 9.74+0.26*(a*5.0+t*4.0).sin()+0.21*(7.0*a-8.0*t).cos()-0.26*t+extra
+    pt(r*a.cos(),if i == 0 || i == n { -4.1 } else { 4.4+r*a.sin() },z)
+}
+
+/// Both sides of the timber are open to light at the same four windows.
+/// Radial end grain closes the window edges rather than covering the opening.
+priv fn lm_lantern(mut v: Vec<f32>, near: bool) {
+    let n = lm_lod(near,36,16)
+    let d = lm_lod(near,12,7)
+    for i in 0..n {
+        for j in 0..d {
+            if lm_window(i,j,n,d) { continue }
+            let a = lm_log_point(i,j,n,d,0.0)
+            let b = lm_log_point(i+1,j,n,d,0.0)
+            let c = lm_log_point(i+1,j+1,n,d,0.0)
+            let e = lm_log_point(i,j+1,n,d,0.0)
+            let aa = lm_log_point(i,j,n,d,1.58)
+            let bb = lm_log_point(i+1,j,n,d,1.58)
+            let cc = lm_log_point(i+1,j+1,n,d,1.58)
+            let ee = lm_log_point(i,j+1,n,d,1.58)
+            let warmth = 0.89+0.14*(i.to_f64()*2.9+j.to_f64()*0.43).cos()
+            quad(mut v,a,e,c,b,tint(0x865037,warmth))
+            quad(mut v,aa,bb,cc,ee,tint(if aa.y>14.1 { 0x688034 } else { 0x723e2a },warmth))
+            if j == 0 || lm_window(i,j-1,n,d) {
+                quad(mut v,a,b,bb,aa,tint(0xe79852,warmth))
+                if near {
+                    let k = lerp3(a,aa,0.44)
+                    let l = lerp3(b,bb,0.44)
+                    lm_staff(mut v,k,l,0.07,0x9c5c33,false)
+                }
+            }
+            if j+1 == d || lm_window(i,j+1,n,d) { quad(mut v,e,ee,cc,c,0xb16937) }
+            if i>0 && lm_window(i-1,j,n,d) { quad(mut v,a,aa,ee,e,0x985e38) }
+            if i+1<n && lm_window(i+1,j,n,d) { quad(mut v,b,c,cc,bb,0xcd8953) }
+            if near && a.y>0.0 && a.y<7.4 && (3*j+i)%5 == 0 {
+                let bracket = lm_shift(a,-sign(a.x)*0.43,0.0,0.0)
+                lm_dot(mut v,bracket,1.03,0.19,0.87,0xcb9153,true)
+                lm_rosette(mut v,bracket,0.85,1.12,0x406225,0xb2ca48,false)
+            }
+        }
+    }
+}
+
+priv fn lm_scar(mut v: Vec<f32>, near: bool, wet: bool) {
+    let n = lm_lod(near,38,16)
+    let center = pt(15.7,0.0,0.0)
+    let bark: u32 = if wet { 0x6c6545 } else { 0x964729 }
+    let low: [Point; 7] = [center; 7]
+    let shades: [u32; 6] = [tint(bark,0.73),bark,tint(bark,0.88),0xd29054,0x43281c,0x291e1a]
+    for i in 0..=n {
+        let a = 4.48+5.43*i.to_f64()/n.to_f64()
+        let top = 14.0+4.7*(3.0*a).sin()+1.4*(6.0*a).cos()+2.4*(17.0*a).sin()+1.7*(i.to_f64()*11.0).cos()
+        let w = 5.8*(1.0+0.071*(i.to_f64()*2.99).cos())
+        let row: [Point; 7] = [lm_radial(center,a,7.13,-4.5),lm_radial(center,a,w*1.11,4.6),
+          lm_radial(center,a,w,top*0.68),lm_radial(center,a,w*0.98,top),
+          lm_radial(center,a,4.79,top-0.35),lm_radial(center,a,4.18,top-1.0),lm_radial(center,a,3.8,-2.62)]
+        if i>0 {
+            for j in 0..6 {
+                quad(mut v,low[j],low[j+1],row[j+1],row[j],tint(shades[j],0.88+0.2*(2.99*i.to_f64()).cos()))
+            }
+            if near {
+                limb(mut v,row[2],lm_radial(center,a,w+0.21,top+1.6),0.29,0.013,5,0xbf8043)
+                if i%4 == 1 { lm_rosette(mut v,row[1],1.85,2.4,0x456127,0x98b748,true) }
+            }
+        }
+        low = row
+    }
+    for i in 0..6 {
+        let a = 4.59+i.to_f64()*0.89
+        let toe = lm_radial(center,a,9.12,-4.5)
+        let bend = lm_radial(center,a+0.18,7.4,1.6)
+        limb(mut v,toe,bend,1.1,1.64,8,tint(bark,0.8))
+        limb(mut v,bend,lm_radial(center,a,4.9,6.1),1.72,0.81,8,bark)
+    }
+    if wet {
+        let end = pt(1.8,12.7,-1.7)
+        limb(mut v,pt(11.9,8.4,0.0),end,1.21,0.51,9,bark)
+        lm_canopy(mut v,end,6.05,0x52773b,0xabc968,near)
+    } else {
+        let tip = pt(13.8,25.0,0.5)
+        limb(mut v,pt(18.9,6.3,1.41),tip,1.92,0.31,9,bark)
+        lm_canopy(mut v,tip,5.2,0x3e6125,0x99a945,near)
+    }
+}
+
+priv fn lm_cradle(mut v: Vec<f32>, near: bool, tangled: bool) {
+    for s in 0..2 {
+        let x = lm_side(s)
+        let bark: u32 = if tangled { 0x785736 } else { 0x863e26 }
+        let fork = pt(11.2*x,8.9,-2.0*x)
+        let arch = pt(5.5*x,11.4,0.4*x)
+        let cap = pt(-4.6*x,12.8,-1.7*x)
+        lm_stump(mut v,fork,pt(13.3*x,-4.0,-2.0*x),2.96,bark,near)
+        limb(mut v,fork,arch,1.96,1.4,9,bark)
+        limb(mut v,arch,cap,1.41,0.36,9,bark)
+        let tip = pt(10.0*x,23.2+1.6*x,2.0*x)
+        limb(mut v,fork,tip,2.17,0.92,10,tint(bark,1.12))
+        lm_canopy(mut v,tip,6.25,0x365735,0x93aa48,near)
+        lm_canopy(mut v,cap,3.62,0x52682b,0xc0c550,near)
+        if near {
+            for j in 0..8 {
+                let a = j.to_f64()*0.125
+                let stem = lm_shift(lerp3(arch,cap,a),0.0,0.47,0.0)
+                lm_rosette(mut v,stem,1.13,1.08+0.51*(a*35.0).cos(),0x355d2d,0xc2cc42,false)
+                if tangled {
+                    let low = lm_shift(stem,0.24,-3.0-0.7*(a*41.0).cos(),-0.16)
+                    limb(mut v,stem,low,0.11,0.037,4,0x687638)
+                }
+            }
+        }
+    }
+}
+
+priv fn lm_falls(mut v: Vec<f32>, near: bool, ice: bool) {
+    let dark: u32 = if ice { 0x627d97 } else { 0x595c40 }
+    let crest: u32 = if ice { 0xe7f4ff } else { 0x7d913d }
+    let surface: u32 = if ice { 0x9fdaef } else { 0x66b2b5 }
+    for i in 0..3 {
+        let k = i.to_f64()
+        let x = 12.35+k*3.06
+        let y = 4.0+k*5.4
+        lm_tor(mut v,pt(x,0.0,1.0),3.76,6.13,y,0.8,dark,crest,near)
+        let n = lm_lod(near,14,5)
+        for j in 0..n {
+            let t = j.to_f64()/n.to_f64()
+            let z = -1.65+t*5.57
+            let a = pt(x-1.18,y+0.65,z)
+            let b = pt(x-2.25,y+0.42+0.21*(t*17.0).cos(),z-0.2)
+            let c = pt(x-4.18,y-5.0,z-0.94)
+            let dz = 5.69/n.to_f64()
+            let hue = blend_rgb(surface,0xf5ffff,0.52+0.41*(t*53.0).cos())
+            quad(mut v,a,b,lm_shift(b,0.0,0.0,dz),lm_shift(a,0.0,0.0,dz),surface)
+            quad(mut v,b,c,lm_shift(c,0.0,0.0,dz),lm_shift(b,0.0,0.0,dz),hue)
+            if ice {
+                lm_spike(mut v,b,lm_shift(b,-0.27,-3.0-1.94*(t*11.0).cos(),0.05),0.28,0xc6f3ff,near)
+            } else if near {
+                lm_dot(mut v,lm_shift(c,0.0,0.68,0.0),0.67,0.39,0.46,0xd9f7f2,false)
+                if j%5 == 0 { lm_rosette(mut v,lm_shift(a,0.0,-0.38,1.82),1.23,1.56,0x476634,0xb9c541,true) }
+            }
+        }
+    }
+    if ice {
+        let a = pt(-12.0,0.0,3.0)
+        lm_tor(mut v,a,4.65,5.3,15.2,0.7,dark,crest,near)
+        for k in 0..4 {
+            let mid = pt(0.0,14.4+k.to_f64()*0.78,2.7)
+            slab(mut v,mid,pt(15.7,0.42,3.0),0.1,blend_rgb(surface,crest,k.to_f64()/3.0))
+        }
+        for i in 0..lm_lod(near,31,9) {
+            let n = lm_lod(near,31,9)
+            let x = -10.0+20.0*i.to_f64()/n.to_f64()
+            let at = pt(x,14.77,-0.23-0.1*x)
+            lm_spike(mut v,at,lm_shift(at,0.14,-3.53+2.42*(x*3.48).cos(),0.13),0.39,0xbbe8ff,near)
+        }
+    }
+}
+
+priv fn lm_ferns(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant == 0 {
+        lm_falls(mut v,near,false)
+    } else if variant == 1 {
+        for i in 0..3 {
+            let side = -lm_side(i)
+            let scale = 1.03-0.18*i.to_f64()
+            let z = -3.0+5.5*i.to_f64()
+            let neck = pt(10.4*side,7.2+9.0*scale,z)
+            let bend = pt(12.1*side,7.0*scale,z-0.6)
+            limb(mut v,pt(12.4*side,-4.3,z),bend,1.29,0.91,9,0x446132)
+            limb(mut v,bend,neck,0.92,0.72,9,0x75943e)
+            let n = lm_lod(near,29,12)
+            let last = neck
+            for j in 1..=n {
+                let t = j.to_f64()/n.to_f64()
+                let a = t*8.15
+                let r = (1.0-0.93*t)*5.84*scale
+                let q = lm_shift(neck,side*(r*a.cos()-5.84*scale),r*a.sin(),1.2*t)
+                let w = (0.74-0.49*t)*scale
+                limb(mut v,last,q,w+0.1,w,lm_lod(near,8,4),blend_rgb(0x7a9b39,0xe4c852,t))
+                if near || j%3 == 0 {
+                    for s in 0..2 {
+                        let tip = lm_shift(q,side*a.cos()*1.23,a.sin()*1.27,lm_side(s)*(2.6-1.6*t))
+                        plume(mut v,q,tip,w*0.74,0.52,if s==0 { 0x748e26 } else { 0xb9c430 })
+                    }
+                }
+                last = q
+            }
+            lm_dot(mut v,last,0.54,0.49,0.48,0xb9d052,near)
+        }
+    } else {
+        for j in 0..4 {
+            let s = lm_side(j)
+            let z = j.to_f64()*4.6-6.0
+            let y = 7.5+3.46*j.to_f64()
+            lm_tor(mut v,pt(13.8*s,0.0,z),4.3,4.36,y,-1.97*s,0x66644d,0x769835,near)
+            for i in 0..lm_lod(near,11,3) {
+                let a = i.to_f64()*2.36
+                let q = pt((11.78+a.cos()*1.91)*s,y-0.22,z+a.sin()*2.35)
+                lm_rosette(mut v,q,1.71+0.63*a.cos(),3.67+a.sin(),0x315639,if j%2==0 { 0xc3ca41 } else { 0xef9871 },near)
+            }
+        }
+    }
+}
+
+priv fn lm_birch(mut v: Vec<f32>, variant: i32, near: bool) {
+    for s in 0..2 {
+        let d = lm_side(s)
+        let z = 4.0*d
+        let toe = pt(12.6*d,-4.32,z)
+        let joint = pt(12.4*d,5.67,z)
+        let neck = pt(10.0*d,11.0,z)
+        let elbow = pt(6.0*d,16.0,z+0.4)
+        let end = pt(-2.0*d,18.3+2.2*d,z)
+        lm_bark(mut v,toe,joint,2.67,0xb6aea1,near)
+        lm_bark(mut v,joint,neck,1.94,0xeee7d9,near)
+        lm_bark(mut v,neck,elbow,1.31,0xf2eee6,near)
+        lm_bark(mut v,elbow,end,0.87,0xf2eee6,near)
+        for k in 0..3 {
+            let f = k.to_f64()
+            let origin = lerp3(elbow,end,f*0.49)
+            let tip = lm_shift(origin,2.38*(f*3.0).cos(),2.26+1.31*(f*0.78).sin(),4.8*(f*3.0+1.6).sin())
+            limb(mut v,origin,tip,0.39,0.09,6,0xcac0a2)
+            lm_canopy(mut v,tip,3.8+0.76*f.cos(),0x839638,if k==1 { 0xbcd642 } else { 0xf7cb43 },near)
+            if variant == 0 {
+                let pendant = lm_shift(tip,-0.23*d,-4.78,-1.7)
+                lm_staff(mut v,tip,pendant,0.07,0x76623a,false)
+                for j in 0..2 {
+                    let start = lm_shift(pendant,0.32*lm_side(j),-1.08,-0.21)
+                    limb(mut v,pendant,start,0.18,0.27,6,0xd69231)
+                    lm_dot(mut v,start,0.27,0.42,0.27,0xecad34,false)
+                }
+            } else if variant == 1 {
+                let perch = lm_shift(lerp3(joint,neck,f*0.41),-0.8*d,-0.41,-1.48)
+                lm_moth(mut v,perch,0.91+0.54*f.sin(),if k==2 { 0xfaa03d } else { 0xe7dbae },near)
+            } else {
+                // A curling strip has cream outer bark and a cinnamon lining.
+                let anchor = lm_shift(lerp3(joint,neck,f*0.49),-0.62*d,0.71,-1.2)
+                let n = lm_lod(near,26,9)
+                let prev = anchor
+                let l = lm_shift(prev,-0.96*d,0.0,0.0)
+                for j in 1..=n {
+                    let t = j.to_f64()/n.to_f64()
+                    let a = 7.24*t
+                    let q = lm_shift(anchor,0.9*a.sin(),-4.1*t-1.06*a.sin(),1.7*(a.cos()-1.0))
+                    let side = lm_shift(q,-0.94*d,0.45*a.sin(),0.39*a.sin())
+                    quad(mut v,prev,l,side,q,if a.cos()>-0.1 { 0xf6eac5 } else { 0xc07d4f })
+                    if near { lm_staff(mut v,side,q,0.027,0x7d5639,false) }
+                    prev = q
+                    l = side
+                }
+            }
+        }
+    }
+}
+
+priv fn lm_fox(mut v: Vec<f32>, near: bool) {
+    lm_tor(mut v,pt(16.0,0.0,0.0),7.04,7.88,6.81,-0.52,0x6e6057,0x80563c,near)
+    let head = pt(13.9,10.05,-1.87)
+    lm_dot(mut v,pt(16.7,9.12,1.02),5.41,3.57,4.13,0xbc5b2c,near)
+    lm_dot(mut v,head,3.54,2.81,2.71,0xce662f,near)
+    for k in 0..2 {
+        let s = lm_side(k)
+        let ear = lm_shift(head,1.73*s,1.68,0.0)
+        lm_spike(mut v,ear,lm_shift(ear,0.58*s,2.96,0.14),1.1,0x783c28,near)
+        let eye = lm_shift(head,1.46*s,0.23,-2.46)
+        lm_dot(mut v,eye,0.62,0.13,0.16,0x432720,near)
+        lm_dot(mut v,lm_shift(head,0.95*s,-0.83,-2.15),1.3,1.19,1.06,0xf8d49c,near)
+    }
+    lm_dot(mut v,lm_shift(head,0.0,-0.62,-3.04),0.52,0.39,0.43,0x3e2e2b,near)
+    let last = pt(21.3,8.52,1.64)
+    for j in 1..=9 {
+        let a = j.to_f64()*0.32
+        let q = pt(16.71+5.1*a.cos(),8.03+0.47*a.cos(),1.64-5.78*a.sin())
+        let w = 1.24+0.46*(1.37*a).sin()
+        lm_dot(mut v,lerp3(last,q,0.5),w,w*0.8,w,if j<7 { 0xa94420 } else { 0xf3cb8b },near)
+        last = q
+    }
+    if near {
+        for j in 0..45 {
+            let a = j.to_f64()*2.4
+            let q = pt(16.7+4.41*a.cos(),11.11+0.37*(3.0*a).sin(),1.0+2.2*a.sin())
+            plume(mut v,q,lm_shift(q,1.41*a.cos(),0.11,1.27*a.sin()),0.81,0.13,if j%3==0 { 0xf7ac34 } else { 0xe65518 })
+        }
+    }
+}
+
+priv fn lm_autumn(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant == 2 {
+        lm_fox(mut v,near)
+        return
+    }
+    let base = pt(13.65,11.7,-1.2)
+    lm_stump(mut v,base,pt(13.32,-4.2,-0.4),3.12,0x73402b,near)
+    let boughs: [Point; 7] = [pt(-5.0,15.0,2.0),pt(1.0,17.0,-6.0),pt(4.0,20.0,1.0),
+       pt(13.0,22.0,-1.0),pt(14.0,14.0,-9.0),pt(11.0,18.0,8.0),pt(18.0,16.0,2.0)]
+    let high: [u32; 3] = [0xff8822,0xf54218,0xffbb29]
+    let last = base
+    for i in 0..7 {
+        let t = i.to_f64()
+        let tip = if variant==0 { boughs[i] } else { pt(12.33-3.98*t,16.85+1.54*(1.27*t).sin(),2.41*t.cos()) }
+        let start = if variant==0 { base } else { last }
+        let bend = lm_shift(lerp3(start,tip,0.5),0.71,-0.96,0.81)
+        limb(mut v,start,bend,1.39,1.04,8,0x6e3428)
+        limb(mut v,bend,tip,1.08,0.81,9,0x8f4c27)
+        let hue = high[i%3]
+        if variant==1 {
+            let end = lm_shift(tip,0.4,3.61,1.44)
+            limb(mut v,tip,end,0.62,0.18,6,0x753827)
+            lm_canopy(mut v,end,4.91,0x912421,hue,near)
+            let hub = lm_shift(tip,0.42,-2.66+0.45*t.sin(),-1.23)
+            lm_staff(mut v,tip,hub,0.14,0x713925,false)
+            for s in 0..2 {
+                let wing = lm_shift(hub,lm_side(s)*2.1,-1.61,0.42*t.cos())
+                plume(mut v,hub,wing,1.19,0.16,0xf2ac48)
+                if near { lm_staff(mut v,hub,wing,0.062,0xf8cc6f,false) }
+            }
+            lm_dot(mut v,hub,0.36,0.51,0.31,0xcc6337,false)
+        } else {
+            lm_canopy(mut v,tip,6.15+1.2*t.sin(),0x862320,hue,near)
+        }
+        last = tip
+    }
+}
+
+priv fn lm_swamp(mut v: Vec<f32>, id: i32, variant: i32, near: bool) {
+    let estuary = id==11
+    if variant==2 {
+        if estuary { lm_cradle(mut v,near,true) } else { lm_scar(mut v,near,true) }
+        return
+    }
+    if variant==1 && !estuary {
+        for i in 0..5 {
+            let q = i.to_f64()
+            let side = lm_side(i)
+            let x = 11.6*side
+            let z = q*4.12-8.5
+            let bulb = pt(x+1.44*q.sin(),8.6+3.72*q.cos(),z)
+            let root = pt(x,-4.8,z+1.2)
+            limb(mut v,root,bulb,0.49,0.38,8,0x3a6c45)
+            let pad = lm_shift(lerp3(root,bulb,0.61),1.36*side,-0.44,0.0)
+            lm_dot(mut v,pad,3.13,0.38,3.27,0x518145,near)
+            lm_rosette(mut v,bulb,4.36,4.3,0xba4975,0xffe6d9,near)
+            lm_rosette(mut v,bulb,1.35,3.73,0xeb8434,0xffdb51,near)
+        }
+        return
+    }
+    for i in 0..2 {
+        let s = lm_side(i)
+        let trunk = pt(12.68*s,7.51+1.5*s,s*3.3)
+        let crown = pt(8.42*s,17.2+s*2.7,s)
+        let n = lm_lod(near,13,6)
+        for j in 0..n {
+            let a = TAU*j.to_f64()/n.to_f64()
+            let root = lm_radial(trunk,a,5.74,-14.5)
+            let bend = lm_radial(trunk,a+0.27,4.67,-2.4)
+            limb(mut v,root,bend,0.49,0.82,6,0x4b4d30)
+            limb(mut v,bend,trunk,0.86,0.63,6,0x665b39)
+        }
+        limb(mut v,trunk,crown,1.97,1.15,10,0x584929)
+        for k in 0..3 {
+            let a = k.to_f64()*2.0944
+            let branch = lm_radial(crown,a,4.82,1.4*a.sin())
+            limb(mut v,crown,branch,1.12,0.54,6,0x6f5539)
+            lm_canopy(mut v,branch,4.17,0x324d2b,0xa0ae42,near)
+            if !estuary {
+                for j in 0..lm_lod(near,19,4) {
+                    let f = j.to_f64()*2.4
+                    let b = lm_radial(branch,f,2.88,0.19)
+                    let end = lm_shift(b,-1.31*s,-5.7+1.05*f.sin(),0.3)
+                    plume(mut v,b,end,0.73,0.26,tint(0x80963e,1.06+0.24*f.cos()))
+                }
+            }
+        }
+        if variant==1 {
+            let nest = lm_shift(trunk,-2.1*s,1.71,-1.47)
+            limb(mut v,trunk,nest,0.66,0.23,7,0x634626)
+            lm_dot(mut v,nest,2.9,0.76,2.51,0x9a7744,near)
+            let body = lm_shift(nest,0.0,1.61,0.0)
+            for leg in 0..2 {
+                let foot = lm_shift(nest,lm_side(leg)*0.46,0.49,0.0)
+                lm_staff(mut v,foot,body,0.066,0xe39c4e,false)
+            }
+            lm_dot(mut v,body,1.7,0.94,0.96,0xe3e6dc,near)
+            let elbow = lm_shift(body,-1.73*s,1.14,0.0)
+            let head = lm_shift(body,-1.11*s,2.49,-0.1)
+            lm_staff(mut v,body,elbow,0.27,0xf1edd6,near)
+            lm_staff(mut v,elbow,head,0.24,0xf1edd6,near)
+            lm_dot(mut v,head,0.62,0.43,0.45,0xf6f0dc,near)
+            limb(mut v,head,lm_shift(head,-1.81*s,-0.29,-0.63),0.19,0.0,6,0xd59430)
+        }
+    }
+}
+
+/// A striated overhang. The pale frost ridge and folded
+/// sandstone wave share a continuous section, with a different deposition
+/// curve and bed sequence for each.
+priv fn lm_wave(mut v: Vec<f32>, id: i32, near: bool) {
+    let n = lm_lod(near,37,13)
+    let ice: [u32; 14] = [0x5683a6,0x6799ba,0x62add3,0x81d0ed,0xa0e0f1,0xbee8ff,0xd4f2ff,
+       0xebf8ff,0xf4ffff,0xe5edfa,0xd7e9f4,0xb5c6e4,0x788cb3,0x577490]
+    let clay: [u32; 14] = [0x753729,0xb4542c,0xe9985e,0x86372a,0xc45c38,0xc67557,0xffd898,
+       0xd98036,0xcb572c,0xffb259,0xab4433,0x8c3d37,0x6a3640,0x5d3136]
+    let prev: [Point; 14] = [pt(0.0,0.0,0.0); 14]
+    for i in 0..=n {
+        let t = i.to_f64()/n.to_f64()
+        let rise = (TAU*t*0.5).sin()
+        let z = 24.0*t-12.0
+        let toe = 8.0-11.0*rise+1.1*(16.0*t).sin()
+        let xs: [f64; 14] = [10.0,10.9,12.6,11.3,8.2,toe+1.2,toe,toe-0.6,toe+0.58,7.0,13.2,17.1,19.0,19.4]
+        let ys: [f64; 14] = [-4.6,4.0,8.9,12.6,14.4,14.1,12.4,14.7,16.6,19.5,18.2,14.8,6.0,-4.6]
+        let row: [Point; 14] = [pt(0.0,0.0,0.0); 14]
+        for j in 0..14 {
+            let k = j.to_f64()
+            let x = xs[j]+0.34*(k+23.0*t).sin()
+            let y = if ys[j]>9.0 { 9.0+(ys[j]-9.0)*(0.5+0.5*rise)+0.62*(t*9.0).sin() } else { ys[j] }
+            row[j] = pt(x,y,z+0.31*(k*0.7+t*16.0).cos())
+        }
+        if i>0 {
+            for j in 0..14 {
+                let k = (j+1)%14
+                let color = if id==7 { ice[j] } else { clay[j] }
+                quad(mut v,prev[j],prev[k],row[k],row[j],tint(color,0.96+0.05*(t*51.0).sin()))
+                if near && id!=7 && j>0 && j<10 {
+                    lm_staff(mut v,prev[j],row[j],0.044,blend_rgb(color,0xffdb9c,0.63),false)
+                }
+            }
+        }
+        if id==7 {
+            let anchor = row[6]
+            let tip = lm_shift(anchor,0.06,-2.61-1.42*(t*56.1).cos(),0.19)
+            lm_spike(mut v,anchor,tip,0.39,0xaddef7,near)
+        }
+        if i==0 || i==n {
+            let center = lerp3(row[2],row[12],0.35)
+            for k in 0..14 {
+                let j = (k+1)%14
+                let shell = if id==7 { tint(ice[k],0.89) } else { tint(clay[k],0.89) }
+                if i==0 { tri(mut v,center,row[k],row[j],shell) } else { tri(mut v,center,row[j],row[k],shell) }
+            }
+        }
+        prev = row
+    }
+}
+
+priv fn lm_scope(mut v: Vec<f32>, near: bool) {
+    lm_tor(mut v,pt(14.5,0.0,1.0),5.87,6.4,7.2,-0.5,0x657691,0xe0f3ff,near)
+    let base = pt(14.0,6.0,1.0)
+    let pivot = pt(14.0,12.2,1.0)
+    let n = lm_lod(near,27,13)
+    limb(mut v,base,pivot,4.58,4.1,n,0x465773)
+    for k in 0..3 {
+        let p = lm_shift(pivot,0.0,k.to_f64()*0.32-0.59,0.0)
+        limb(mut v,p,lm_shift(p,0.0,0.35,0.0),4.76,4.76,n,if k==1 { 0xe7f5ff } else { 0x325462 })
+    }
+    for i in 0..n {
+        let a = TAU*i.to_f64()/n.to_f64()
+        let p = lm_radial(base,a,4.34,3.8)
+        slab(mut v,p,pt(0.19,1.07,0.41),-a,if i%3==0 { 0xfeb556 } else { 0x20364d })
+    }
+    for s in 0..2 {
+        let side = lm_side(s)
+        let old: [Point; 6] = [pivot; 6]
+        let metal: [u32; 5] = [0xbd9552,0x75a798,0x43817f,0x35736b,0x325462]
+        let steps = lm_lod(near,18,8)
+        for i in 0..=steps {
+            let a = 0.5*TAU*i.to_f64()/steps.to_f64()
+            let row: [Point; 6] = [pivot; 6]
+            for j in 0..6 {
+                let b = 0.23+0.265*j.to_f64()
+                row[j] = lm_shift(pivot,side*b.sin()*4.39,4.4*a.sin()*b.cos(),-4.39*a.cos()*b.cos())
+            }
+            if i>0 {
+                for j in 0..5 { quad(mut v,old[j],row[j],row[j+1],old[j+1],metal[j]) }
+                lm_staff(mut v,old[0],row[0],0.14,0xcfa257,false)
+            }
+            if near && i%3 == 0 {
+                for j in 0..5 { lm_staff(mut v,row[j],row[j+1],0.082,0xd5a257,false) }
+            }
+            old = row
+        }
+    }
+    let tip = lm_shift(pivot,0.0,6.5,-7.3)
+    let neck = lerp3(pivot,tip,0.83)
+    limb(mut v,pivot,neck,0.63,0.89,n,0x254556)
+    limb(mut v,neck,tip,1.09,1.14,n,0xd09543)
+    lm_dot(mut v,tip,1.08,0.87,0.76,0x223d5c,near)
+}
+
+priv fn lm_conifer(mut v: Vec<f32>, p: Point, height: f64, near: bool) {
+    let e = lm_shift(p,0.52,height,0.0)
+    limb(mut v,p,e,0.36,0.047,7,0x6d482b)
+    for i in 0..6 {
+        let t = i.to_f64()/6.0
+        let root = lerp3(p,e,0.28+t*0.64)
+        let r = 2.67-1.94*t
+        let end = lm_shift(root,0.14,r*1.72,0.12)
+        limb(mut v,root,end,r,0.0,lm_lod(near,9,5),blend_rgb(0x224837,0x799147,t))
+        if near {
+            for j in 0..9 {
+                let a = j.to_f64()*0.69+t*3.71
+                let tip = lm_radial(root,a,1.06*r,0.2*r*a.sin())
+                plume(mut v,lm_shift(root,0.0,r,0.0),tip,0.7*r,0.23*r,0x496e41)
+            }
+        }
+    }
+}
+
+priv fn lm_cable(mut v: Vec<f32>, near: bool) {
+    let ends: [Point; 2] = [pt(0.0,0.0,0.0); 2]
+    for k in 0..2 {
+        let s = lm_side(k)
+        let z = s*4.2
+        let h = 6.3+s*1.4
+        lm_tor(mut v,pt(14.0*s,0.0,z),5.2,5.4,h,0.0,0x696b65,0x94a06a,near)
+        let saddle = pt(12.26*s,h+12.0,z)
+        ends[k] = saddle
+        for j in 0..2 {
+            let d = lm_side(j)
+            let foot = pt(12.62*s,h-1.0,z+3.39*d)
+            let cap = lm_shift(saddle,0.0,0.0,1.37*d)
+            lm_staff(mut v,foot,cap,0.34,0x79523a,false)
+            lm_staff(mut v,lm_shift(foot,s*3.1,-0.86,0.0),cap,0.19,0xa26936,false)
+            lm_staff(mut v,lerp3(foot,cap,0.23),lm_shift(saddle,0.0,-0.46,-1.37*d),0.18,0x614226,false)
+        }
+        lm_staff(mut v,lm_shift(saddle,0.0,0.0,-2.14),lm_shift(saddle,0.0,0.0,2.14),0.42,0x926138,false)
+        lm_dot(mut v,saddle,0.71,0.76,0.47,0xb48552,near)
+    }
+    let last = ends[0]
+    let hook = last
+    for i in 1..=12 {
+        let t = i.to_f64()/12.0
+        let q = lm_shift(lerp3(ends[0],ends[1],t),0.0,-1.42*(TAU*t*0.5).sin(),0.0)
+        lm_staff(mut v,last,q,0.115,0x392f2c,false)
+        if i==7 { hook = q }
+        last = q
+    }
+    let cabin = lm_shift(hook,0.0,-4.0,0.0)
+    for i in 0..4 {
+        let point = lm_shift(cabin,lm_side(i)*1.71,0.84,lm_side(i/2)*1.08)
+        lm_staff(mut v,hook,point,0.092,0x332c28,false)
+        lm_staff(mut v,point,lm_shift(point,0.0,-1.64,0.0),0.14,0xd6ac60,false)
+    }
+    slab(mut v,cabin,pt(1.74,0.79,1.09),0.0,0x894627)
+    for j in 0..3 {
+        slab(mut v,lm_shift(cabin,0.0,j.to_f64()*0.65-0.65,0.0),pt(1.76,0.059,1.14),0.0,0x542c26)
+    }
+    for j in 0..5 {
+        let p = lm_shift(cabin,-1.1+j.to_f64()*0.53,0.6,0.0)
+        lm_dot(mut v,p,0.56,0.83,0.84,0xe7dcbf,near)
+    }
+}
+
+priv fn lm_granite(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==2 {
+        lm_cable(mut v,near)
+    } else if variant==0 {
+        lm_tor(mut v,pt(15.2,0.0,1.8),6.2,5.31,6.6,-0.4,0x586371,0x919aa8,near)
+        let core = pt(16.81,10.2,1.0)
+        let n = lm_lod(near,36,13)
+        let last: [Point; 6] = [core; 6]
+        let colors: [u32; 5] = [0x667587,0x8796a2,0xadb7bd,0x3e6089,0x34506b]
+        for j in 0..=n {
+            let a = TAU*j.to_f64()/n.to_f64()
+            let r = 1.0+0.08*(3.0*a).cos()+0.04*(5.0*a).sin()
+            let ring = pt(7.21*r*a.cos()-1.6*a.sin(),8.34*r*a.sin(),-3.87*r*a.cos())
+            let rim = plus(core,ring)
+            let edge = lm_shift(lerp3(core,rim,0.76),-0.65,0.0,-1.42)
+            let row: [Point; 6] = [lm_shift(core,2.4,0.0,3.8),lm_shift(rim,1.32,0.0,2.1),rim,edge,
+               lm_shift(lerp3(core,rim,0.57),0.29,0.0,0.61),lm_shift(core,0.8,0.0,1.61)]
+            if j>0 {
+                for k in 0..5 { quad(mut v,last[k],row[k],row[k+1],last[k+1],colors[k]) }
+                let crown = lm_shift(lerp3(core,edge,0.61+0.2*(a*9.0).cos()),-1.64,0.0,-2.8)
+                lm_spike(mut v,row[4],crown,0.51,if j%3==0 { 0x6dbac4 } else { 0xb6dfd7 },near)
+                if near { lm_spike(mut v,row[3],lm_shift(crown,-0.11,0.27,0.7),0.31,0xc3ebee,true) }
+            }
+            last = row
+        }
+    } else {
+        for j in 0..3 {
+            let s = lm_side(j)
+            let y = 11.6-2.85*j.to_f64()
+            let center = pt(s*14.0,0.0,1.0-7.91*j.to_f64()*s)
+            lm_tor(mut v,center,5.17,4.8,y,-1.31*s,0x707b7d,0x829562,near)
+            let knob = lm_shift(center,-1.46*s,y+1.55,0.0)
+            lm_dot(mut v,knob,3.1,2.3,3.56,0x6f7473,near)
+            let slab_top = lm_shift(knob,0.53*s,3.7,0.0)
+            lm_dot(mut v,slab_top,4.92,1.76,4.31,0x8f947a,near)
+            lm_conifer(mut v,lm_shift(slab_top,0.0,0.4,0.0),9.2-1.1*j.to_f64(),near)
+        }
+    }
+}
+
+priv fn lm_bamboo(mut v: Vec<f32>, a: Point, b: Point, r: f64, near: bool) {
+    limb(mut v,a,b,r,r*0.9,lm_lod(near,10,5),0x6d8b40)
+    if near {
+        for j in 1..13 {
+            let t = j.to_f64()/13.0
+            let collar = r*(1.17-0.13*t)
+            limb(mut v,lerp3(a,b,t),lerp3(a,b,t+0.009),collar,collar,8,0xb7bd67)
+        }
+    }
+}
+
+priv fn lm_pavilion(mut v: Vec<f32>, near: bool) {
+    let center = pt(14.9,0.0,1.0)
+    for i in 0..4 {
+        let a = TAU*(i.to_f64()+0.5)*0.25
+        let post = lm_radial(center,a,4.0,10.0)
+        lm_staff(mut v,lm_radial(center,a,4.0,-4.7),post,0.48,0x994733,near)
+        lm_staff(mut v,lm_radial(center,a,4.0,5.6),lm_shift(center,0.0,10.1,0.0),0.23,0xa55d38,false)
+        lm_staff(mut v,lm_radial(center,a,4.0,3.8),lm_radial(center,a+TAU*0.25,4.0,3.8),0.32,0xc08647,false)
+    }
+    slab(mut v,lm_shift(center,0.0,3.92,0.0),pt(3.43,0.29,3.43),0.0,0x8c4c30)
+    for level in 0..3 {
+        let y = 8.23+level.to_f64()*3.49
+        let r = 7.09-1.47*level.to_f64()
+        for i in 0..4 {
+            let a = TAU*(i.to_f64()+0.5)*0.25
+            let outer = lm_radial(center,a,r,y)
+            let other = lm_radial(center,a+TAU*0.25,r,y)
+            let old: [Point; 5] = [center; 5]
+            let paint: [u32; 4] = [0x9d4534,0xc3a254,0x4d7862,0x254437]
+            let steps = lm_lod(near,9,3)
+            for k in 0..=steps {
+                let t = k.to_f64()/steps.to_f64()
+                let bend = (t-0.5)*(t-0.5)*4.0
+                let lip = lerp3(outer,other,t)
+                let q = lm_shift(center,0.0,y,0.0)
+                let row: [Point; 5] = [lm_shift(lerp3(q,lip,0.94),0.0,bend*1.36-0.4,0.0),
+                    lm_shift(lip,0.0,bend*1.48,0.0),lm_shift(lerp3(q,lip,0.66),0.0,0.65+bend*0.72,0.0),
+                    lm_shift(lerp3(q,lip,0.32),0.0,2.41,0.0),lm_shift(lerp3(q,lip,0.15),0.0,3.74,0.0)]
+                if k>0 {
+                    for j in 0..4 { quad(mut v,old[j],old[j+1],row[j+1],row[j],paint[j]) }
+                    tri(mut v,old[4],lm_shift(q,0.0,4.04,0.0),row[4],0x384932)
+                }
+                if k==0 || (near && k%3==0) {
+                    for j in 1..4 { lm_staff(mut v,row[j],row[j+1],0.112,0xd4a45a,false) }
+                }
+                if k==0 && near {
+                    let light = lm_shift(row[0],0.0,-1.34,0.0)
+                    lm_staff(mut v,row[0],light,0.051,0x4a2e19,false)
+                    lm_dot(mut v,light,0.55,0.79,0.55,0xd54d2e,true)
+                }
+                old = row
+            }
+        }
+    }
+    let bell = lm_shift(center,0.0,4.98,0.0)
+    let neck = lm_shift(bell,0.0,2.36,0.0)
+    limb(mut v,bell,neck,1.64,1.05,16,0x62826c)
+    limb(mut v,neck,lm_shift(neck,0.0,2.12,0.0),1.05,0.34,16,0xab844b)
+    limb(mut v,bell,lm_shift(bell,0.0,0.34,0.0),1.69,1.57,16,0xe7be60)
+    lm_spike(mut v,lm_shift(center,0.0,17.4,0.0),lm_shift(center,0.0,21.2,0.0),0.63,0xb49143,near)
+}
+
+priv fn lm_canes(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==2 {
+        lm_pavilion(mut v,near)
+        return
+    }
+    for i in 0..2 {
+        let s = lm_side(i)
+        if variant==0 {
+            let wheel = pt(11.9*s,4.1,s*2.7)
+            let count = lm_lod(near,24,12)
+            for j in 0..count {
+                let a = j.to_f64()/count.to_f64()*TAU
+                let b = (j+1).to_f64()/count.to_f64()*TAU
+                let rim = lm_shift(wheel,0.0,5.4*a.cos(),5.4*a.sin())
+                let next = lm_shift(wheel,0.0,5.4*b.cos(),5.4*b.sin())
+                lm_staff(mut v,rim,next,0.21,0xbb762d,false)
+                if j%2==0 { lm_staff(mut v,wheel,rim,0.16,0x885127,false) }
+                if near {
+                    let blade = lm_shift(wheel,0.0,6.42*a.cos(),6.42*a.sin())
+                    quad(mut v,lm_shift(rim,-1.09,0.0,0.0),lm_shift(blade,-1.09,0.0,0.0),
+                         lm_shift(blade,1.09,0.0,0.0),lm_shift(rim,1.09,0.0,0.0),0x916338)
+                }
+            }
+            lm_staff(mut v,lm_shift(wheel,-2.14,0.0,0.0),lm_shift(wheel,2.14,0.0,0.0),0.53,0x684329,near)
+            for j in 0..2 {
+                let pole = lm_shift(wheel,lm_side(j)*1.71,0.0,0.0)
+                lm_bamboo(mut v,lm_shift(pole,0.0,-9.6,0.0),lm_shift(pole,0.0,8.0,0.0),0.37,near)
+            }
+        } else {
+            let crown = pt(8.7*s,17.4,1.6*s)
+            for j in 0..3 {
+                let d = j.to_f64()-1.0
+                lm_bamboo(mut v,pt(11.4*s,-4.29,1.6*s+d*4.0),lm_shift(crown,d*0.26,1.53,0.39*d),0.49,near)
+            }
+        }
+    }
+    if variant==0 {
+        for s in 0..2 {
+            let z = lm_side(s)*1.12
+            lm_staff(mut v,pt(-15.0,11.67,-3.39+z),pt(15.0,11.67,3.39+z),0.41,0xb47642,near)
+        }
+        slab(mut v,pt(0.0,11.23,0.0),pt(15.33,0.27,1.53),-0.221,0x674529)
+        for i in 0..14 {
+            let x = i.to_f64()*2.2-14.3
+            lm_staff(mut v,pt(x,10.93,x*0.226-1.76),pt(x,10.93,x*0.226+1.76),0.23,0x624423,false)
+        }
+    } else {
+        let prev = pt(-8.7,17.4,-1.6)
+        for j in 1..=16 {
+            let t = j.to_f64()/16.0
+            let start = pt(t*17.4-8.7,17.4-2.7*(t*TAU*0.5).sin(),3.2*t-1.6)
+            lm_staff(mut v,prev,start,0.14,0x614532,false)
+            let top = lm_shift(start,0.0,-0.65,0.0)
+            let end = lm_shift(top,0.0,-3.66-1.41*(t*25.0).cos(),0.0)
+            lm_staff(mut v,start,top,0.061,0xba9c64,false)
+            lm_staff(mut v,top,end,0.32,if j%3==0 { 0xcc9552 } else { 0x7d9953 },near)
+            if near {
+                for k in 0..2 {
+                    let q = lerp3(top,end,0.1+0.8*k.to_f64())
+                    lm_staff(mut v,q,lm_shift(q,0.0,-0.13,0.0),0.39,0xd9b368,near)
+                }
+                plume(mut v,end,lm_shift(end,0.34,-1.6,0.21),0.51,0.18,0xcc4934)
+            }
+            prev = start
+        }
+    }
+}
+
+priv fn lm_gill(mut v: Vec<f32>, p: Point, r: f64, a: f64, near: bool) {
+    let count = lm_lod(near,23,7)
+    let prev: [Point; 5] = [p; 5]
+    let color: [u32; 4] = [0x6c518b,0x996dc4,0xf5bdff,0xd9d3e2]
+    for i in 0..=count {
+        let t = i.to_f64()/count.to_f64()
+        let b = (t-0.5)*2.77
+        let w = r*(0.78+0.22*(b*1.61).cos())*(1.0+0.07*(37.0*t).cos()+0.04*(71.0*t).sin())
+        let lift = 0.1*(5.0*b).sin()+0.14*b*b
+        let row: [Point; 5] = [p,lm_radial(p,a+b,w*0.63,r*(0.31+lift*0.61)),
+             lm_radial(p,a+b,w,r*(0.18+lift)),lm_radial(p,a+b,w*0.99,r*(0.09+lift)),
+             lm_shift(p,0.0,-0.12*r,0.0)]
+        if i>0 {
+            tri(mut v,p,prev[1],row[1],color[0])
+            quad(mut v,prev[1],prev[2],row[2],row[1],color[1])
+            quad(mut v,prev[2],prev[3],row[3],row[2],color[2])
+            tri(mut v,prev[3],row[4],row[3],color[3])
+        }
+        if near {
+            lm_staff(mut v,row[4],row[3],0.042*r,0xc6b7e7,false)
+            if i%7==1 {
+                let drop = lm_shift(row[3],0.0,-0.41*r,0.0)
+                limb(mut v,row[3],drop,0.13,0.062,6,0x82c4e0)
+                lm_dot(mut v,drop,0.19,0.29,0.19,0xbbf2ff,false)
+            }
+        }
+        prev = row
+    }
+}
+
+priv fn lm_silver(mut v: Vec<f32>, variant: i32, near: bool) {
+    for s in 0..2 {
+        let d = lm_side(s)
+        let q = pt(14.0*d,-4.52,3.0*d)
+        let joint = pt(12.81*d,10.9,1.27*d)
+        let top = pt(10.2*d,19.1+2.36*d,-3.4*d)
+        limb(mut v,q,joint,3.21,1.9,12,0x454161)
+        limb(mut v,joint,top,1.94,0.68,12,0x67487d)
+        if variant==0 {
+            for j in 0..4 {
+                let k = j.to_f64()
+                let origin = if j==0 { lerp3(q,joint,0.55) } else { lerp3(joint,top,(k-1.0)*0.5) }
+                lm_gill(mut v,origin,3.9+k*1.44,if d>0.0 { 3.14+0.7*k.sin() } else { 0.66*k.sin() },near)
+            }
+        } else if variant==1 {
+            for k in 0..2 {
+                let seat = if k==0 { joint } else { top }
+                let r = if k==0 { 4.12 } else { 5.94 }
+                limb(mut v,seat,lm_shift(seat,0.0,1.8,0.0),1.32,2.18,10,0x73b1b8)
+                let petals = lm_lod(near,9,7)
+                for j in 0..petals {
+                    let a = TAU*j.to_f64()/petals.to_f64()
+                    let lip = lm_radial(seat,a,r,5.8+1.16*(a*2.0).sin())
+                    let curl = lm_radial(lip,a+0.39,1.16,-1.86)
+                    plume(mut v,seat,lip,r*0.78,1.18,if j%3==0 { 0xd499c7 } else { 0xa977c1 })
+                    plume(mut v,lip,curl,0.76,0.42,0xf4beef)
+                    let end = lm_radial(seat,a,2.03,7.34+0.62*a.sin())
+                    limb(mut v,seat,end,0.16,0.093,5,0xa0e0df)
+                    lm_dot(mut v,end,0.27,0.51,0.28,0xffd995,false)
+                }
+            }
+        } else {
+            let heel = pt(-12.81*d,10.9,-1.27*d)
+            let n = lm_lod(near,19,7)
+            let prev = top
+            for i in 1..=n {
+                let t = i.to_f64()/n.to_f64()
+                let mid = lm_shift(lerp3(top,heel,t),0.0,-3.72*(t*TAU*0.5).sin(),0.0)
+                lm_staff(mut v,prev,mid,0.14,0xdbbae6,false)
+                lm_staff(mut v,joint,mid,0.083,0x92d6ce,false)
+                if near && i%4!=0 { tri(mut v,joint,lerp3(joint,mid,0.76),lerp3(joint,prev,0.76),0xbca3db) }
+                prev = mid
+            }
+            lm_moth(mut v,lerp3(top,heel,0.33),1.94,0xebbedf,near)
+        }
+    }
+    if variant==2 {
+        let center = pt(0.0,12.58,0.0)
+        lm_staff(mut v,pt(-12.81,10.9,-1.27),center,0.092,0xc6b8eb,near)
+        lm_dot(mut v,center,1.14,2.16,1.32,0xe5d0ed,near)
+    }
+}
+
+/// Pierced fins have a bevel on each edge. Where the profile rolls back
+/// through the center, the inside wall catches the light from the far side.
+priv fn lm_eye(mut v: Vec<f32>, center: Point, w: f64, h: f64, d: f64, pigment: u32, trim: u32, near: bool) {
+    let count = lm_lod(near,32,14)
+    let last: [Point; 8] = [center; 8]
+    let radius: [f64; 8] = [0.91,1.08,1.54,1.73,1.71,1.43,1.13,0.87]
+    let depth: [f64; 8] = [-0.62,-0.97,-1.0,-0.67,0.6,1.0,0.89,0.38]
+    let shades: [u32; 8] = [trim,pigment,tint(trim,0.83),pigment,trim,pigment,trim,tint(pigment,0.67)]
+    for i in 0..=count {
+        let a = TAU*i.to_f64()/count.to_f64()
+        let r = 1.0+0.066*(5.0*a).cos()+0.051*(3.0*a).sin()
+        let row: [Point; 8] = [center; 8]
+        for j in 0..8 {
+            let x = w*r*radius[j]*a.cos()
+            let y = h*r*radius[j]*a.sin()
+            let z = d*(depth[j]+0.093*(7.0*a).cos())
+            row[j] = lm_shift(center,0.82*x+0.57*z,y,0.82*z-0.57*x)
+        }
+        if i>0 {
+            for j in 0..8 {
+                let k = (j+1)%8
+                quad(mut v,last[j],last[k],row[k],row[j],tint(shades[j],0.92+0.12*(a*9.0).cos()))
+            }
+        }
+        last = row
+    }
+}
+
+priv fn lm_erosion(mut v: Vec<f32>, id: i32, variant: i32, near: bool) {
+    let coast = id==9
+    let rock: u32 = if coast { 0xb9a997 } else { 0xb4572f }
+    let top: u32 = if coast { 0x7d9441 } else { 0xe9a456 }
+    let chalk: u32 = if coast { 0xe5ddd4 } else { 0xd7803b }
+    if variant==0 {
+        lm_tor(mut v,pt(15.47,0.0,1.0),6.35,8.4,8.75,0.0,rock,top,near)
+        lm_eye(mut v,pt(15.37,12.4,0.4),3.8,4.24,2.4,rock,chalk,near)
+        lm_tor(mut v,pt(19.72,0.0,-4.1),3.61,3.8,15.2,-0.7,rock,top,near)
+        lm_tor(mut v,pt(10.47,0.0,4.44),2.65,4.14,10.03,0.91,rock,top,near)
+        if coast {
+            for i in 0..lm_lod(near,8,2) {
+                let a = i.to_f64()*0.79
+                lm_rosette(mut v,pt(11.57+0.91*a.cos(),9.95,4.44+a.sin()),1.2,0.84,0x538238,0xee8bc8,false)
+            }
+        }
+    } else if variant==1 && coast {
+        for j in 0..4 {
+            let t = j.to_f64()
+            let root = pt(14.86,0.0,6.52-t*3.94)
+            let h = 22.56-t*4.74
+            lm_tor(mut v,root,4.66-t*0.68,3.8,h,2.33,rock,chalk,near)
+            let b = lm_shift(root,-2.14,-4.1,0.23)
+            let tip = lm_shift(root,2.91,h+0.63,0.0)
+            lm_spike(mut v,b,tip,1.14,0xcfccbf,near)
+        }
+    } else if variant==1 {
+        lm_tor(mut v,pt(14.0,0.0,1.0),4.09,4.46,15.7,-0.46,rock,0x7b4032,near)
+        lm_dot(mut v,pt(13.45,17.1,1.0),6.53,3.24,5.32,0xc56030,near)
+        lm_dot(mut v,pt(13.06,19.84,0.68),5.41,1.24,4.73,0xde9146,near)
+        lm_tor(mut v,pt(15.0,0.0,-7.0),4.31,4.54,9.78,-0.68,rock,top,near)
+        lm_tor(mut v,pt(-13.0,0.0,-3.0),4.5,4.6,6.4,0.29,rock,top,near)
+        lm_dot(mut v,pt(-12.4,6.91,-2.93),4.09,1.86,3.94,0xaf5533,near)
+    } else {
+        lm_tor(mut v,pt(14.0,0.0,2.0),5.63,7.7,11.44,-1.7,rock,top,near)
+        lm_tor(mut v,pt(18.0,0.0,6.0),4.21,5.92,19.5,-1.22,rock,top,near)
+        let path: [Point; 7] = [pt(10.0,10.35,1.0),pt(9.0,11.72,0.47),pt(7.54,13.13,0.14),
+           pt(6.62,14.18,0.53),pt(7.03,15.85,1.09),pt(5.16,17.1,1.2),pt(3.25,17.26,1.42)]
+        for j in 1..7 {
+            let r = 1.14-j.to_f64()*0.131
+            limb(mut v,path[j-1],path[j],r+0.11,r,lm_lod(near,11,6),0x6a4328)
+            if j>2 {
+                let tip = lm_shift(path[j],lm_side(j)*2.71,0.81,-1.94)
+                limb(mut v,path[j],tip,0.31,0.16,5,0x735133)
+                lm_canopy(mut v,tip,2.94,0x41562c,if coast { 0x99a848 } else { 0x809143 },near)
+            }
+        }
+        for j in 0..6 {
+            let tip = lm_radial(path[0],j.to_f64(),2.13,-1.62)
+            limb(mut v,path[1],tip,0.46,0.24,6,0x765030)
+        }
+    }
+}
+
+priv fn lm_column(mut v: Vec<f32>, a: Point, b: Point, r: f64, near: bool) {
+    let shade: [u32; 5] = [0x42454a,0x4a4b52,0x363746,0x595860,0x6e7478]
+    let widths: [f64; 6] = [1.24,1.06,0.94,1.01,0.86,0.79]
+    let rows = lm_lod(near,5,2)
+    for i in 0..rows {
+        let low = lerp3(a,b,i.to_f64()/rows.to_f64())
+        let high = lerp3(a,b,(i+1).to_f64()/rows.to_f64())
+        limb(mut v,low,high,r*widths[i],r*widths[i+1],6,shade[i])
+    }
+    let end = lm_shift(b,0.0,0.23,0.0)
+    limb(mut v,b,end,r*widths[rows],0.0,6,0xadb2a7)
+}
+
+priv fn lm_basalt(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==0 {
+        let heights: [f64; 9] = [7.6,10.2,15.8,19.7,22.0,18.1,14.9,10.4,7.18]
+        for i in 0..9 {
+            let f = i.to_f64()-4.0
+            let a = pt(15.8+1.07*f,-5.1,1.74*f)
+            let b = pt(16.1+2.07*f,heights[i],3.1*f+0.37*f.sin())
+            lm_column(mut v,a,b,1.63+0.23*(f*1.41).cos(),near)
+        }
+        for i in 0..8 {
+            let f = i.to_f64()
+            let p = pt(9.72+f*0.76,-4.1,7.0-1.91*f)
+            let b = lm_shift(p,0.52*f.sin(),10.6+2.64*(f*1.93).cos(),0.67)
+            lm_column(mut v,p,b,1.2,near)
+        }
+    } else if variant==1 {
+        for i in 0..7 {
+            let k = i.to_f64()
+            let r = 3.12+k*1.41
+            let center = pt(14.53,4.4,k*0.68-2.6)
+            let last = lm_shift(center,r,0.0,0.0)
+            lm_column(mut v,lm_shift(last,0.52,-9.6,0.0),last,1.3,near)
+            let n = lm_lod(near,14,6)
+            for j in 1..=n {
+                let t = j.to_f64()/n.to_f64()
+                let a = (1.21+0.143*k+0.27*(4.0*k).cos())*t
+                let q = lm_shift(center,r*a.cos(),r*a.sin(),0.52*a.sin())
+                let r1 = 1.11-0.61*smooth(0.7,1.0,t)
+                limb(mut v,last,q,r1+0.11,r1,6,tint(0x515362,1.02+0.15*(a*17.0).sin()))
+                last = q
+            }
+            lm_dot(mut v,last,0.58,0.41,0.63,0x829394,false)
+        }
+    } else {
+        for j in 0..15 {
+            let f = j.to_f64()
+            let a = -0.91+f*0.35
+            let t = 0.5+0.5*a.sin()
+            let h = 2.2+14.2*t*t+1.21*(f*2.61).cos()
+            let p = lm_radial(pt(15.2,-4.26,0.0),a,5.64+0.59*(f*2.49).sin(),0.0)
+            let top = lm_shift(p,1.06*(f*0.86).cos()-0.41,h+4.26,0.0)
+            lm_column(mut v,p,top,1.56,near)
+            if near && j%3==1 { lm_rosette(mut v,top,1.31,1.08,0x67812f,0xacca4d,true) }
+        }
+        lm_dot(mut v,pt(15.2,-0.23,0.0),5.67,1.73,5.82,0x3f817e,near)
+    }
+}
+
+/// A channel cut through successive layers of mineral pigment.
+priv fn lm_badlands(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==2 {
+        lm_wave(mut v,15,near)
+    } else if variant==1 {
+        for i in 0..7 {
+            let k = i.to_f64()
+            let s = lm_side(i)
+            let q = pt(s*(13.9+2.61*(k*2.41).cos()),0.0,-8.7+k*3.0)
+            let h = 14.37+5.23*(k*2.12).sin()
+            let w = 3.16+0.59*(k*4.0).sin()
+            lm_tor(mut v,q,w,w*1.16,h,0.71*s,0xbd6c43,0xf2bc74,near)
+            let top = lm_shift(q,0.71*s,h+0.38,0.0)
+            lm_dot(mut v,top,w*1.14,1.26,w*1.07,0x7c4031,near)
+            lm_dot(mut v,lm_shift(top,0.0,0.98,0.0),w*0.88,0.69,w,0xbe7749,near)
+        }
+    } else {
+        let palette: [u32; 10] = [0x884433,0xb55638,0xdd814d,0xf8c086,0xb25b38,
+            0x91412f,0xc06541,0xffd697,0xd97547,0xb56538]
+        for side in 0..2 {
+            let s = lm_side(side)
+            let n = lm_lod(near,40,13)
+            let last: [Point; 12] = [pt(0.0,0.0,0.0); 12]
+            for i in 0..=n {
+                let z = 34.0*i.to_f64()/n.to_f64()-18.0
+                let turn = (z*0.37+0.6).sin()
+                let gully = 0.7*(z*0.89+s).sin()+0.39*(z*1.63+s).sin()
+                let bend = 10.1+1.23*s*turn+0.68*gully
+                let open = 6.78*smooth(8.7,17.0,z.abs())
+                let roof = 21.7+2.42*(0.31*z+1.7*s).sin()+0.85*gully-0.26*open
+                let row: [Point; 12] = [pt(0.0,0.0,0.0); 12]
+                for j in 0..11 {
+                    let k = j.to_f64()
+                    let t = k*0.1
+                    let x = bend+0.78*(k*1.3+z*0.19).cos()-t*1.84+open
+                    let h = mix(-4.68,roof,t)+0.4*(t*24.0+z*0.31).sin()
+                    row[j] = pt(x*s,h,z)
+                }
+                row[11] = pt(22.5*s,-4.5,z)
+                if i>0 {
+                    for j in 0..11 {
+                        let color = tint(palette[j%10],0.89+0.13*gully)
+                        if side==0 { quad(mut v,last[j],last[j+1],row[j+1],row[j],color) }
+                        else { quad(mut v,row[j],row[j+1],last[j+1],last[j],color) }
+                    }
+                }
+                if i==0 || i==n {
+                    for j in 0..10 { tri(mut v,row[j],row[j+1],row[11],palette[j]) }
+                }
+                last = row
+            }
+        }
+    }
+}
+
+/// Hull ribs and planking use the same raked section so the weathered
+/// boards line up with the ribs even where the bow turns toward the trail.
+priv fn lm_hull(s: f64, z: f64, t: f64) -> Point {
+    let a = z/15.5
+    let lip = 5.1+3.45*a*a+s*0.49+0.45*(z*0.56).sin()
+    pt(s*(7.52+1.23*(1.0-a*a)+1.85*t),mix(-4.65,lip,t),z)
+}
+
+priv fn lm_plank(mut v: Vec<f32>, a: Point, b: Point, depth: f64, color: u32) {
+    let axis = unit3(minus(b,a))
+    let side = times(unit3(cross3(pt(0.0,1.0,0.0),axis)),0.24)
+    let up = times(unit3(cross3(axis,side)),depth)
+    let lower = minus(a,side)
+    let upper = minus(b,side)
+    let inner = plus(a,side)
+    let outer = plus(b,side)
+    let low: [Point; 4] = [minus(lower,up),minus(inner,up),plus(inner,up),plus(lower,up)]
+    let high: [Point; 4] = [minus(upper,up),minus(outer,up),plus(outer,up),plus(upper,up)]
+    for j in 0..4 {
+        let k = (j+1)%4
+        quad(mut v,low[j],low[k],high[k],high[j],tint(color,0.8+0.12*j.to_f64()))
+    }
+    quad(mut v,low[0],low[3],low[2],low[1],tint(color,0.74))
+    quad(mut v,high[0],high[1],high[2],high[3],tint(color,0.91))
+}
+
+priv fn lm_sail(mut v: Vec<f32>, a: Point, b: Point, fall_height: f64, pigment: u32, near: bool) {
+    let n = lm_lod(near,22,6)
+    let rows = lm_lod(near,5,2)
+    let previous: [Point; 6] = [a; 6]
+    for i in 0..=n {
+        let t = i.to_f64()/n.to_f64()
+        let beam = lerp3(a,b,t)
+        let tear = if i%5==1 || i%7==6 { 0.64+0.27*(t*47.0).sin() } else { 0.99+0.1*(t*22.0).cos() }
+        let row: [Point; 6] = [beam; 6]
+        for j in 0..=rows {
+            let u = j.to_f64()/rows.to_f64()
+            let wave = 0.93*(u*2.7).sin()*(t*TAU*0.5).sin()+0.18*u*(13.0*t).cos()
+            let torn = if j==rows && i%6==2 { 0.61 } else { 0.0 }
+            row[j] = lm_shift(beam,0.5*u+0.18*(9.0*t).sin(),-fall_height*u*mix(0.89,tear,u*u*u),wave+torn)
+            if i>0 && j>0 && !(near && j==rows && i%8==5) {
+                let c = tint(pigment,(0.93+0.15*(t*24.0).sin())*(1.0-0.37*u))
+                quad(mut v,previous[j-1],row[j-1],row[j],previous[j],c)
+            }
+        }
+        previous = row
+    }
+}
+
+priv fn lm_brig(mut v: Vec<f32>, near: bool) {
+    let wood: [u32; 6] = [0x7a533a,0x8c6748,0x644e3d,0x9e764e,0x775437,0x523d35]
+    let ribs = lm_lod(near,15,6)
+    let bands = lm_lod(near,8,2)
+    let planks = lm_lod(near,8,4)
+    for k in 0..2 {
+        let s = lm_side(k)
+        for j in 0..ribs {
+            let z = -14.0+j.to_f64()*27.0/(ribs-1).to_f64()
+            let low = lm_hull(s,z,0.0)
+            let knee = lm_hull(s,z,0.42)
+            let high = lm_hull(s,z,1.13+0.14*(j.to_f64()*2.35).sin())
+            if near { lm_staff(mut v,low,knee,0.51,0x593e2e,false) }
+            limb(mut v,if near { knee } else { low },high,0.51,0.37,4,wood[j%6])
+            if near && j%2==1 { limb(mut v,high,lm_shift(high,-0.21*s,0.62,0.18),0.31,0.02,4,0xbb9563) }
+        }
+        let step = 29.2/planks.to_f64()
+        for band in 0..bands {
+            let h = 0.23+band.to_f64()*0.75/(bands-1).to_f64()
+            for j in 0..planks {
+                if (7*j+17*band+k*2+12)%13<2 && band+1<bands { continue }
+                let z = -14.6+j.to_f64()*step
+                let a = lm_shift(lm_hull(s,z,h),-0.21*s,0.0,0.0)
+                let b = lm_shift(lm_hull(s,z+step+0.12,h),-0.21*s,0.0,0.0)
+                lm_plank(mut v,a,b,if near { 0.53 } else { 1.99 },wood[(31*j+11*band)%6])
+            }
+        }
+        for j in 0..2 {
+            let z = -14.0+27.0*j.to_f64()
+            lm_staff(mut v,lm_hull(s,z,0.15),pt(s*6.92,9.43,z-0.27),0.49,0x77563d,near)
+        }
+        let z = if k==0 { -6.0 } else { 8.0 }
+        let base = pt(8.81*s,-4.7,z)
+        let elbow = pt(7.33*s,9.81,z-0.7)
+        let tip = pt(4.85*s,if k==0 { 20.85 } else { 17.1 },z-1.6)
+        lm_staff(mut v,base,elbow,0.58,0x764a30,near)
+        limb(mut v,elbow,tip,0.45,0.24,lm_lod(near,10,5),0x876642)
+        let yard = lerp3(elbow,tip,0.64)
+        let left = lm_shift(yard,-8.6,-s*1.35,-1.3)
+        let right = lm_shift(yard,8.6,s*1.35,1.3)
+        lm_staff(mut v,left,right,0.24,0x745137,near)
+        lm_sail(mut v,left,right,if k==0 { 5.1 } else { 4.12 },if k==0 { 0xd4b87b } else { 0xbe7653 },near)
+        let cross = pt(0.0,8.94+s*0.44,z-0.5)
+        lm_plank(mut v,lm_shift(cross,-10.0,0.0,-0.52),lm_shift(cross,10.0,0.0,0.52),0.49,0x6a4532)
+        for j in 0..2 {
+            let side = lm_side(j)
+            let anchor = lm_hull(side,z,0.55)
+            let cap = lm_shift(cross,side*8.64,0.0,side*0.449)
+            limb(mut v,anchor,cap,0.41,0.29,6,0x855039)
+            lm_staff(mut v,tip,if j==0 { left } else { right },0.067,0x493d30,false)
+            if near {
+                let knee = lm_shift(cross,side*6.37,0.0,side*0.33)
+                lm_staff(mut v,lerp3(anchor,cap,0.64),knee,0.24,0xb58b63,false)
+                for l in 0..3 {
+                    let p = lerp3(anchor,cap,0.24+0.17*l.to_f64())
+                    lm_dot(mut v,lm_shift(p,-0.61*side,0.03,0.0),0.95,0.26,0.61,0xd18c45,false)
+                }
+                for l in 0..2 {
+                    let point = lm_hull(s,z+side*(l.to_f64()+1.0)*1.6,1.0)
+                    lm_staff(mut v,point,tip,0.046,0x956f4e,false)
+                }
+            }
+        }
+        if near {
+            for j in 0..5 {
+                let low = lm_hull(s,-14.0+(j*3+1).to_f64()*27.0/14.0,0.77)
+                let coral = lm_shift(low,-0.71*s,0.26,-0.17)
+                limb(mut v,low,coral,0.46,0.27,5,0x27857c)
+                lm_rosette(mut v,coral,1.24,0.81,0xd66352,0xe8a654,false)
+            }
+            lm_sail(mut v,tip,lm_shift(tip,2.55,-0.24,0.21),1.12,0xb4462c,false)
+        }
+    }
+    lm_staff(mut v,pt(-4.85,20.85,-7.6),pt(4.85,17.1,6.4),0.072,0x584330,false)
+}
+
+priv fn lm_coral(mut v: Vec<f32>, root: Point, size: f64, near: bool) {
+    let branches = lm_lod(near,6,2)
+    for i in 0..branches {
+        let a = i.to_f64()*2.4
+        let elbow = lm_radial(root,a,0.55*size,size*(0.39+0.12*a.cos()))
+        let point = lm_radial(elbow,a,0.16*size,size*0.57)
+        limb(mut v,root,elbow,0.18*size,0.12*size,5,0xd8654b)
+        limb(mut v,elbow,point,0.13*size,0.036*size,5,0xed9b62)
+        if near {
+            for k in 0..3 {
+                let start = lerp3(elbow,point,0.21*k.to_f64())
+                let tip = lm_radial(start,2.4*k.to_f64(),0.24*size,0.22*size)
+                limb(mut v,start,tip,0.071*size,0.012*size,5,0xefaf73)
+            }
+        }
+    }
+}
+
+priv fn lm_reef(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==0 {
+        lm_brig(mut v,near)
+    } else if variant==1 {
+        for j in 0..3 {
+            let z = 8.6*(j.to_f64()-1.0)
+            let h = if j==1 { 19.0 } else { 14.1 }
+            let top = pt(0.0,h,z-0.37)
+            for k in 0..2 {
+                let s = lm_side(k)
+                let path: [Point; 5] = [pt(s*10.8,-5.1,z),pt(s*10.25,4.5,z),pt(s*9.67,9.3,z),pt(s*7.7,h*0.79,z+0.5),top]
+                let r: [f64; 5] = [3.25,2.95,2.28,1.66,1.37]
+                for i in 0..4 {
+                    limb(mut v,path[i],path[i+1],r[i]+0.12,r[i+1],lm_lod(near,12,6),blend_rgb(0x567169,0xcac6a0,i.to_f64()*0.31))
+                }
+                lm_coral(mut v,lm_shift(path[3],s*0.24,0.0,-1.31),2.64,near)
+                if near {
+                    lm_coral(mut v,lm_shift(path[2],-0.41*s,0.46,-1.72),1.63,true)
+                    lm_rosette(mut v,lm_shift(path[1],-1.85*s,0.0,-1.06),2.19,1.84,0x279483,0xe77f65,true)
+                }
+            }
+            lm_coral(mut v,top,3.8,near)
+        }
+    } else {
+        for i in 0..8 {
+            let z = 2.92*i.to_f64()-8.8
+            for k in 0..2 {
+                let s = lm_side(k)
+                let rib: [Point; 5] = [pt(s*9.81,-4.2,z),pt(s*10.0,3.1,z),pt(s*8.49,7.01,z-0.12),
+                  pt(s*5.0,9.75,z-0.81),pt(0.0,11.02,z-0.4)]
+                let rows: u64 = if (k==0 && i==3) || (k==1 && i==1) { 2 } else { 4 }
+                for j in 0..rows {
+                    let w = 0.93-j.to_f64()*0.14
+                    limb(mut v,rib[j],rib[j+1],w+0.06,w-0.1,lm_lod(near,10,5),0xd6c79c)
+                }
+                if near {
+                    lm_coral(mut v,lm_shift(rib[1],-0.46*s,0.0,-0.54),1.28,true)
+                    lm_dot(mut v,rib[2],0.87,0.81,0.83,0x9c9b76,false)
+                }
+            }
+            let spine = pt(0.0,11.36,z-0.4)
+            lm_dot(mut v,spine,1.2,0.84,1.48,0xb8a886,near)
+            limb(mut v,spine,lm_shift(spine,0.0,2.31,0.72),0.62,0.038,6,0xe4d6aa)
+        }
+        lm_staff(mut v,pt(0.0,11.36,-9.6),pt(0.0,11.36,13.0),0.76,0xb8ab87,near)
+    }
+}
+
+priv fn lm_bones(mut v: Vec<f32>, near: bool) {
+    let ribs: [f64; 7] = [-5.5,-2.8,0.47,3.58,6.79,9.2,11.3]
+    let heights: [f64; 7] = [15.2,17.9,19.1,16.76,16.9,13.21,11.9]
+    let tips: [f64; 7] = [5.5,0.7,-3.0,-1.69,0.81,4.7,8.52]
+    let last = pt(13.0,5.59,-8.5)
+    for i in 0..7 {
+        let z = ribs[i]
+        let x = 12.0+0.57*(z*0.52).cos()
+        let root = pt(x,5.46+0.52*(z*0.38).cos(),z)
+        let h = heights[i]
+        limb(mut v,last,root,1.51,1.33,lm_lod(near,10,5),0xb78850)
+        let w = 1.09-i.to_f64()*0.065
+        lm_dot(mut v,root,1.93*w,1.85*w,1.27*w,0xe9cca0,near)
+        limb(mut v,pt(x+0.84,-5.1,z),root,w+0.5,w,7,0xddb585)
+        let p = root
+        let n = lm_lod(near,10,5)
+        for j in 1..=n {
+            let t = j.to_f64()/n.to_f64()
+            let angle = t*TAU*0.356
+            let length = smooth(0.13,1.0,t)
+            let q = pt(mix(x+0.47*angle.sin(),tips[i],length),mix(root.y,h,angle.sin()),z+2.42*t*t-0.42*angle.sin())
+            let thickness = w*(1.07-0.81*t)
+            limb(mut v,p,q,thickness+0.16,thickness,lm_lod(near,10,5),blend_rgb(0xe9c69a,0xffe6bf,t))
+            p = q
+            if (i==3 && t>0.63) || (i==6 && t>0.39) { break }
+        }
+        if near {
+            let knee = lm_shift(root,3.75,2.1,1.0)
+            limb(mut v,root,knee,1.07*w,0.66*w,8,0xe9c89e)
+            limb(mut v,knee,lm_shift(root,6.6,-9.6,3.1),0.67*w,0.24*w,8,0xc59865)
+        }
+        last = root
+    }
+    limb(mut v,last,pt(11.9,-4.76,15.2),1.31,0.57,8,0xc8945d)
+    lm_eye(mut v,pt(12.54,6.86,-8.44),1.56,1.56,2.0,0xe5bb88,0xffdfb2,near)
+    let snout = pt(10.27,3.54,-15.04)
+    let brow = pt(13.13,9.23,-8.45)
+    limb(mut v,pt(10.0,-5.1,-15.4),snout,1.35,1.78,8,0xbe8e68)
+    limb(mut v,snout,brow,1.79,1.14,8,0xe9cca0)
+    limb(mut v,snout,pt(12.0,2.6,-9.41),0.88,0.52,8,0xd2a46f)
+    for k in 0..2 {
+        let s = lm_side(k)
+        let tip = lm_shift(brow,s*3.27,2.51,0.71)
+        limb(mut v,brow,tip,1.06,0.56,8,0xf6d8b0)
+        limb(mut v,tip,lm_shift(tip,s*2.31,0.41,-2.83),0.59,0.0,7,0xffeac3)
+    }
+    if near {
+        for j in 1..7 {
+            let a = lerp3(snout,brow,j.to_f64()*0.123)
+            limb(mut v,a,lm_shift(a,-0.43,-2.09,-0.23),0.34,0.0,6,0xffe4bc)
+        }
+    }
+}
+
+priv fn lm_dunes(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==0 {
+        lm_bones(mut v,near)
+    } else if variant==1 {
+        let pigments: [u32; 6] = [0x99572d,0xc9793d,0xeead51,0x76513a,0xde8b40,0xffc674]
+        for j in 0..4 {
+            let k = j.to_f64()
+            let s = lm_side(j)
+            let z = -7.51+k*4.85
+            let n = lm_lod(near,21,6)
+            let last: [Point; 8] = [pt(0.0,0.0,0.0); 8]
+            for i in 0..=n {
+                let t = i.to_f64()/n.to_f64()
+                let bend = t*t*t
+                let h = mix(-4.9,20.0-k*2.15,t)
+                let size = 1.0-0.48*t-0.44*bend+0.071*(t*21.0).sin()
+                let center = pt(s*(14.3+1.6*(t*4.8).sin()-8.16*bend),h,z+4.71*bend)
+                let row: [Point; 8] = [center; 8]
+                for b in 0..8 {
+                    let a = b.to_f64()*TAU/8.0
+                    row[b] = lm_shift(center,4.63*size*a.cos(),0.74*size*a.sin(),3.4*size*a.sin())
+                }
+                if i>0 {
+                    for b in 0..8 {
+                        let c = (b+1)%8
+                        quad(mut v,last[b],row[b],row[c],last[c],pigments[i%6])
+                        if i==n { tri(mut v,row[c],row[b],center,0xedc689) }
+                    }
+                }
+                last = row
+            }
+        }
+    } else {
+        lm_tor(mut v,pt(15.0,0.0,-1.0),5.41,7.11,4.97,-0.11,0xd3904e,0xdab275,near)
+        lm_dot(mut v,pt(14.69,5.11,-1.0),4.63,0.24,5.81,0x52a695,near)
+        for i in 0..5 {
+            let k = i.to_f64()
+            let x = if i==4 { -11.81 } else { 14.19+2.71*lm_side(i) }
+            let z = if i==4 { 0.48 } else { k*4.51-7.37 }
+            let start = pt(x,-4.3,z)
+            let a = k*2.39
+            let top = lm_shift(start,-3.71*a.cos(),17.43+2.94*a.cos(),2.1*a.sin())
+            let prev = start
+            let n = lm_lod(near,13,4)
+            for j in 1..=n {
+                let t = j.to_f64()/n.to_f64()
+                let q = lm_shift(lerp3(start,top,t),1.37*(TAU*t*0.5).sin(),0.0,0.22*(t*TAU).cos())
+                limb(mut v,prev,q,0.74-0.28*t,0.56-0.26*t,lm_lod(near,8,5),0x926b36)
+                prev = q
+            }
+            for b in 0..lm_lod(near,14,7) {
+                let f = b.to_f64()*2.39+a
+                let end = lm_radial(top,f,5.51+0.72*f.cos(),-1.6+1.92*(f*3.0).sin())
+                let mid = lm_shift(lerp3(top,end,0.49),0.0,2.15,0.0)
+                plume(mut v,top,mid,1.25,0.7,0x304929)
+                plume(mut v,mid,end,1.34,0.44,0x6f9343)
+                if near {
+                    for j in 0..8 {
+                        let t = j.to_f64()/8.0
+                        let axis = lerp3(mid,end,t)
+                        let leaf = lm_radial(axis,f+lm_side(j)*1.44,1.06-t*0.54,-0.68)
+                        plume(mut v,axis,leaf,0.41,0.13,0x96a64b)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn lm_gypsum(mut v: Vec<f32>, origin: Point, size: f64, near: bool) {
+    for layer in 0..3 {
+        let k = layer.to_f64()
+        let n = lm_lod(near,13,7)-layer*2
+        for j in 0..n {
+            let a = TAU*j.to_f64()/n.to_f64()+k*2.39
+            let r = size*(1.0-0.21*k+0.18*(5.0*a+1.17*k).cos())
+            let lift = 0.12+0.38*k+0.23*(3.0*a).sin()
+            let center = lm_shift(origin,r*a.cos()*0.53,r*(0.39+lift*0.61),r*a.sin()*0.5)
+            let end = lm_shift(origin,r*a.cos(),r*(0.82+lift),r*a.sin())
+            let lateral = pt(-a.sin()*r*0.27,r*0.04,a.cos()*r*0.27)
+            let normal = pt(-a.cos()*r*0.12,r*0.092,-a.sin()*r*0.12)
+            let edge: [Point; 4] = [plus(center,lateral),minus(center,normal),minus(center,lateral),plus(center,normal)]
+            let color: [u32; 4] = [0xd39691,0xdda29b,0xf7ceb3,0xffe2c7]
+            for b in 0..4 {
+                let next = (b+1)%4
+                tri(mut v,origin,edge[b],edge[next],blend_rgb(0x916677,color[b],0.57))
+                tri(mut v,edge[b],end,edge[next],color[b])
+                if near {
+                    let bead = lerp3(edge[b],end,0.61)
+                    lm_staff(mut v,bead,end,r*0.013,0xffecd3,false)
+                }
+            }
+        }
+    }
+}
+
+priv fn lm_cube_corner(p: Point, u: f64, b: f64, d: f64, axis: u64, yaw: f64, roll: f64) -> Point {
+    let x = if axis==0 { d } else if axis==1 { b } else { u }
+    let y = if axis==0 { u } else if axis==1 { d } else { b }
+    let z = if axis==0 { b } else if axis==1 { u } else { d }
+    let flat = x*roll.cos()-y*roll.sin()
+    lm_shift(p,flat*yaw.cos()-z*yaw.sin(),x*roll.sin()+y*roll.cos(),flat*yaw.sin()+z*yaw.cos())
+}
+
+priv fn lm_hopper(mut v: Vec<f32>, p: Point, r: f64, yaw: f64, roll: f64, near: bool) {
+    let width: [f64; 7] = [1.0,0.92,0.84,0.68,0.56,0.39,0.31]
+    let depth: [f64; 7] = [1.0,1.0,0.85,0.85,0.68,0.68,0.54]
+    let color: [u32; 7] = [0xd0bfb7,0xfbf0dd,0xe9d5bd,0xdec7c5,0x997996,0xc3d4d7,0xaf8da3]
+    for axis in 0..3 {
+        for i in 0..2 {
+            let s = lm_side(i)
+            let old: [Point; 4] = [p; 4]
+            for j in 0..7 {
+                if !near && j>0 && j<6 && j!=1 { continue }
+                let row: [Point; 4] = [p; 4]
+                let w = width[j]*r
+                for c in 0..4 {
+                    let x = if c<2 { w*s } else { -w*s }
+                    let y = if c==0 || c==3 { w } else { -w }
+                    row[c] = lm_cube_corner(p,x,y,s*r*depth[j],axis,yaw,roll)
+                }
+                if j>0 {
+                    for b in 0..4 {
+                        let a = (b+1)%4
+                        quad(mut v,old[b],row[b],row[a],old[a],color[j])
+                    }
+                }
+                old = row
+            }
+            quad(mut v,old[3],old[2],old[1],old[0],0xb29bb1)
+        }
+    }
+}
+
+priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
+    if variant==0 {
+        for i in 0..3 {
+            let r = if i==0 { 7.91 } else { 4.65 }
+            let origin = if i==0 { pt(18.86,5.8,0.42) } else { pt(15.28*lm_side(i),3.41,6.32*lm_side(i)) }
+            let base = pt(origin.x,0.0,origin.z)
+            lm_tor(mut v,base,r*0.87,r*0.79,origin.y+0.44,0.25,0xc7a3a0,0xedccbd,near)
+            lm_gypsum(mut v,origin,r,near)
+        }
+    } else if variant==1 {
+        let vents: [Point; 6] = [pt(15.34,18.86,4.8),pt(11.27,12.58,4.52),pt(18.75,9.6,-1.7),
+                                  pt(13.2,8.57,9.13),pt(-12.56,12.66,-2.0),pt(-12.21,6.1,-6.4)]
+        let width: [f64; 6] = [3.98,2.52,2.92,2.54,3.69,2.78]
+        let heights: [f64; 10] = [0.0,0.33,0.38,0.55,0.65,0.89,0.95,1.0,0.97,0.83]
+        let widths: [f64; 10] = [1.03,0.83,0.98,0.47,0.65,0.44,0.76,0.62,0.44,0.31]
+        let pigments: [u32; 9] = [0x876271,0xe0b7ad,0xe9cdb7,0xb99791,0xcdaba4,0xeacbbc,0xffe7d5,0xdeb8ad,0x8e6873]
+        for i in 0..6 {
+            let tip = vents[i]
+            let prev = pt(tip.x,-4.5,tip.z)
+            let r = width[i]
+            let old = r*1.03
+            for j in 1..10 {
+                if !near && (j==1 || j==4 || j==6) { continue }
+                let t = heights[j]
+                let next = pt(tip.x+0.26*(6.0*t).sin(),mix(-4.5,tip.y,t),tip.z)
+                limb(mut v,prev,next,old,r*widths[j],lm_lod(near,16,7),pigments[j-1])
+                old = r*widths[j]
+                prev = next
+            }
+            if near {
+                for j in 0..11 {
+                    let a = j.to_f64()*TAU/11.0
+                    let b = lm_radial(tip,a,0.64*r,-0.36)
+                    lm_spike(mut v,b,lm_shift(b,0.21,-1.57-1.12*(a*3.0).cos(),0.19),0.27,0xd8c6b7,true)
+                }
+            }
+        }
+        lm_dot(mut v,pt(13.7,-0.12,-4.5),4.9,1.18,6.25,0x7394a6,near)
+    } else {
+        lm_tor(mut v,pt(16.74,0.0,0.94),7.04,8.39,7.84,-0.2,0xd7b4ab,0xe9cccb,near)
+        lm_tor(mut v,pt(-15.3,0.0,-2.16),4.97,6.12,3.06,0.3,0xc1a6a4,0xe5cab9,near)
+        lm_hopper(mut v,pt(17.85,10.17,1.59),5.32,0.49,0.44,near)
+        lm_hopper(mut v,pt(15.36,4.56,6.89),3.71,-0.25,0.73,near)
+        lm_hopper(mut v,pt(14.67,3.71,-4.37),3.41,-0.68,-0.3,near)
+        lm_hopper(mut v,pt(12.2,0.09,-8.21),2.17,0.23,0.26,near)
+        lm_hopper(mut v,pt(-16.42,3.71,-3.28),4.12,-0.55,0.67,near)
+    }
+}
+
+/// Append one landmark at the section station. The shape and frame depend
+/// on the site, never on the order in which the streaming queue visits it.
+priv fn lm_shape(mut v: Vec<f32>, id: i32, variant: i32, seed: u32, near: bool) {
+    if id<0 || id>=17 { return }
+    let which = if variant>=0 { variant%3 } else { (seed%3).to_i32() }
+
+    match id {
+        0 => {
+            if which==0 { lm_lantern(mut v,near) }
+            else if which==1 { lm_scar(mut v,near,false) }
+            else { lm_cradle(mut v,near,false) }
+        }
+        1 => lm_ferns(mut v,which,near),
+        2 => lm_birch(mut v,which,near),
+        3 => lm_granite(mut v,which,near),
+        4 => lm_autumn(mut v,which,near),
+        5 => lm_swamp(mut v,id,which,near),
+        6 => lm_erosion(mut v,id,which,near),
+        7 => {
+            if which==0 { lm_falls(mut v,near,true) }
+            else if which==1 { lm_wave(mut v,id,near) }
+            else { lm_scope(mut v,near) }
+        }
+        8 => lm_canes(mut v,which,near),
+        9 => lm_erosion(mut v,id,which,near),
+        10 => lm_silver(mut v,which,near),
+        11 => lm_swamp(mut v,id,which,near),
+        12 => lm_basalt(mut v,which,near),
+        13 => lm_reef(mut v,which,near),
+        14 => lm_dunes(mut v,which,near),
+        15 => lm_badlands(mut v,which,near),
+        _ => lm_salt(mut v,which,near),
+    }
+}
+
+@derive(Copy)
+priv struct LandmarkScale {
+    size: f32
+    side: f32
+}
+
+priv fn lm_scale(seed: u32, id: i32) -> LandmarkScale {
+    let random_state = seed ^ 0x0731aac
+    let size = pick(mut random_state,1.0,1.107).to_f32()
+    // The sea is always to the right in Heather Coast and Basalt Breakers.
+    let side: f32 = if id==9 || id==12 { 1.0 } else { flip(mut random_state).to_f32() }
+    LandmarkScale { size: size, side: side }
+}
+
+/// Local placement for a workshop or a fixed section.
+pub fn native_landmark(mut v: Vec<f32>, p: Point, id: i32, variant: i32, seed: u32, near: bool) {
+    let begin = v.len()
+    lm_shape(mut v,id,variant,seed,near)
+    let scale = lm_scale(seed,id)
+    let side = scale.side
+    let size = scale.size
+    let x = p.x.to_f32()
+    let y = p.y.to_f32()
+    let z = p.z.to_f32()
+    let i = begin
+    while i+11<v.len() {
+        v[i+6] *= side
+        v[i+9] = x+v[i+9]*size*side
+        v[i+10] = y+v[i+10]*size
+        v[i+11] = z+v[i+11]*size
+        i += 12
+    }
+}
+
+/// A 2 m grid covers the widest roof and longest ship. Evaluate the route
+/// once per row. The same projection as the terrain carries the whole site
+/// around bends and widens both banks independently through a fork.
+pub fn native_site_on_trail(mut v: Vec<f32>, m: TrailMap, z: f64, id: i32, variant: i32, seed: u32, near: bool) {
+    let begin = v.len()
+    lm_shape(mut v,id,variant,seed,near)
+    if v.len()==begin { return }
+    let scale = lm_scale(seed,id)
+    let grid: [Point; 825] = [pt(0.0,0.0,0.0); 825]
+    let axis: [Point; 25] = [pt(0.0,0.0,0.0); 25]
+    for j in 0..25 {
+        let line = map_line(m,z-24.0+2.0*j.to_f64())
+        let datum = map_at(line,0.0).y
+        let left = std.f64.min(0.0,map_at(line,-13.0).y-datum)
+        let right = std.f64.min(0.0,map_at(line,13.0).y-datum)
+        axis[j] = pt(line.normal_x,datum,line.normal_x*line.slope)
+        for k in 0..33 {
+            let x = k.to_f64()*2.0-32.0
+            if (k>13 && k<16) || (k>16 && k<19) { continue }
+            let q = map_basis(line,x)
+            grid[j*33+k] = pt(q.x,if x<0.0 { left } else { right },q.z)
+        }
+        // No post enters the middle six metres. Stretch each side of the
+        // overhead span evenly, avoiding a kink at the fork's narrow throat.
+        for k in 1..3 {
+            let t = k.to_f64()/3.0
+            let center = j*33+16
+            grid[center+k] = lerp3(grid[center],grid[center+3],t)
+            grid[center-k] = lerp3(grid[center],grid[center-3],t)
+        }
+    }
+    let i = begin
+    let size = scale.size.to_f64()
+    let width = size*scale.side.to_f64()
+    while i+11<v.len() {
+        let x = v[i+9].to_f64()*width
+        let y = v[i+10].to_f64()*size
+        let offset = v[i+11].to_f64()*size
+        let col = bound(x*0.5+16.0,0.0,31.99999)
+        let row = bound(offset*0.5+12.0,0.0,23.99999)
+        let j = row.to_u64()
+        let k = col.to_u64()
+        let u = col-k.to_f64()
+        let t = row-j.to_f64()
+        let g = j*33+k
+        let p = lerp3(lerp3(grid[g],grid[g+1],u),lerp3(grid[g+33],grid[g+34],u),t)
+        let n = lerp3(axis[j],axis[j+1],t)
+        // Follow the bank only at the buried toe. Caps and yardarms retain
+        // their clear height even where a tidal channel cuts under the base.
+        let root = p.y*(1.0-smooth(-3.0,2.0,y))
+        v[i+9] = p.x.to_f32()
+        v[i+10] = (n.y+y+root).to_f32()
+        v[i+11] = p.z.to_f32()
+        // Inverse transpose of the local descent followed by the tangent
+        // rotation. OpenGL normalizes the interpolated result on the device.
+        let nx = v[i+6].to_f64()*scale.side.to_f64()
+        let nz = v[i+8].to_f64()-v[i+7].to_f64()*(axis[j+1].y-axis[j].y)*0.5*n.x
+        v[i+6] = (nx*n.x+nz*n.z).to_f32()
+        v[i+8] = (nz*n.x-nx*n.z).to_f32()
+        i += 12
+    }
+}
+
+test "native landmarks cover the roster and keep the hollow and split hull clear" {
+    let v = Vec.with_capacity<f32>(60000)
+    for id in 0..17 {
+        v.clear()
+        native_landmark(mut v,pt(0.0,0.0,0.0),id.to_i32(),if id==13 { 0 } else { (id%3).to_i32() },137,false)
+        assert v.len()>0 && v.len()%36==0 && v.len()<=1500*36
+        if id==0 || id==13 {
+            for j in 0..v.len()/12 {
+                let k = j*12
+                assert v[k+9].abs()>5.0 || v[k+10]>5.5
+            }
+        }
+    }
+}

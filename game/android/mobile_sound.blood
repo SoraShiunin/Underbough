@@ -1,0 +1,312 @@
+/// Underbough for Android arm64. The system MP3 decoder and AAudio sink
+/// are both polled with a zero timeout. No platform callback enters Blood.
+namespace underbough
+
+pub extern service SoundDevice {
+    fn builder(@ptr mut out: [u64]) -> i32 = "AAudio_createStreamBuilder"
+    fn sample_rate(b: u64, hz: i32) = "AAudioStreamBuilder_setSampleRate"
+    fn stereo(b: u64, count: i32) = "AAudioStreamBuilder_setChannelCount"
+    fn pcm(b: u64, format: i32) = "AAudioStreamBuilder_setFormat"
+    fn usage(b: u64, usage: i32) = "AAudioStreamBuilder_setUsage"
+    fn content(b: u64, content: i32) = "AAudioStreamBuilder_setContentType"
+    fn capacity(b: u64, frames: i32) = "AAudioStreamBuilder_setBufferCapacityInFrames"
+    fn open(b: u64, @ptr mut out: [u64]) -> i32 = "AAudioStreamBuilder_openStream"
+    fn drop_builder(b: u64) -> i32 = "AAudioStreamBuilder_delete"
+    fn format(handle: u64) -> i32 = "AAudioStream_getFormat"
+    fn channels(handle: u64) -> i32 = "AAudioStream_getChannelCount"
+    fn rate(handle: u64) -> i32 = "AAudioStream_getSampleRate"
+    fn buffer_size(handle: u64, frames: i32) -> i32 = "AAudioStream_setBufferSizeInFrames"
+    fn start(handle: u64) -> i32 = "AAudioStream_requestStart"
+    fn stop(handle: u64) -> i32 = "AAudioStream_requestStop"
+    fn close(handle: u64) -> i32 = "AAudioStream_close"
+    fn write(handle: u64, @ptr samples: [i16], frames: i32, timeout_ns: i64) -> i32 = "AAudioStream_write"
+
+    fn new_format() -> u64 = "AMediaFormat_new"
+    fn drop_format(format: u64) -> i32 = "AMediaFormat_delete"
+    fn set_text(format: u64, key: std.ffi.CStr, value: std.ffi.CStr) = "AMediaFormat_setString"
+    fn set_int(format: u64, key: std.ffi.CStr, value: i32) = "AMediaFormat_setInt32"
+    fn get_int(format: u64, key: std.ffi.CStr, @ptr mut out: [i32]) -> bool = "AMediaFormat_getInt32"
+    fn new_decoder(mime: std.ffi.CStr) -> u64 = "AMediaCodec_createDecoderByType"
+    fn configure(codec: u64, format: u64, surface: u64, crypto: u64, flags: u32) -> i32 = "AMediaCodec_configure"
+    fn begin(codec: u64) -> i32 = "AMediaCodec_start"
+    fn finish(codec: u64) -> i32 = "AMediaCodec_stop"
+    fn drop_codec(codec: u64) -> i32 = "AMediaCodec_delete"
+    fn input(codec: u64, timeout_us: i64) -> i64 = "AMediaCodec_dequeueInputBuffer"
+    fn input_data(codec: u64, idx: u64, @ptr mut capacity: [u64]) -> u64 = "AMediaCodec_getInputBuffer"
+    fn submit(codec: u64, idx: u64, offset: i64, size: u64, time_us: u64, flags: u32) -> i32 = "AMediaCodec_queueInputBuffer"
+    fn output(codec: u64, @ptr mut info: [u64], timeout_us: i64) -> i64 = "AMediaCodec_dequeueOutputBuffer"
+    fn output_format(codec: u64) -> u64 = "AMediaCodec_getOutputFormat"
+    fn output_data(codec: u64, idx: u64, @ptr mut capacity: [u64]) -> u64 = "AMediaCodec_getOutputBuffer"
+    fn release(codec: u64, idx: u64, render: bool) -> i32 = "AMediaCodec_releaseOutputBuffer"
+    fn feed(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memmove"
+    fn pull(@ptr mut dst: [i16], src: u64, n: u64) -> u64 = "memcpy"
+}
+pub bundle SoundAssets = { SoundDevice, ImageHost }
+
+priv fn sound_bytes(path: str) -> Vec<u8> needs { ImageHost } { apk_bytes(path) }
+// The asset manager does not expose a folder-exists operation. On a
+// recording-free APK the sound bank remembers missing clips after one probe.
+priv fn sound_directory(_path: str) -> bool { true }
+
+priv struct AudioCodec {
+    frames_fed: u64
+    input_done: bool
+    drained: bool
+    late: u32
+}
+priv fn audio_codec() -> AudioCodec {
+    AudioCodec { frames_fed: 0, input_done: false, drained: false, late: 0 }
+}
+
+priv fn sound_end(mut d: SoundStream) needs { SoundDevice } {
+    if d.decoder != 0 {
+        let _ = SoundDevice.finish(d.decoder)
+        let _ = SoundDevice.drop_codec(d.decoder)
+    }
+    d = sound_empty()
+}
+
+/// Submit one whole Layer III frame per buffer. The decoder owns the
+/// compressed bytes only until queueInputBuffer returns. All offsets are
+/// bounded by the validated header and the actual NDK buffer capacity.
+priv fn audio_fill(mut d: SoundStream) -> bool needs { SoundDevice } {
+    if d.codec.input_done { return true }
+    for _ in 0..6 {
+        let slot = SoundDevice.input(d.decoder, 0)
+        if slot == -1 { return true }
+        if slot < 0 { return false }
+        let stamp_us = d.codec.frames_fed * 1000000 / d.rate.to_u64()
+        let frame = sound_frame(d.bytes, d.offset)
+        if frame.size == 0 || frame.hz != d.rate || frame.channels.to_u64() != d.channels {
+            d.codec.input_done = true
+            return SoundDevice.submit(d.decoder, slot.to_u64(), 0, 0, stamp_us, 4) == 0
+        }
+        let capacity: [u64; 1] = [0]
+        let pointer = SoundDevice.input_data(d.decoder, slot.to_u64(), mut capacity)
+        if pointer == 0 || frame.size > capacity[0] { return false }
+        let end = d.offset + frame.size
+        let _ = SoundDevice.feed(pointer, d.bytes[d.offset..end], frame.size)
+        if SoundDevice.submit(d.decoder, slot.to_u64(), 0, frame.size, stamp_us, 0) != 0 { return false }
+        d.offset = end
+        d.codec.frames_fed += if d.rate >= 32000 { 1152 } else { 576 }
+    }
+    true
+}
+
+priv fn audio_begin(move raw: Vec<u8>, id: i32, f: SoundFrame, at: u64, total: f64)
+    -> SoundStream needs { SoundDevice } {
+    let fmt = SoundDevice.new_format()
+    if fmt == 0 { return sound_empty() }
+    SoundDevice.set_text(fmt, c"mime", c"audio/mpeg")
+    SoundDevice.set_int(fmt, c"sample-rate", f.hz.to_i32())
+    SoundDevice.set_int(fmt, c"channel-count", f.channels.to_i32())
+    SoundDevice.set_int(fmt, c"pcm-encoding", 2) // signed PCM16
+    let decoder = SoundDevice.new_decoder(c"audio/mpeg")
+    if decoder == 0 {
+        let _ = SoundDevice.drop_format(fmt)
+        return sound_empty()
+    }
+    let status = SoundDevice.configure(decoder, fmt, 0, 0, 0)
+    let _ = SoundDevice.drop_format(fmt)
+    if status != 0 || SoundDevice.begin(decoder) != 0 {
+        let _ = SoundDevice.drop_codec(decoder)
+        return sound_empty()
+    }
+    let d = SoundStream {
+        id, decoder, codec: audio_codec(), bytes: move raw, offset: at, rate: f.hz,
+        channels: f.channels.to_u64(), total, clock: 0.0,
+        samples: Vec.filled<i16>(SOUND_PCM_LIMIT / 2, 0), pos: 0.0, count: 0, started: false,
+    }
+    if !audio_fill(mut d) { sound_end(mut d) }
+    d
+}
+
+priv fn audio_check_format(d: SoundStream) -> bool needs { SoundDevice } {
+    let fmt = SoundDevice.output_format(d.decoder)
+    if fmt == 0 { return false }
+    let hz: [i32; 1] = [0]
+    let channels: [i32; 1] = [0]
+    let encoding: [i32; 1] = [2]
+    let rate_ok = SoundDevice.get_int(fmt, c"sample-rate", mut hz) && hz[0] == d.rate.to_i32()
+    let count_ok = SoundDevice.get_int(fmt, c"channel-count", mut channels) && channels[0] == d.channels.to_i32()
+    let pcm_ok = !SoundDevice.get_int(fmt, c"pcm-encoding", mut encoding) || encoding[0] == 2
+    let _ = SoundDevice.drop_format(fmt)
+    rate_ok && count_ok && pcm_ok
+}
+
+/// A positive result supplies PCM. Zero means try next tick, negative
+/// means release the track. Every dequeued buffer is returned to the NDK.
+priv fn sound_pull(mut d: SoundStream) -> i32 needs { SoundDevice } {
+    if d.codec.drained || !audio_fill(mut d) { return -1 }
+    for _ in 0..4 {
+        // AMediaCodecBufferInfo on arm64 uses two i32 fields, a timestamp
+        // and u32 flags. Keep the 8-byte alignment required by the NDK.
+        let info: [u64; 3] = [0, 0, 0]
+        let slot = SoundDevice.output(d.decoder, mut info, 0)
+        if slot == -1 { break }
+        if slot == -2 {
+            if !audio_check_format(d) { return -1 }
+            continue
+        }
+        if slot == -3 { continue }
+        if slot < 0 { return -1 }
+        let off = info[0] % 4294967296
+        let size = info[0] / 4294967296
+        d.codec.drained = (info[2] & 4) != 0
+        if size == 0 || (info[2] & 2) != 0 {
+            let _ = SoundDevice.release(d.decoder, slot.to_u64(), false)
+            if d.codec.drained { return -1 }
+            continue
+        }
+        let capacity: [u64; 1] = [0]
+        let data = SoundDevice.output_data(d.decoder, slot.to_u64(), mut capacity)
+        let ok = data != 0 && size <= SOUND_PCM_LIMIT && off + size <= capacity[0] &&
+            size % (d.channels * 2) == 0
+        if ok {
+            let _ = SoundDevice.pull(mut d.samples.items.slice_mut(0, SOUND_PCM_LIMIT / 2), data + off, size)
+        }
+        let released = SoundDevice.release(d.decoder, slot.to_u64(), false)
+        if !ok || released != 0 { return -1 }
+        d.pos = std.f64.max(0.0, d.pos - d.count.to_f64())
+        d.count = size / (d.channels * 2)
+        d.codec.late = 0
+        return 1
+    }
+    d.codec.late += 1
+    if d.codec.late > 40 { -1 } else { 0 }
+}
+
+/// Preserve the unwritten end of a page across game ticks. AAudioWrite may
+/// accept a prefix, a whole block, or nothing while its hardware FIFO is full.
+priv struct AudioQueue {
+    page: Vec<i16>
+    pending: u64
+    sent: u64
+    double_rate: bool
+    left: i16
+    right: i16
+}
+priv fn audio_queue() -> AudioQueue {
+    AudioQueue { page: [], pending: 0, sent: 0, double_rate: false, left: 0, right: 0 }
+}
+
+priv fn audio_open(hz: i32) -> u64 needs { SoundDevice } {
+    let builder: [u64; 1] = [0]
+    if SoundDevice.builder(mut builder) != 0 || builder[0] == 0 { return 0 }
+    let b = builder[0]
+    SoundDevice.sample_rate(b, hz)
+    SoundDevice.stereo(b, 2)
+    SoundDevice.pcm(b, 1) // AAUDIO_FORMAT_PCM_I16
+    SoundDevice.usage(b, 14) // AAUDIO_USAGE_GAME
+    SoundDevice.content(b, 2) // AAUDIO_CONTENT_TYPE_MUSIC
+    SoundDevice.capacity(b, hz * 3 / 20)
+    let stream: [u64; 1] = [0]
+    let status = SoundDevice.open(b, mut stream)
+    let _ = SoundDevice.drop_builder(b)
+    if status != 0 || stream[0] == 0 { return 0 }
+    let h = stream[0]
+    if SoundDevice.channels(h) != 2 || SoundDevice.format(h) != 1 || SoundDevice.rate(h) != hz {
+        let _ = SoundDevice.close(h)
+        return 0
+    }
+    let _ = SoundDevice.buffer_size(h, hz / 10)
+    if SoundDevice.start(h) != 0 {
+        let _ = SoundDevice.close(h)
+        return 0
+    }
+    h
+}
+
+priv fn sound_output_start(mut s: SoundStage) -> bool needs { SoundDevice } {
+    s.output = audio_open(24000)
+    let double_rate = s.output == 0
+    if double_rate { s.output = audio_open(48000) }
+    if s.output == 0 { return false }
+    s.driver = audio_queue()
+    s.driver.double_rate = double_rate
+    s.driver.page = Vec.filled<i16>(SOUND_FRAMES * (if double_rate { 4 } else { 2 }), 0)
+    true
+}
+
+priv fn sound_output_stop(mut s: SoundStage) needs { SoundDevice } {
+    if s.output != 0 {
+        let _ = SoundDevice.stop(s.output)
+        let _ = SoundDevice.close(s.output)
+        s.output = 0
+    }
+    s.driver = audio_queue()
+    s.quiet = true
+    s.master = 0.0
+}
+
+priv fn sound_output_pause(mut s: SoundStage) needs { SoundDevice } {
+    // Drop queued sound on pause and on Android activity suspension. Keep
+    // the score cursors for resume, when routing may have changed.
+    sound_output_stop(mut s)
+}
+
+priv fn audio_i16(data: [u8], i: u64) -> i16 {
+    let word = data[i].to_i32() + 256 * data[i + 1].to_i32()
+    if word >= 32768 { (word - 65536).to_i16() } else { word.to_i16() }
+}
+
+priv fn audio_enqueue(mut q: AudioQueue, bytes: [u8]) {
+    for k in 0..SOUND_FRAMES {
+        let l = audio_i16(bytes, k * 4)
+        let r = audio_i16(bytes, k * 4 + 2)
+        if q.double_rate {
+            // Some devices allow only 48 kHz. Interpolate across page seams.
+            q.page[k * 4] = ((q.left.to_i32() + l.to_i32()) / 2).to_i16()
+            q.page[k * 4 + 1] = ((q.right.to_i32() + r.to_i32()) / 2).to_i16()
+            q.page[k * 4 + 2] = l
+            q.page[k * 4 + 3] = r
+            q.left = l
+            q.right = r
+        } else {
+            q.page[k * 2] = l
+            q.page[k * 2 + 1] = r
+        }
+    }
+    q.pending = q.page.len() / 2
+    q.sent = 0
+}
+
+priv fn sound_output_write(mut s: SoundStage, menu: bool, biome: i32, speed: f64, night: f64, rainfall: f64)
+    needs { SoundAssets } {
+    for _ in 0..SOUND_PAGES {
+        if s.driver.pending == s.driver.sent {
+            let bytes: [u8; 2400] = [0; 2400]
+            sound_block(mut s, mut bytes, menu, biome, speed, night, rainfall)
+            audio_enqueue(mut s.driver, bytes)
+        }
+        let first = s.driver.sent
+        let last = s.driver.pending
+        let frames = (last - first).to_i32()
+        let count = SoundDevice.write(s.output, s.driver.page[(first * 2)..(last * 2)], frames, 0)
+        if count < 0 || count > frames {
+            sound_output_stop(mut s)
+            s.retry = 0.5
+            return
+        }
+        s.driver.sent += count.to_u64()
+        if count < frames { break }
+    }
+}
+
+test "Android audio keeps stereo sign and seam interpolation" {
+    let bytes: [u8; 2400] = [0; 2400]
+    bytes[1] = 128
+    bytes[2] = 255
+    bytes[3] = 127
+    let q = audio_queue()
+    q.page = Vec.filled<i16>(1200, 0)
+    audio_enqueue(mut q, bytes)
+    assert q.pending == 600 && q.page[0] == -32768 && q.page[1] == 32767
+    q.double_rate = true
+    q.page = Vec.filled<i16>(2400, 0)
+    q.left = 8000
+    q.right = -16001
+    audio_enqueue(mut q, bytes)
+    assert q.pending == 1200 && q.page[0] == -12384 && q.page[1] == 8383
+    assert q.page[2] == -32768 && q.page[3] == 32767
+}

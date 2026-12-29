@@ -1,0 +1,917 @@
+/// Trail objects and the passage between road layers. The visible obstacles
+/// use the same station, lateral offset, radius, length and branch knots as
+/// the swept contact solver. Decorations only draw from a local stream.
+namespace underbough
+
+// Rows follow the journal. Pairs are body and edge for raised obstacles,
+// openings, banks and slicks. All values are the original Workshop pigments.
+priv const PASS_COLOURS: [u32; 136] = [
+    0xa34e28,0xffcb73,0x743417,0xf2ac50,0xb36532,0xf0bf61,0xdc6a13,0xffd269,
+    0x6d8035,0xd3ed65,0x52672f,0xc3e069,0x629b34,0xddf285,0x387a5e,0xa8f0d7,
+    0xdddcc0,0x593925,0xa8a68f,0xf5efd3,0xc5894b,0xfce7ba,0xb87934,0xf8e1ae,
+    0x686473,0xcbbd97,0x585362,0xc2c3ad,0x626271,0xd8c9a2,0x467682,0xcae5eb,
+    0x7c4524,0xec5422,0x65321b,0xff8427,0xda4612,0xffc047,0xbc480c,0xffb554,
+    0x614526,0xafca58,0x5e3827,0xb4cb70,0x4d902f,0xff9dc1,0x3e662e,0xbbc955,
+    0xb25326,0xedb369,0xae4f2b,0xf3a86e,0xb14c24,0xf7ab5a,0xa23c1a,0xeb9151,
+    0x71b5df,0xebffff,0x75badc,0xeaffff,0xd4e8f0,0xffffff,0x326187,0xbce8fc,
+    0x789538,0xfbd37a,0x857331,0xd5e86a,0xce8d34,0xffe09b,0x71923a,0xd7efac,
+    0x704434,0xfca1cc,0x667843,0xfbadc8,0xd7579a,0xffcbe1,0x306c7a,0xe0fbf4,
+    0x505ac5,0x85f7ff,0x5d427b,0x78fbfc,0xad70e4,0x80fff7,0x5d379e,0x76fff1,
+    0x79482a,0xc69056,0x68402e,0xc8c468,0x938442,0xfc9145,0x573522,0xb8a26b,
+    0x39485a,0x89c1ca,0x363e51,0x93d3dc,0x3b4448,0xf3efa6,0x17768c,0xe1fff9,
+    0xef6450,0xfbd394,0x394572,0xfe8565,0xd99b6f,0xfacb64,0xbc925c,0xf3ebc0,
+    0xc77530,0xffd07e,0xbe7739,0xffd892,0xd99645,0xfdd984,0xc3792a,0xffe69d,
+    0xac4627,0xe4ba8a,0x9c4128,0xf2b473,0xb75136,0xf3a671,0xb45032,0xffab73,
+    0xb899af,0xffffff,0xc69eaa,0xfcf7ef,0xecc9b1,0xffffff,0x64b9c9,0xf7fffb
+]
+
+priv const PASS_BED: [u32;17] = [
+    0x76432b,0x42623d,0x91734d,0x576472,0x884527,0x4d5540,0xa4562d,0x7695b6,
+    0x61582c,0x65586a,0x4e4268,0x5f5333,0x384451,0x246571,0xc58347,0xa44b33,0xb2978c
+]
+
+@derive(Copy)
+priv struct PassPigment {
+    pub id: i32
+    pub body: u32
+    pub edge: u32
+    pub bed: u32
+    pub shine: u32
+}
+
+priv fn pass_ink(id: i32, kind: i32) -> PassPigment {
+    let k = id.to_u64()*8 + (kind-1).to_u64()*2
+    let edge = PASS_COLOURS[k+1]
+    PassPigment { id:id,body:PASS_COLOURS[k],edge:edge,bed:PASS_BED[id.to_u64()],
+                  shine:blend_rgb(edge,0xfffdf4,0.59) }
+}
+
+priv fn pass_polar(p: Point, a: f64, r: f64, rise: f64) -> Point {
+    pt(p.x+r*a.cos(),p.y+rise,p.z+r*a.sin())
+}
+
+priv fn pass_lift(p: Point, h: f64) -> Point { pt(p.x,p.y+h,p.z) }
+
+priv fn pass_len(p: Prop) -> f64 {
+    if p.length > 0.0 { p.length } else if p.kind == 2 { 2.9 } else { 1.55 }
+}
+
+priv fn pass_fan(mut v: Vec<f32>, a: Point, b: Point, c: Point, ca: u32, cb: u32, cc: u32, alpha: f64) {
+    let n = unit3(cross3(minus(b,a),minus(c,a)))
+    if n.y < 0.0 { n = times(n,-1.0) }
+    vert(mut v,a,n,ca,alpha,0.0,0.0)
+    vert(mut v,b,n,cb,alpha,1.0,0.0)
+    vert(mut v,c,n,cc,alpha,0.5,1.0)
+}
+
+priv fn pass_fern(mut v: Vec<f32>, base: Point, a: f64, r: f64, body: u32, edge: u32, dense: bool) {
+    let m: u64 = if dense { 5 } else { 3 }
+    let top = pass_polar(base,a,r*0.84,r*0.51)
+    let last = base
+    for j in 1..=m {
+        let t = j.to_f64()/m.to_f64()
+        let p = pass_lift(lerp3(base,top,t),0.18*r*(t*3.141593).sin())
+        let w = 0.33*r*(1.0-t*0.61)
+        let ink = blend_rgb(body,edge,t*0.8)
+        limb(mut v,last,p,0.012,0.008,4,body)
+        for side in 0..2 {
+            let b = pass_polar(p,a+if side == 0 { 1.1 } else { -1.1 },w,0.024)
+            plume(mut v,lerp3(last,p,0.6),b,w*0.34,0.017,ink)
+        }
+        last = p
+    }
+}
+
+priv fn pass_caps(mut v: Vec<f32>, p: Point, r: f64, h: PassPigment) {
+    let cap = plus(p,pt(r*0.11,r*0.74,0.0))
+    limb(mut v,p,cap,r*0.135,r*0.085,6,h.shine)
+    globe(mut v,cap,pt(r*0.58,r*0.12,r*0.59),9,3,h.edge)
+    globe(mut v,pass_lift(cap,r*0.08),pt(r*0.59,r*0.25,r*0.61),10,4,h.body)
+    for k in 0..5 {
+        let a = k.to_f64()*2.399
+        let q = pass_polar(cap,a,0.32*r,r*0.28)
+        globe(mut v,q,pt(0.06*r,0.035*r,0.06*r),4,2,h.shine)
+    }
+}
+
+priv fn pass_maple(mut v: Vec<f32>, p: Point, a: f64, r: f64, h: PassPigment) {
+    let center = pass_lift(p,0.027)
+    let last = pass_polar(p,a-2.28,r*0.43,0.0)
+    for i in 1..=10 {
+        let k = i.to_f64()
+        let t = a-2.28+0.456*k
+        let d = if i%2 == 1 { 0.97-0.085*(k-5.0).abs() } else { 0.44 }
+        let q = pass_polar(p,t,d*r,(0.096+0.033*(3.0*k).sin())*r)
+        pass_fan(mut v,center,last,q,h.body,blend_rgb(h.edge,h.body,d),blend_rgb(h.body,h.edge,d*0.7),1.0)
+        last = q
+    }
+    limb(mut v,pass_polar(p,a,-r*0.63,0.01),center,r*0.03,r*0.017,3,h.edge)
+}
+
+priv fn pass_gem(mut v: Vec<f32>, p: Point, r: f64, height: f64, a: f64, h: PassPigment) {
+    let apex = pass_polar(p,a,r*0.54,height)
+    let q = pass_polar(p,a,r*0.25,height*0.64)
+    let last = pass_polar(p,a,r,0.0)
+    let high = pass_polar(q,a,r*0.81,0.0)
+    for i in 1..=5 {
+        let theta = a + i.to_f64()*TAU/5.0
+        let b = pass_polar(p,theta,r,0.0)
+        let c = pass_polar(q,theta,r*0.81,height*0.11*(theta*2.0).sin())
+        let ink = blend_rgb(h.body,h.edge,0.33+0.29*theta.cos())
+        quad(mut v,last,high,c,b,ink)
+        pass_fan(mut v,high,c,apex,ink,h.edge,h.shine,1.0)
+        last = b
+        high = c
+    }
+}
+
+priv fn pass_shell(mut v: Vec<f32>, p: Point, a: f64, r: f64, h: PassPigment) {
+    let last = pass_polar(p,a-1.10,r*0.62,0.012)
+    let hump = pass_polar(p,a,0.31*r,r*0.32)
+    for k in 1..=10 {
+        let angle = a-1.10+0.22*k.to_f64()
+        let q = pass_polar(p,angle,r*(0.62+0.36*(((k.to_f64()-5.0)*0.3).cos())),0.012)
+        let line = if k%2 == 0 { h.edge } else { h.body }
+        if k==1 { pass_fan(mut v,p,last,hump,line,h.shine,h.body,1.0) }
+        pass_fan(mut v,hump,last,q,h.body,line,h.shine,1.0)
+        last = q
+    }
+    pass_fan(mut v,p,hump,last,h.edge,h.body,h.shine,1.0)
+}
+
+// Tilt and stem direction follow the five collision knots. Timber is cut
+// perpendicular to the actual tangent, with separate bark, sapwood and heart.
+priv fn pass_section(m: TrailMap, p: Prop, t: f64, height: f64) -> Point {
+    let x = p.x + (2.0*t-1.0)*p.radius
+    pass_lift(map_point(m,branch(p.z,p.x,p.radius,x),x),height)
+}
+
+priv fn pass_cut(mut v: Vec<f32>, point: Point, axis: Point, r: f64, h: PassPigment, n: u64) {
+    let rim:Point = unit3(cross3(axis,pt(0.0,1.0,0.0)))
+    let oak = if h.id == 8 { h.shine } else { blend_rgb(0xe4a663,h.edge,0.38) }
+    let center = plus(point,times(axis,0.003))
+    let far = center
+    let last = center
+    let bands:[f64;6] = [1.01,0.837,0.758,0.61,0.55,0.0]
+    for j in 0..5 {
+        let gain = bands[j]
+        let radius = r*gain
+        let color = if j == 0 { tint(h.body,0.7) } else if h.id == 8 && j > 1 { tint(h.bed,0.46) }
+                    else if j%2 == 0 { tint(oak,0.78) } else { oak }
+        let k = plus(center,times(rim,0.07*r*(1.0-gain)))
+        for i in 0..=n {
+            let a = i.to_f64()*TAU/n.to_f64()
+            let b = plus(times(rim,a.cos()),times(cross3(axis,rim),a.sin()))
+            let lo = plus(k,times(b,radius))
+            let hi = plus(k,times(b,r*bands[j+1]))
+            if i>0 {
+                tri(mut v,far,lo,hi,color)
+                if j<4 { tri(mut v,far,hi,last,color) }
+            }
+            far = lo
+            last = hi
+        }
+    }
+}
+
+priv fn pass_timber(mut v: Vec<f32>, m: TrailMap, p: Prop, h: PassPigment, mut rng: u32, near: bool) {
+    let cane = h.id == 8
+    let jointed = h.id == 5 || h.id == 11
+    let span: u64 = if near { 12 } else { 4 }
+    let n: u64 = if near { 11 } else { 6 }
+    let base_radius: f64 = if cane { 0.125 } else if h.id == 9 { 0.158 } else { 0.275 }
+    let last = pass_section(m,p,0.0,base_radius*0.78)
+    let thick = base_radius
+    for j in 1..=span {
+        let t = j.to_f64()/span.to_f64()
+        let r = base_radius*(1.0-0.33*t+0.071*(t*TAU*3.0).sin())
+        let rise = if jointed { 0.35*(t*TAU).sin().abs() } else { 0.0 }
+        let point = pass_section(m,p,t,r*0.78+rise)
+        let axis = unit3(minus(point,last))
+        let mid = lerp3(last,point,0.49)
+        limb(mut v,last,point,thick,r,n,if j%3==0 { tint(h.body,0.95) } else { h.body })
+        if j==1 { pass_cut(mut v,last,times(axis,-1.0),thick,h,n) }
+        if j==span { pass_cut(mut v,point,axis,r,h,n) }
+        if near {
+            let side = unit3(cross3(axis,pt(0.0,1.0,0.0)))
+            // Draw narrow flutes along the bark rather than isolated bands.
+            for k in 0..4 {
+                let turn = -1.13 + k.to_f64()*0.79
+                let radial = plus(times(side,turn.sin()),times(cross3(side,axis),turn.cos()))
+                let a = plus(last,times(radial,thick*0.98))
+                let b = plus(point,times(radial,r*0.98))
+                let ink = if cane { h.edge } else { tint(h.body,0.49+0.08*k.to_f64()) }
+                limb(mut v,a,b,0.012,0.013,3,ink)
+            }
+            if cane || h.id == 2 && j%2==0 {
+                let col = if cane { h.edge } else { tint(h.edge,0.76) }
+                let near_joint = plus(last,times(axis,0.047))
+                limb(mut v,last,near_joint,thick*1.07,thick*1.08,n,col)
+            }
+        }
+        if j%3==1 || jointed && j%2==0 {
+            let yaw = j.to_f64()*2.399 + pick(mut rng,-0.23,0.23)
+            let tip = pass_polar(mid,yaw,pick(mut rng,0.3,0.46),r+0.16)
+            let end = pass_polar(tip,yaw+0.45,0.18,0.041)
+            limb(mut v,mid,tip,r*0.37,0.046,6,h.body)
+            limb(mut v,tip,end,0.051,0.014,5,blend_rgb(h.body,h.edge,0.39))
+            if near && h.id == 0 && j == 4 {
+                pass_caps(mut v,tip,0.17,h)
+            } else if near && h.id == 4 {
+                pass_maple(mut v,tip,yaw,0.21,h)
+            } else if near && h.id == 1 {
+                pass_fern(mut v,tip,yaw,0.37,h.body,h.edge,true)
+            } else {
+                for k in 0..3 {
+                    let dir = yaw+k.to_f64()*2.25
+                    let b = pass_polar(tip,dir,if cane { 0.44 } else { 0.22 },0.08)
+                    plume(mut v,tip,b,if cane { 0.043 } else { 0.081 },0.029,if h.id==9 { h.edge } else { 0x8caa4c })
+                    if h.id==9 { globe(mut v,b,pt(0.056,0.042,0.061),5,3,h.edge) }
+                }
+            }
+        }
+        last = point
+        thick = r
+    }
+}
+
+priv fn pass_breakline(mut v: Vec<f32>, m: TrailMap, p: Prop, h: PassPigment, mut rng: u32, near: bool) {
+    let reef = h.id==13
+    let cap = h.id==10
+    let stone = h.id==3 || h.id==6 || h.id==12 || h.id==15
+    let sand = h.id==14
+    let count: u64 = if near { 12 } else { 7 }
+    for i in 0..count {
+        let t = i.to_f64()/(count-1).to_f64()
+        let base = pass_section(m,p,t,-0.071)
+        let yaw = pick(mut rng,-0.81,-0.24)
+        let r = pick(mut rng,0.21,0.35)
+        let height = 0.2+0.235*(t*3.141593).sin()+0.16*random(mut rng)
+        let pigment = blend_rgb(h.body,h.edge,random(mut rng)*0.31)
+        if reef || cap {
+            globe(mut v,base,pt(r*1.16,r*0.82,r*1.21),6,4,h.bed)
+            if cap {
+                pass_caps(mut v,pass_lift(base,r*0.65),r*1.69,h)
+            } else {
+                let root = pass_lift(base,0.08)
+                let joint = pass_polar(root,yaw,r*0.34,height*0.79)
+                limb(mut v,root,joint,r*0.56,r*0.27,6,pigment)
+                for k in 0..4 {
+                    let a = yaw+1.57*k.to_f64()
+                    let bend = pass_polar(joint,a,r*0.94,r*0.41)
+                    let end = pass_polar(bend,a+0.49,r*0.33,r*0.57)
+                    limb(mut v,joint,bend,r*0.26,r*0.17,5,pigment)
+                    limb(mut v,bend,end,r*0.18,r*0.11,5,h.edge)
+                    if near { globe(mut v,end,pt(0.037,0.039,0.037),5,3,h.shine) }
+                }
+            }
+        } else if sand {
+            // Wind-loaded line. The leeward side curls away from the crown.
+            globe(mut v,base,pt(0.59,height,0.48),if near { 9 } else { 6 },4,pigment)
+            if near {
+                let crest = pass_lift(base,height-0.019)
+                let fork = pass_polar(crest,yaw,0.21,-0.051)
+                limb(mut v,crest,fork,0.033,0.007,5,h.edge)
+            }
+        } else if stone {
+            let step: u64 = if h.id==12 || !near { 1 } else { 3 }
+            for level in 0..step {
+                let f = level.to_f64()/step.to_f64()
+                let half = height/(2.0*step.to_f64())
+                let center = pass_lift(base,height*f+half)
+                let width = if h.id==12 { 0.28 } else { r*(1.15-0.22*f) }
+                let shade = if level==1 { tint(h.bed,0.93) } else { pigment }
+                slab(mut v,center,pt(width,half+0.005,width*1.21),yaw+f*0.17,shade)
+            }
+            if near {
+                let crest = pass_lift(base,height-0.008)
+                slab(mut v,crest,pt(r*0.83,0.018,r*0.74),yaw,blend_rgb(pigment,h.edge,0.65))
+            }
+        } else {
+            pass_gem(mut v,base,r*1.31,height+0.17,yaw,h)
+            if near {
+                pass_gem(mut v,pass_polar(base,yaw+2.6,r,0.0),r*0.69,height*0.87,yaw-2.4,h)
+            }
+        }
+    }
+}
+
+// A flexed bank samples the actual trail, including banking on corners.
+priv fn pass_patch(m: TrailMap, p: Prop, seed: f64, a: f64, f: f64, height: f64) -> Point {
+    let k = 0.911+0.071*(3.0*a+seed).sin()+0.055*(5.0*a+seed).cos()+0.035*(8.0*a-seed).sin()
+    let x = k*f*a.cos()
+    let z = k*f*a.sin()
+    let bend = (7.0*z+3.0*x+seed).sin()*f*(1.0-f)*0.18
+    let base = map_point(m,p.z+pass_len(p)*z,p.x+p.radius*(x+bend))
+    pass_lift(base,0.029+height*(1.0-f*f)-0.055*smooth(0.955,1.0,f))
+}
+
+priv fn pass_film(mut v: Vec<f32>, m: TrailMap, p: Prop, h: PassPigment, near: bool, height: f64, wet: bool) {
+    let n: u64 = if near { 28 } else { 14 }
+    let seed = p.index.to_f64()*0.7023
+    let steps: [f64;5] = [0.0,0.391,0.735,0.958,1.0]
+    let mid = pass_patch(m,p,seed,0.0,0.0,height)
+    let inner = mid
+    let outer = mid
+    let prev = h.body
+    for ring in 0..4 {
+        let f = steps[ring]
+        let t = steps[ring+1]
+        let opacity = if wet { 0.79-0.18*f } else { 1.0 }
+        for i in 0..=n {
+            let a = TAU*(i%n).to_f64()/n.to_f64()
+            let left = if ring==0 { mid } else { pass_patch(m,p,seed,a,f,height) }
+            let right = pass_patch(m,p,seed,a,t,height)
+            let glint = 0.5+0.29*(4.0*a+seed).cos()+0.21*(11.0*a-seed).sin()
+            let center = blend_rgb(h.body,h.edge,0.08+f*f*0.41*glint)
+            let rim = if ring==3 { h.bed } else { blend_rgb(h.body,h.edge,0.1+0.76*glint*t*t) }
+            if i>0 {
+                pass_fan(mut v,inner,outer,right,center,prev,rim,opacity)
+                if ring>0 { pass_fan(mut v,inner,right,left,center,rim,center,opacity) }
+            }
+            inner = left
+            outer = right
+            prev = rim
+        }
+    }
+}
+
+priv fn pass_runoff(mut opaque: Vec<f32>, mut film: Vec<f32>, m: TrailMap, p: Prop,
+                     h: PassPigment, mut rng: u32, near: bool) {
+    let clay = h.id==6 || h.id==15
+    let drift = h.id==14 || h.id==13
+    let pool = !clay && !drift
+    let height = if drift { 0.085 } else if clay { 0.036 } else { 0.006 }
+    if pool {
+        pass_film(mut film,m,p,h,near,height,true)
+    } else {
+        pass_film(mut opaque,m,p,h,near,height,false)
+    }
+    let n: u64 = if near { 24 } else { 7 }
+    for i in 0..n {
+        let a = i.to_f64()*2.399+pick(mut rng,-0.21,0.21)
+        let f = if i%5==1 { pick(mut rng,0.12,0.58) } else { pick(mut rng,0.69,0.99) }
+        let base = pass_patch(m,p,p.index.to_f64()*0.7023,a,f,height)
+        let r = pick(mut rng,0.024,0.093)
+        if drift {
+            globe(mut opaque,base,pt(r*2.8,r*0.64,r*1.65),6,3,blend_rgb(h.body,h.edge,f*0.49))
+        } else if clay {
+            let tip = pass_polar(base,a+0.27,r*3.47,0.017)
+            limb(mut opaque,base,tip,0.016,0.006,4,tint(h.bed,0.77))
+            limb(mut opaque,tip,pass_polar(tip,a-0.52,r*1.91,-0.004),0.007,0.003,3,h.bed)
+        } else if i%5==0 && (h.id==5 || h.id==11) {
+            globe(mut opaque,base,pt(r*2.28,r*0.19,r*1.81),8,3,0x6a963c)
+            for k in 0..5 {
+                plume(mut opaque,base,pass_polar(base,1.2566*k.to_f64(),r,r*0.64),r*0.41,0.009,0xffc7cf)
+            }
+        } else if i%4==0 && h.id==4 {
+            pass_maple(mut opaque,base,a,r*2.2,h)
+        } else if i%3==0 && (h.id==7 || h.id==16) {
+            pass_gem(mut opaque,base,r*0.77,r*1.44,a,h)
+        } else if i%5==0 && (h.id==9 || h.id==12) {
+            pass_shell(mut opaque,base,a,r*1.95,h)
+        } else {
+            // Meniscus and bubbles are raised enough for the refractive film
+            // to sit below the reflected highlight.
+            globe(mut opaque,base,pt(r*1.28,r*0.28,r*0.73),6,3,blend_rgb(h.body,h.edge,0.54))
+            if near { globe(mut opaque,pass_lift(base,0.28*r),pt(r*0.59,0.004,r*0.12),4,2,h.shine) }
+        }
+    }
+}
+
+priv fn pass_litter(mut v: Vec<f32>, m: TrailMap, p: Prop, h: PassPigment, mut rng: u32, near: bool) {
+    let n: u64 = if near { 51 } else { 16 }
+    let snow = h.id==7
+    let pebbles = h.id==3 || h.id==6 || h.id==15
+    let minor = tint(h.bed,0.76)
+    let height = if snow { 0.19 } else { 0.035 }
+    if snow || pebbles || h.id==5 || h.id==10 { pass_film(mut v,m,p,h,near,height,false) }
+    for j in 0..n {
+        let a = j.to_f64()*2.399+0.43*random(mut rng)
+        let t = ((j.to_f64()+0.36)/n.to_f64()).sqrt()*pick(mut rng,0.78,1.0)
+        let yaw = a+pick(mut rng,0.18,1.12)
+        let r = pick(mut rng,0.205,0.413)*(1.36-0.61*t)
+        let base = pass_patch(m,p,p.index.to_f64()*0.7023,a,t,height)
+        let pigment = blend_rgb(h.body,h.edge,0.66*random(mut rng))
+        if snow {
+            globe(mut v,pass_lift(base,-r*0.093),pt(r*1.3,r*0.53,r*0.91),if near { 7 } else { 5 },3,pigment)
+        } else if pebbles {
+            slab(mut v,base,pt(r*0.58,r*0.14,r*0.47),yaw,pigment)
+            if near && h.id==3 { pass_gem(mut v,base,r*0.19,r*0.42,yaw,h) }
+        } else if h.id==16 {
+            pass_gem(mut v,base,r*0.49,r*0.72,yaw,h)
+        } else if h.id==14 {
+            let pivot = pass_lift(base,r*0.16)
+            for k in 0..4 {
+                let b = pass_polar(pivot,yaw+1.57*k.to_f64(),r*0.7,r*0.31)
+                let c = pass_polar(b,yaw+2.17*k.to_f64(),r*0.32,r*0.35)
+                limb(mut v,base,b,0.028,0.013,3,h.body)
+                limb(mut v,b,c,0.012,0.003,3,h.edge)
+            }
+        } else if h.id==13 || h.id==12 {
+            if h.id==12 { globe(mut v,base,pt(r*0.85,r*0.32,r),5,3,h.body) }
+            pass_shell(mut v,pass_lift(base,if h.id==12 { r*0.22 } else { 0.0 }),yaw,r,h)
+        } else if h.id==5 {
+            globe(mut v,base,pt(r*0.87,0.018,r*0.72),7,3,tint(h.body,0.8+t*0.32))
+            if j%5==0 {
+                for k in 0..7 {
+                    plume(mut v,base,pass_polar(base,yaw+0.8976*k.to_f64(),r*0.46,r*0.44),r*0.16,0.023,h.edge)
+                }
+            }
+        } else if h.id==10 && j%3==0 {
+            pass_caps(mut v,base,r*0.91,h)
+        } else if h.id==1 && j%4==0 {
+            pass_fern(mut v,base,yaw,1.52*r,h.body,h.edge,near)
+        } else if h.id==4 {
+            pass_maple(mut v,base,yaw,r,h)
+        } else {
+            let width = if h.id==8 || h.id==0 { r*0.13 } else { r*0.32 }
+            let end = pass_polar(base,yaw,r,0.037)
+            let low = pass_lift(base,-0.035)
+            plume(mut v,low,end,width,0.068,pigment)
+            plume(mut v,low,pass_polar(base,yaw+2.54,r*0.78,0.022),width,0.06,h.body)
+            if h.id==0 && j%5==0 {
+                let top = pass_polar(base,yaw-0.21,r*0.49,r*0.32)
+                limb(mut v,base,top,r*0.22,r*0.14,6,minor)
+                globe(mut v,top,pt(r*0.14,r*0.14,r*0.14),5,3,h.body)
+            } else if h.id==9 && j%3==0 {
+                globe(mut v,end,pt(0.084,0.072,0.075),6,3,h.edge)
+            } else if h.id==11 || h.id==8 || h.id==2 {
+                limb(mut v,pass_polar(base,yaw,-0.13,0.004),end,r*0.061,r*0.023,4,h.edge)
+            }
+        }
+    }
+}
+
+// The throat is hollow. The outer bevel starts below the tread, crosses
+// the edge at a common angular station, and narrows to the physics sleeve.
+@derive(Copy)
+priv struct PassStone {
+    p: Point
+    n: Point
+    color: u32
+}
+
+priv fn pass_corner(mut v: Vec<f32>, a: PassStone) {
+    vert(mut v,a.p,a.n,a.color,1.0,0.0,0.0)
+}
+
+priv fn pass_strip(mut v: Vec<f32>, a: PassStone, b: PassStone, c: PassStone, d: PassStone) {
+    pass_corner(mut v,a)
+    pass_corner(mut v,b)
+    pass_corner(mut v,c)
+    pass_corner(mut v,a)
+    pass_corner(mut v,c)
+    pass_corner(mut v,d)
+}
+
+priv fn pass_wall_point(m: TrailMap, p: Prop, a: f64, scale: f64) -> Point {
+    map_point(m,p.z-pass_len(p)*scale*a.cos(),p.x+p.radius*scale*a.sin())
+}
+
+priv fn pass_throat(mut v: Vec<f32>, m: TrailMap, p: Prop, h: PassPigment, near: bool) {
+    let center = map_point(m,p.z,p.x)
+    let tangent = unit3(minus(map_base(m,p.z+0.08),map_base(m,p.z-0.08)))
+    let inv_yaw = 1.0 / norm(tangent.x,tangent.z)
+    let forward = pt(tangent.x*inv_yaw,0.0,tangent.z*inv_yaw)
+    let right = pt(forward.z,0.0,-forward.x)
+    let phase = (p.index%997).to_f64()*0.57
+    let strata = h.id==6 || h.id==14 || h.id==15
+    let joint = h.id==3 || h.id==7 || h.id==12 || h.id==16
+    let cap = h.id==10 || h.id==13
+    let light = blend_rgb(h.edge,0xffdb94,0.36)
+    let base = PassStone { p:center, n:pt(0.0,1.0,0.0), color:h.body }
+    let previous: [PassStone;15] = [base;15]
+    let high: u64 = if near { 12 } else { 6 }
+    // Ground uses 24 steps down each half arc, even at reduced detail.
+    for i in 0..=48 {
+        let a = TAU*(i%48).to_f64()/48.0
+        let sn = a.sin()
+        let cs = a.cos()
+        let guide = plus(times(right,-sn),times(forward,cs))
+        let ridge = 0.5+0.5*(13.0*a+phase+1.6*(3.0*a).sin()).cos()
+        let jointing = if joint { (a*5.0+phase).sin().abs() } else { ridge }
+        let noise = 0.04+jointing*0.058
+        let at_rim = pass_wall_point(m,p,a,1.0)
+        let crest = pass_lift(pass_wall_point(m,p,a,1.042+0.021*ridge),0.066+0.039*ridge)
+        let corner = PassStone { p:pass_lift(pass_wall_point(m,p,a,1.135+noise),-0.067),
+            n:plus(pt(0.0,1.0,0.0),times(guide,-0.35)), color:h.bed }
+        let top = PassStone { p:crest,n:pt(0.0,1.0,0.0),color:blend_rgb(h.edge,h.body,0.25+0.56*ridge) }
+        let edge = PassStone { p:pass_lift(at_rim,0.026),n:plus(guide,pt(0.0,0.68,0.0)),color:h.body }
+        let outer = corner
+        for j in 0..=high+2 {
+            let item = corner
+            if j==1 { item=top }
+            else if j==2 { item=edge }
+            else if j>2 {
+                let t = (j-2).to_f64()/high.to_f64()
+                let joint_gain = jointing*0.054
+                let y = WALL_DEPTH*t
+                let band = if strata { 0.28*(3.0*a+phase).cos() } else { 0.106*(7.0*a+4.0*t).sin() }
+                let depth = y + band*(3.141593*t).sin()
+                // Below the bevel move smoothly from surface map samples
+                // to the swept ellipse in the local tangent/normal frame.
+                let taper = 1.013-0.20*t+0.038+joint_gain+0.12*smooth(0.7,1.0,t)
+                let delta = plus(times(right,p.radius*sn*taper),times(forward,-pass_len(p)*cs*taper))
+                let at_depth = plus(center,delta)
+                let below = pass_lift(at_depth,-depth)
+                let edge_y = at_rim.y-y
+                let start = pt(at_rim.x,edge_y,at_rim.z)
+                let shape = lerp3(start,below,smooth(0.0,0.455,t))
+                let facing = plus(guide,pt(0.0,0.15+0.38*jointing,0.0))
+                let striation = if strata { 0.41*(0.5+0.5*(t*TAU*4.8+a.sin()).sin()) } else { 0.11 }
+                let dark = tint(h.bed,0.52)
+                let colour = blend_rgb(h.body,h.edge,striation)
+                let exposure = 0.87-0.37*(t*3.141593).sin()+0.13*jointing
+                let pigment = tint(blend_rgb(dark,colour,0.51+0.41*ridge),exposure)
+                if cap && j%4==0 { pigment=blend_rgb(pigment,h.edge,0.42) }
+                let exit = smooth(0.67,1.0,t)*(0.48-0.18*cs)
+                item = PassStone { p:shape, n:facing,color:blend_rgb(pigment,light,exit) }
+            }
+            if i>0 && j>0 {
+                pass_strip(mut v,previous[j-1],outer,item,previous[j])
+            }
+            if j>0 { previous[j-1]=outer }
+            if j==high+2 { previous[j]=item }
+            outer=item
+        }
+        if near && i<48 && i%4==2 {
+            let q = pass_lift(crest,-0.035)
+            if joint {
+                pass_gem(mut v,q,0.079+0.041*ridge,0.093+ridge*0.19,a,h)
+            } else if cap {
+                pass_caps(mut v,q,0.15+0.12*ridge,h)
+            } else if strata {
+                slab(mut v,q,pt(0.185,0.068,0.081),a,blend_rgb(h.body,h.edge,ridge*0.71))
+            } else if h.id==1 || h.id==5 || h.id==11 {
+                pass_fern(mut v,q,a+1.57,0.43+0.23*ridge,0x597332,h.edge,false)
+            } else {
+                let elbow = pass_lift(plus(at_rim,times(guide,0.058)),-0.19)
+                let tip = pass_lift(plus(elbow,times(guide,0.034)),-0.18-0.39*ridge)
+                limb(mut v,q,elbow,0.065,0.042,5,h.bed)
+                limb(mut v,elbow,tip,0.043,0.009,5,h.body)
+            }
+        }
+    }
+}
+
+// A patch of illuminated floor is visible below the mouth from the road.
+// The drop itself replaces this distant patch with the real lower layer.
+priv fn pass_glimpse(mut v: Vec<f32>, m: TrailMap, p: Prop, h: PassPigment) {
+    let center = pass_lift(map_point(m,p.z,p.x),-9.60)
+    let ink = blend_rgb(h.edge,0xffe6a8,0.56)
+    let last = pass_polar(center,0.0,9.5,0.0)
+    for i in 1..=16 {
+        let a = i.to_f64()*TAU/16.0
+        let q = pass_polar(center,a,9.5,0.0)
+        pass_fan(mut v,center,last,q,ink,h.bed,h.bed,1.0)
+        last=q
+    }
+}
+
+pub fn native_obstacle(mut opaque: Vec<f32>, mut transparent: Vec<f32>, m: TrailMap, p: Prop, near: bool) {
+    if p.kind<1 || p.kind>4 || !(p.radius>0.0) { return }
+    let id = map_biome(m,p.z)
+    let h = pass_ink(id,p.kind)
+    let rng = decor(m.seed ^ p.index ^ 0x57c239a1)
+    if p.kind==BRANCH {
+        if id==0 || id==1 || id==2 || id==4 || id==5 || id==8 || id==9 || id==11 {
+            pass_timber(mut opaque,m,p,h,mut rng,near)
+        } else {
+            pass_breakline(mut opaque,m,p,h,mut rng,near)
+        }
+    } else if p.kind==MOUTH {
+        pass_throat(mut opaque,m,p,h,near)
+        pass_glimpse(mut opaque,m,p,h)
+    } else if p.kind==LEAF {
+        pass_litter(mut opaque,m,p,h,mut rng,near)
+    } else if p.kind==PUDDLE {
+        pass_runoff(mut opaque,mut transparent,m,p,h,mut rng,near)
+    }
+}
+
+// Short-lived strip around the entrance. The inside ring matches the top
+// of the full terrain cut, including its world bend and bank. Nothing spans
+// the hole. The lower trail has its own independent seed and world origin.
+priv fn pass_deck(mut v: Vec<f32>, m: TrailMap, p: Prop) {
+    let factor: [f64;8] = [1.0,1.10,1.36,1.8,2.4,3.2,4.2,5.6]
+    let base = PassStone { p:pt(0.0,0.0,0.0),n:pt(0.0,1.0,0.0),color:0 }
+    let previous: [PassStone;8] = [base;8]
+    for i in 0..=48 {
+        let a = TAU*(i%48).to_f64()/48.0
+        let outer = base
+        for j in 0..8 {
+            let z = p.z-pass_len(p)*factor[j]*a.cos()
+            let line = map_line(m,z)
+            let x = p.x+p.radius*factor[j]*a.sin()
+            let pos = map_at(line,x)
+            let palette = ground_pigment(line)
+            let edge = blend_rgb(palette.edge,palette.soil,smooth(4.5,7.1,x.abs()))
+            let body = blend_rgb(palette.heart,edge,smooth(2.3,5.8,x.abs()))
+            let k = (0.87+0.086*trail_grain(z,x))*(0.6+0.40*smooth(1.0,1.4,factor[j]))
+            let item = PassStone { p:pos,n:pt(0.0,1.0,0.22),color:tint(body,k) }
+            if i>0 && j>0 { pass_strip(mut v,previous[j-1],outer,item,previous[j]) }
+            if j>0 { previous[j-1]=outer }
+            if j==7 { previous[j]=item }
+            outer=item
+        }
+    }
+}
+
+priv fn pass_ramp(mut v: Vec<f32>, m: TrailMap, offset: Point, h: PassPigment) {
+    let delta: [f64;14] = [0.0,0.61,1.18,1.72,2.21,2.88,3.56,4.19,4.74,5.18,5.75,7.32,12.0,26.0]
+    let base = PassStone { p:offset,n:pt(0.0,1.0,0.0),color:0 }
+    let previous: [PassStone;27] = [base;27]
+    let key = blend_rgb(h.edge,0xffefb5,0.75)
+    for i in 0..=51 {
+        let k = i.to_f64()
+        let z = if i<36 { k*0.83-4.0 } else { 25.88+1.11*(k-36.0)+0.398*(k-36.0)*(k-36.0) }
+        let line = map_line(m,z)
+        let palette = ground_pigment(line)
+        let outer = base
+        for j in 0..27 {
+            let x = if j<13 { -delta[13-j] } else { delta[j-13] }
+            let pos = plus(offset,map_at(line,x))
+            let edge = blend_rgb(palette.edge,palette.soil,smooth(4.5,7.2,x.abs()))
+            let body = blend_rgb(palette.heart,edge,smooth(2.3,5.8,x.abs()))
+            let light = 1.0-smooth(0.38,1.22,norm((x-0.24)/3.18,(z-8.74)/3.88))
+            let brightness = 0.94+0.058*trail_grain(z,x)-0.25*(1.0-smooth(7.7,17.0,z))
+            let color = blend_rgb(tint(body,brightness),key,light*0.65)
+            let n = pt(-0.43*sign(x)*smooth(2.47,5.14,x.abs()),1.0,0.17)
+            let item = PassStone { p:pos,n:n,color:color }
+            if j>0 && i>0 { pass_strip(mut v,previous[j-1],outer,item,previous[j]) }
+            if j>0 { previous[j-1]=outer }
+            if j==26 { previous[j]=item }
+            outer=item
+        }
+    }
+}
+
+// Root or mineral buttresses frame the lower exit. The glow is a series
+// of soft ground-facing bands, leaving the central sight line unobstructed.
+priv fn pass_supports(mut v: Vec<f32>, mut glass: Vec<f32>, m: TrailMap, offset: Point, h: PassPigment) {
+    let seed = decor(m.seed ^ 0x8c172d15)
+    let wet = h.id==5 || h.id==9 || h.id==11 || h.id==12 || h.id==13
+    let rock = h.id==3 || h.id==6 || h.id==7 || h.id==12 || h.id>=14
+    let color = blend_rgb(h.edge,0xffebad,0.63)
+    for i in 0..28 {
+        let side: f64 = if i%2==0 { -1.0 } else { 1.0 }
+        let z = 2.0+1.42*i.to_f64()+pick(mut seed,0.0,0.88)
+        let lane = side*pick(mut seed,5.81,7.47)
+        let foot = plus(offset,map_point(m,z,lane))
+        let rise = pick(mut seed,1.91,5.83)
+        let lean = pt(side*1.21,rise*0.75,0.63)
+        let p = pass_lift(foot,-0.49)
+        let top = plus(p,lean)
+        let r = pick(mut seed,0.44,0.95)
+        let ink = tint(h.body,pick(mut seed,0.49,0.88))
+        if rock {
+            if h.id==7 || h.id==16 {
+                pass_gem(mut v,p,r,rise,z,h)
+            } else {
+                for step in 0..4 {
+                    let center = pass_lift(p,0.114*rise+0.219*step.to_f64()*rise)
+                    slab(mut v,center,pt(r,0.124*rise,r*1.48),0.17*z,if step==2 { h.bed } else { ink })
+                }
+            }
+        } else {
+            limb(mut v,p,top,r*1.18,r*0.61,7,ink)
+            limb(mut v,top,pass_polar(top,z,0.53,0.61*rise),r*0.63,r*0.31,7,h.bed)
+            for k in 0..3 {
+                let b = pass_polar(foot,z+1.62*k.to_f64(),r*1.17,-0.19)
+                limb(mut v,b,lerp3(p,top,0.66),r*0.36,r*0.11,5,h.bed)
+            }
+        }
+        let edge = plus(offset,map_point(m,z,side*pick(mut seed,4.89,5.55)))
+        if h.id==10 || h.id==13 {
+            pass_caps(mut v,edge,0.61,h)
+        } else if rock {
+            pass_gem(mut v,pass_lift(edge,-0.079),r*0.29,r*0.77,z,h)
+        } else {
+            pass_fern(mut v,pass_lift(edge,-0.029),z,0.98,0x457438,0x97be4a,false)
+        }
+        if wet || i%3==0 {
+            let q = plus(edge,pt(-side*0.46,pick(mut seed,0.17,0.79),0.11))
+            let u = pt(0.049,0.0,0.0)
+            let b = pt(0.0,0.058,0.0)
+            pass_fan(mut glass,minus(q,u),plus(q,b),plus(q,u),h.edge,color,h.shine,0.54)
+            pass_fan(mut glass,minus(q,u),minus(q,b),plus(q,u),color,h.edge,h.shine,0.54)
+        }
+    }
+}
+
+priv fn pass_build(mut opaque: Vec<f32>, mut transparent: Vec<f32>, m: TrailMap,
+                   p: Prop, d: [f64], lower: TrailMap) {
+    let h = pass_ink(map_biome(m,p.z),MOUTH)
+    let shift = pt(d[14],d[15],d[16])
+    pass_deck(mut opaque,m,p)
+    pass_throat(mut opaque,m,p,h,true)
+    pass_ramp(mut opaque,lower,shift,h)
+    pass_supports(mut opaque,mut transparent,lower,shift,h)
+}
+
+priv fn pass_follow(mut dest: [f64], m: TrailMap, z: f64, lane: f64, speed: f64, vx: f64) {
+    let view = native_lens()
+    let rider: [f64;24] = [0.0;24]
+    rider[0] = z
+    rider[1] = lane
+    rider[2] = speed
+    rider[10] = vx
+    follow_view(mut view,mut dest,m,rider,16.0/9.0,0.0,0,false)
+}
+
+priv fn pass_position(v: [f64], first: u64) -> Point {
+    pt(v[first],v[first+1],v[first+2])
+}
+
+// Move horizontally into the mouth before lowering the lens. During a
+// bounce the eye is constrained to a smaller, smoothly tapered ellipse.
+// Once below the last lip, release that constraint and match follow_view
+// on the lower layer. Aim is blended in ray space to prevent yaw flips.
+pub fn native_dive_camera(mut pose_out: [f64], m: TrailMap, p: Prop, d: [f64], lower: TrailMap) {
+    if pose_out.len()<10 || d.len()<28 { return }
+    let ball = pass_position(d,0)
+    let center = pass_position(d,6)
+    let below = pass_position(d,14)
+    let age = d[17]
+    let enter = smooth(0.003,0.352,age)
+    let align = smooth(0.004,0.391,age)
+    let start_frame: [f64;11] = [0.0;11]
+    let end_frame: [f64;11] = [0.0;11]
+    let z = ball.z-below.z
+    let lane = ball.x-below.x
+    let ground = plus(below,map_point(lower,z,lane))
+    let remain = ball.y-ground.y-RADIUS
+    let settle = 1.0-smooth(0.032,3.53,remain)
+    let dx = ball.x-center.x
+    let dz = ball.z-center.z
+    let cross = dx*d[9]-dz*d[10]
+    let along = dx*d[10]+dz*d[9]
+    let upper = center.y-RADIUS
+    // Duck through the neck before pulling back. A late release forces
+    // almost the whole shoulder-camera offset into one or two frames.
+    let drift = 0.92*(1.0-smooth(1.95,5.6,remain))
+    let y = ball.y+2.25+0.49*smooth(0.25,1.96,-along)-drift
+    let eye = pt(center.x,y,center.z)
+    let heading = pt(d[10],0.0,d[9])
+    let first = eye
+    let initial_aim = heading
+    if age<0.525 {
+        let lane_in = bound(ball.x-map_base(m,ball.z).x,-EDGE,EDGE)
+        pass_follow(mut start_frame,m,ball.z,lane_in,d[13],d[3])
+        first = pass_position(start_frame,0)
+        initial_aim = minus(pass_position(start_frame,3),first)
+        y = mix(first.y,y,smooth(0.098,0.525,age))
+    }
+    let last = eye
+    let final_aim = heading
+    if settle>0.0 {
+        pass_follow(mut end_frame,lower,z,lane,bound(d[5],MIN_SPEED,TOP_SPEED),d[3])
+        last = plus(below,pass_position(end_frame,0))
+        final_aim = minus(pass_position(end_frame,3),pass_position(end_frame,0))
+        y = mix(y,last.y,settle)
+    }
+    let dip = upper-y
+    let taper = 1.0-0.195*bound(dip/WALL_DEPTH,0.0,1.0)
+    let cx = 0.45*cross
+    let cz = -1.54+0.39*bound(along,-2.16,1.7)-0.58*smooth(2.6,5.23,dip)
+    let rx = std.f64.max(0.38,p.radius*taper-0.48)
+    let rz = std.f64.max(0.64,pass_len(p)*taper-0.52+0.35*smooth(3.8,5.39,dip))
+    let factor = 1.0/std.f64.max(1.0,norm(cx/rx,cz/rz))
+    let focus = pt(center.x+(cx*d[9]+cz*d[10])*factor,y,center.z+(cz*d[9]-cx*d[10])*factor)
+    let release = (1.0-smooth(0.032,2.18,remain))*smooth(WALL_DEPTH-0.03,WALL_DEPTH+0.22,dip)
+    eye = lerp3(lerp3(first,focus,enter),last,release)
+    eye.y = y
+    let aim = minus(ball,eye)
+    // Keep an upward margin for the path ahead, but never let the optical
+    // axis become vertical when the marble is momentarily behind the eye.
+    let fwd = aim.x*d[10]+aim.z*d[9]
+    let lead = std.f64.max(0.0,0.37-fwd)
+    aim = plus(aim,times(heading,lead))
+    aim = plus(unit3(aim),pt(heading.x*0.094,0.066,heading.z*0.094))
+    aim = lerp3(unit3(initial_aim),unit3(aim),align)
+    aim = lerp3(aim,unit3(final_aim),release)
+    let target = plus(eye,times(unit3(aim),10.5))
+    pose_out[0]=eye.x
+    pose_out[1]=eye.y
+    pose_out[2]=eye.z
+    pose_out[3]=target.x
+    pose_out[4]=target.y
+    pose_out[5]=target.z
+    for i in 0..3 { pose_out[6+i]=d[i] }
+    pose_out[9]=0.86+0.242*enter*(1.0-release)
+    if pose_out.len()>10 { pose_out[10]=0.0 }
+}
+
+/// Supply empty, persistent geometry buffers on the first frame of a
+/// passage. Stepping the descent thereafter updates only the camera pose.
+pub fn native_dive_to(mut opaque: Vec<f32>, mut transparent: Vec<f32>, mut pose_out: [f64],
+                      m: TrailMap, p: Prop, d: [f64], lower: TrailMap) {
+    if d.len()<28 || pose_out.len()<10 { return }
+    if opaque.is_empty() { pass_build(mut opaque,mut transparent,m,p,d,lower) }
+    native_dive_camera(mut pose_out,m,p,d,lower)
+}
+
+pub fn native_dive(mut opaque: Vec<f32>, mut transparent: Vec<f32>, mut pose_out: [f64],
+                   m: TrailMap, p: Prop, d: [f64]) {
+    let lower = dive_map(m,p,m.offset+p.z)
+    native_dive_to(mut opaque,mut transparent,mut pose_out,m,p,d,lower)
+}
+
+/// Normalized preview for the Workshop. Replay the same gravity and wall
+/// response as Endless. The active ride always supplies its real drop state.
+pub fn native_passage(mut opaque: Vec<f32>, mut transparent: Vec<f32>, mut pose_out: [f64],
+                      m: TrailMap, p: Prop, t: f64, x: f64, rot: f64) {
+    let lower = dive_map(m,p,m.offset+p.z)
+    let d: [f64;28] = [0.0;28]
+    let dx = bound(x,-p.radius*0.91,p.radius*0.91)
+    let k = dx/p.radius
+    let lip = p.z-pass_len(p)*(0.97*0.97-k*k).sqrt()
+    dive_start(mut d,m,p,lip,p.x+dx,0.0,21.0,rot)
+    let end = d
+    let elapsed: f64 = 0.0
+    for _ in 0..210 {
+        let _ = fall(mut end,1.0/120.0,0.0,0.0)
+        elapsed += 1.0/120.0
+        let floor = end[15]+map_point(lower,end[24],end[25]).y+RADIUS
+        if land(mut end,floor)==1 { break }
+    }
+    let time = elapsed*bound(t,0.0,1.0)
+    while time>0.000001 {
+        let delta = std.f64.min(time,1.0/120.0)
+        let _ = fall(mut d,delta,0.0,0.0)
+        time -= delta
+    }
+    native_dive_to(mut opaque,mut transparent,mut pose_out,m,p,d,lower)
+}
+
+test "passage pose keeps the ball visible from a swept entry to the catch ramp" {
+    let order_rows: [f64;19] = [0.0;19]
+    order_rows[1]=1.0
+    let m = make_map(137,0,3,false,std.f64.INFINITY,0.0,order_rows)
+    let list = contact_rows(m,180.0,360.0)
+    let closed = false
+    for p in list {
+        if p.kind!=MOUTH { continue }
+        let offset = p.x-0.18
+        let hit_time = sweep(MOUTH,p.z,p.x,p.radius,p.length,p.z-4.0,offset,p.z,offset)
+        assert hit_time>0.0 && hit_time<1.0
+        let lower = dive_map(m,p,p.z)
+        let d: [f64;28] = [0.0;28]
+        let pose_out: [f64;11] = [0.0;11]
+        let rock: Vec<f32> = []
+        let water: Vec<f32> = []
+        dive_start(mut d,m,p,p.z-4.0+4.0*hit_time,offset,0.15,26.0,0.0)
+        native_dive_to(mut rock,mut water,mut pose_out,m,p,d,lower)
+        let n = rock.len()
+        assert n>1024*36 && n%36==0 && water.len()>0 && water.len()%36==0
+        let last_eye = pass_position(pose_out,0)
+        for _ in 0..180 {
+            assert fall(mut d,1.0/120.0,0.25,0.0)==0
+            let floor = d[15]+map_point(lower,d[24],d[25]).y+RADIUS
+            let caught = land(mut d,floor)
+            native_dive_to(mut rock,mut water,mut pose_out,m,p,d,lower)
+            assert rock.len()==n && pose_out[9]>=0.86 && pose_out[9]<=1.103
+            let eye = pass_position(pose_out,0)
+            let step = minus(eye,last_eye)
+            assert norm3(step.x,step.y,step.z)<0.6
+            last_eye=eye
+            let ball = pass_position(pose_out,6)
+            let axis = unit3(minus(pass_position(pose_out,3),eye))
+            let ray = minus(ball,eye)
+            let sight = unit3(ray)
+            assert norm3(ray.x,ray.y,ray.z)>1.65
+            assert sight.x*axis.x+sight.y*axis.y+sight.z*axis.z>0.91
+            assert ball.x==d[0] && ball.y==d[1] && ball.z==d[2]
+            if caught==1 {
+                assert (ball.z-eye.z-5.25).abs()<0.001
+                closed=true
+                break
+            }
+        }
+    }
+    assert closed
+}
+
+test "passage models cover all journal entries without changing the route" {
+    let plan: [f64;19] = [0.0;19]
+    plan[1]=1.0
+    let opaque: Vec<f32> = []
+    let transparent: Vec<f32> = []
+    for id in 0..17 {
+        plan[2]=id.to_f64()
+        let m = make_map(17,0,3,false,std.f64.INFINITY,0.0,plan)
+        for k in 1..=4 {
+            let p = Prop { kind:k.to_i32(),index:5,z:52.0,x:0.6,radius:1.55,length:if k==2 { 3.12 } else { 1.55 } }
+            opaque.clear()
+            transparent.clear()
+            native_obstacle(mut opaque,mut transparent,m,p,true)
+            assert opaque.len()%36==0 && transparent.len()%36==0 && opaque.len()>0
+            let i: u64 = 0
+            while i<opaque.len() {
+                assert opaque[i+9].is_finite() && opaque[i+10].is_finite() && opaque[i+11].is_finite()
+                i+=12*17
+            }
+        }
+    }
+}

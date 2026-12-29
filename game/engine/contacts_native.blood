@@ -1,0 +1,93 @@
+/// Collision and rendering consume exactly the same deterministic prop records.
+/// The four slots in a section keep their original identifiers even when an
+/// edition omits a hollow or the trial finish removes the last obstacle.
+namespace underbough
+
+@derive(Copy)
+pub struct Prop {
+    pub kind: i32
+    pub index: u32
+    pub z: f64
+    pub x: f64
+    pub radius: f64
+    pub length: f64
+}
+
+pub fn contact_rows(m: TrailMap, low: f64, high: f64) -> Vec<Prop> {
+    let v: Vec<Prop> = []
+    if !low.is_finite() || !high.is_finite() || high <= low || high <= 0.0 { return v }
+    let from = std.f64.max(0.0, (low / SECTION).floor())
+    let to = std.f64.min((high / SECTION).floor() + 1.0, from + 32.0)
+    let pieces: [f64; 24] = [0.0; 24]
+    for section in from.to_u64()..to.to_u64() {
+        let n = hazards(mut pieces, m.seed, m.depth, m.edition, section.to_f64(), m.limit, 0)
+        if n <= 0 { continue }
+        for i in 0..n.to_u64() {
+            let k = i * 6
+            let z = pieces[k + 2]
+            if z < low || z >= high { continue }
+            let kind = pieces[k].to_i32()
+            let size = if pieces[k + 5] > 0.0 { pieces[k + 5] }
+                else if kind == BRANCH { 2.70 }
+                else if kind == MOUTH { 2.90 }
+                else if kind == PUDDLE { 2.0 }
+                else { 1.55 }
+            let key = ((section * 8 + pieces[k + 1].to_u64()) & 0x7fffffff).to_u32()
+            v.push(Prop { kind: kind, index: key, z: z, x: pieces[k + 3],
+                radius: pieces[k + 4], length: size })
+        }
+    }
+    v
+}
+
+pub fn dive_map(m: TrailMap, p: Prop, travel: f64) -> TrailMap {
+    let seed = lower_seed(m.seed, p.index + 1, m.depth + 1)
+    let offset = ((m.offset + p.z - 15.0) / 48.0 + 0.5).floor() * 48.0
+    let limit = if m.trial { std.f64.max(0.01, 1100.0 - travel) + 8.0 }
+        else { std.f64.INFINITY }
+    make_map(seed, m.depth + 1, m.edition, m.trial, limit, offset, m.plan)
+}
+
+pub fn dive_start(mut d: [f64], m: TrailMap, p: Prop, z: f64, x: f64, vx: f64, speed: f64, rot: f64) {
+    let lip = map_point(m, z, x)
+    let mid = map_point(m, p.z, p.x)
+    let slope = (map_base(m, p.z + 0.08).x - map_base(m, p.z - 0.08).x) / 0.16
+    let axis = 1.0 / (1.0 + slope * slope).sqrt()
+    for i in 0..28 { d[i] = 0.0 }
+    d[0] = lip.x
+    d[1] = lip.y + RADIUS
+    d[2] = lip.z
+    d[6] = mid.x
+    d[7] = mid.y + RADIUS
+    d[8] = mid.z
+    d[9] = axis
+    d[10] = slope * axis
+    d[11] = p.radius
+    d[12] = p.length
+    d[18] = rot
+    d[25] = x - p.x
+    let _ = drop_in(mut d, speed, vx)
+}
+
+test "native geometry and contact window agree at a seeded passage" {
+    let empty: Vec<f64> = []
+    let m = make_map(137, 0, 3, true, 1100.0, 0.0, empty)
+    let list = contact_rows(m, 180.0, 360.0)
+    let found = false
+    for p in list {
+        if p.kind != MOUTH { continue }
+        let fraction = sweep(p.kind, p.z, p.x, p.radius, p.length, p.z-4.0, p.x, p.z, p.x)
+        assert fraction > 0.0 && fraction < 1.0
+        let d: [f64; 28] = [0.0; 28]
+        dive_start(mut d, m, p, p.z-4.0+4.0*fraction, p.x, 0.0, 26.0, 0.0)
+        let lower = dive_map(m, p, p.z)
+        assert lower.depth == 1 && lower.seed == lower_seed(137, p.index+1, 1)
+        for _ in 0..300 {
+            assert fall(mut d, 1.0/120.0, 0.0, 0.25) == 0
+            let y = map_point(lower, d[24], d[25]).y + d[15] + RADIUS
+            if land(mut d, y) == 1 { found = true; break }
+        }
+        assert found && d[24] >= 0.0 && d[26] >= 8.0
+    }
+    assert found
+}

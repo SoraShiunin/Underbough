@@ -10,7 +10,7 @@ priv const VISTA_DEPTH: f64 = 384.0
 priv const SUN_SPAN: f64 = 64.0
 priv const SUN_DEPTH: f64 = 176.0
 
-priv fn unit3(mut v: [f64], i: u64) {
+priv fn optics_unit3(mut v: [f64], i: u64) {
     let d = norm3(v[i], v[i+1], v[i+2])
     if d > 0.0 { for k in 0..3 { v[i+k] /= d } }
 }
@@ -19,7 +19,7 @@ priv fn top_vector(mut c: [f64]) {
     c[9] = c[4]*c[8] - c[5]*c[7]
     c[10] = c[5]*c[6] - c[3]*c[8]
     c[11] = c[3]*c[7] - c[4]*c[6]
-    unit3(mut c, 9)
+    optics_unit3(mut c, 9)
 }
 
 priv fn shadow_grid(mut c: [f64], res: f64) {
@@ -77,18 +77,17 @@ priv fn shadow_grid(mut c: [f64], res: f64) {
     }
 }
 
-@export("ub_view")
 pub fn render_view(mut c: [f64], w: f64, h: f64, bank: f64, grade: f64,
                    fov: f64, near: f64, far: f64, res: f64) -> i32 {
     if c.len() != VIEW_SIZE || !(w > 0.0 && h > 0.0 && res >= 1.0) { return -1 }
     for i in 0..3 { c[3+i] -= c[i] }
-    unit3(mut c, 3)
+    optics_unit3(mut c, 3)
     let level = grade*(1.0 - smooth(0.56, 0.94, c[4].abs()))
     c[6] = c[5] - level*c[4]
     c[7] = level*c[3]
     c[8] = -c[3]
     if c[6] == 0.0 && c[7] == 0.0 && c[8] == 0.0 { c[6] = 1.0 }
-    unit3(mut c, 6)
+    optics_unit3(mut c, 6)
     if bank != 0.0 {
         top_vector(mut c)
         let x = bank.cos()
@@ -96,7 +95,7 @@ pub fn render_view(mut c: [f64], w: f64, h: f64, bank: f64, grade: f64,
         for i in 0..3 { c[6+i] = c[6+i]*x + c[9+i]*y }
     }
     top_vector(mut c)
-    unit3(mut c, 12)
+    optics_unit3(mut c, 12)
     let radians = if fov > 3.15 { fov * 3.141592653589793 / 180.0 } else { fov }
     let half = bound(radians, 0.26, 2.7)*0.5
     let fy = half.cos()/half.sin()
@@ -127,7 +126,6 @@ pub fn render_view(mut c: [f64], w: f64, h: f64, bank: f64, grade: f64,
 
 /// Input angles, scale, translation, centre, box and radius. Output a
 /// model matrix, inverse transpose, transformed centre, box and radius.
-@export("ub_model")
 pub fn model_frame(mut a: [f64]) -> i32 {
     if a.len() != 41 { return -1 }
     let x = a[0].cos()
@@ -221,7 +219,6 @@ priv fn sun_box(c: [f64], a: [f64], box: bool, at: u64, span: f64, depth: f64) -
 /// Bits 0, 1 and 2 mark the camera, near and far sun tiles. Bit 3 lets
 /// the far pass bypass packet copies when the padded box is fully inside.
 /// Scratch 7..11 stores camera-relative position, depth and near extent.
-@export("ub_project")
 pub fn project_object(c: [f64], mut a: [f64], box: i32, shadows: i32) -> i32 {
     if c.len() != VIEW_SIZE || a.len() != 12 { return -1 }
     let x = a[0]-c[0]

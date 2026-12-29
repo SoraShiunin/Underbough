@@ -1,0 +1,150 @@
+/// Ride preferences, preset selection and the pigment mixer.
+namespace underbough
+
+priv fn ui_field(u: Menu,q: UiZone,label: str) needs { GLDevice } {
+    let center = q.y + q.h*0.5
+    let selected = ui_focus(u,q)
+    if selected {
+        ui_round(u.press,q.x,q.y+2.0,q.w,q.h-4.0,9.0,UI_HONEY,0.135)
+        gl_rect(q.x,center-11.0,2.0,22.0,UI_HONEY,1.0)
+    } else {
+        gl_rect(q.x+14.0,q.y+q.h,q.w-28.0,1.0,UI_PARCHMENT,0.135)
+    }
+    let ink = if selected { UI_HONEY } else { UI_PARCHMENT }
+    ui_type(u.press,label,q.x+16.0,center,18.0,false,ink,1.0)
+}
+
+priv fn ui_toggle(u: Menu,q: UiZone,label: str,on: bool) needs { GLDevice } {
+    ui_field(u,q,label)
+    let cx = q.x+q.w-42.0
+    let cy = q.y+q.h*0.5
+    ui_round(u.press,cx-22.0,cy-12.0,44.0,24.0,12.0,if on { UI_HONEY } else { UI_MIST },if on { 1.0 } else { 0.3 })
+    ui_disc(u.press,if on { cx+10.0 } else { cx-10.0 },cy,8.35,if on { UI_INK } else { UI_PARCHMENT },1.0)
+}
+
+priv fn ui_track(u: Menu,q: UiZone,lead: f64,tail: f64,at: f64,label: str,ink: u32) needs { GLDevice } {
+    let x = q.x+lead
+    let w = q.w-lead-tail
+    let y = q.y+q.h*0.5
+    let amt = bound(at,0.0,1.0)*w
+    gl_rect(x,y-1.5,w,3.0,UI_MIST,0.3)
+    gl_rect(x,y-1.5,amt,3.0,ink,1.0)
+    ui_disc(u.press,x+amt,y,7.4,ink,1.0)
+    ui_end(u.press,label,q.x+q.w-16.0,y,16.0,false,UI_PARCHMENT,1.0)
+}
+
+priv fn ui_settings(u: Menu,q: UiZone) needs { GLDevice } {
+    if q.id == 26 {
+        ui_toggle(u,q,"Sound",!u.muted)
+    } else if q.id == 27 {
+        ui_toggle(u,q,"Reduced motion",u.reduced)
+    } else if q.id == 28 {
+        let opacity = (u.opacity*100.0+0.5).floor().to_i32()
+        ui_field(u,q,"Opacity")
+        ui_track(u,q,117.0,69.0,u.opacity,"$opacity%",UI_HONEY)
+    } else if q.id == 29 {
+        ui_toggle(u,q,"Keep controls visible",u.pinned)
+    } else if q.id == 30 {
+        ui_toggle(u,q,"Ride announcements",u.announce)
+    } else if q.id == 31 {
+        ui_toggle(u,q,"Race my ghost",u.ghost)
+    } else {
+        ui_rail(u,q)
+    }
+}
+
+priv fn ui_theme_label(u: Menu,id: i32) -> str {
+    if id == 40 {
+        if u.finish >= 0 && u.finish.to_u64() < u.finishes.len() { return u.finishes[u.finish.to_u64()].clone() }
+        return "Redwood"
+    }
+    if id == 41 { return glaze_pattern_name(u.pattern) }
+    if id == 42 { return glaze_finish_name(u.coating) }
+    "Mix"
+}
+
+priv fn ui_rgb(color: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let hex = "#"
+    for i in 0..6 {
+        let index = ((color >> ((5-i).to_u32()*4)) & 15).to_u64()
+        hex.push(digits[index..index+1])
+    }
+    hex
+}
+
+priv fn ui_tailor_title(u: Menu,r: Tableau) needs { GLDevice } {
+    let title = match u.panel {
+        43 => "Body pigment", 44 => "Band pigment", _ => "Customize ball"
+    }
+    if r.narrow {
+        let size = ui_fit(u.press,title,r.wide,32.0,true)
+        ui_center(u.press,title,r.w*0.5,r.h*0.068,size,true,UI_PARCHMENT,1.0)
+        return
+    }
+    let tag = if u.custom { "CUSTOM GLAZE" } else { "BALL STUDIO" }
+    let sub = if u.panel == 0 {
+        let count: i32 = 6
+        for i in 0..17 { if ui_bit(u.enamels,i.to_i32()) { count += 1 } }
+        "$count of 23 finishes collected"
+    } else {
+        let rgb = if u.panel == 43 { u.body } else { u.band }
+        ui_rgb(rgb)
+    }
+    ui_title(u,r,tag,title,sub,r.cy-260.0)
+}
+
+priv fn ui_mix_row(u: Menu, q: UiZone) needs { GLDevice } {
+    let color = if u.panel == 43 { u.body } else { u.band }
+    let center = q.y+q.h*0.5
+    if q.id == 50 {
+        ui_badge(u,q,"Apply pigment",true)
+    } else if q.id == 49 {
+        if ui_focus(u,q) {
+            ui_round(u.press,q.x,q.y,q.w,q.h,8.0,UI_HONEY,0.13)
+        }
+        let step = q.w/12.0
+        for i in 0..12 {
+            let item = ui_color(i.to_i32())
+            let x = q.x+(i.to_f64()+0.5)*step
+            if color == item { ui_disc(u.press,x,center,step*0.475,UI_PARCHMENT,1.0) }
+            ui_bead(u.press,x,center,step*0.37,item,1.0)
+        }
+    } else {
+        let label = match q.id { 46 => "Red",47 => "Green", _ => "Blue" }
+        let ink: u32 = match q.id { 46 => 0xff8f77, 47 => 0x97eab7, _ => 0x84baf4 }
+        let shift = (48-q.id).to_u32()*8
+        let channel = (color >> shift) & 255
+        ui_field(u,q,label)
+        ui_track(u,q,91.0,59.0,channel.to_f64()/255.0,"$channel",ink)
+    }
+}
+
+priv fn ui_tailor(u: Menu,q: UiZone) needs { GLDevice } {
+    if u.panel != 0 { ui_mix_row(u,q)
+        return
+    }
+    if q.id == 25 || q.id == 45 {
+        ui_badge(u,q,if q.id == 25 { "Done" } else { "Reset" },q.id == 25)
+        return
+    }
+    let field = match q.id {
+        40 => "Preset", 41 => "Pattern", 42 => "Finish", 43 => "Body", _ => "Band"
+    }
+    let center = q.y+q.h*0.5
+    let right = q.x+q.w-21.0
+    let left = q.x+128.0
+    let tint = if ui_focus(u,q) { UI_HONEY } else { UI_MIST }
+    ui_field(u,q,field)
+    ui_arrow(right,center,1.0,tint,1.0)
+    if q.id == 43 || q.id == 44 {
+        let color = if q.id == 43 { u.body } else { u.band }
+        ui_bead(u.press,right-133.0,center,12.0,color,1.0)
+        ui_end(u.press,ui_rgb(color),right-27.0,center,17.0,false,UI_PARCHMENT,1.0)
+    } else {
+        ui_arrow(left,center,-1.0,tint,1.0)
+        let text = ui_theme_label(u,q.id)
+        let size = ui_fit(u.press,text,right-left-28.0,18.0,false)
+        ui_center(u.press,text,(left+right)*0.5,center,size,false,UI_PARCHMENT,1.0)
+    }
+}

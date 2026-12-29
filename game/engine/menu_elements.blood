@@ -1,0 +1,199 @@
+/// Drawing primitives for Underbough's native menus and glass-free HUD.
+/// Everything uses client pixels after a single transform in menu_draw.
+namespace underbough
+
+priv const UI_PARCHMENT: u32 = 0xfff6df
+priv const UI_MIST: u32 = 0xc3d1c6
+priv const UI_HONEY: u32 = 0xffd18a
+priv const UI_DEEP: u32 = 0x071811
+priv const UI_INK: u32 = 0x241e0e
+priv const UI_SPRING: u32 = 0xb9e8bf
+
+priv fn ui_name(u: Menu, id: i32) -> str {
+    if id >= 0 && id.to_u64() < u.names.len() { return u.names[id.to_u64()].clone() }
+    "Redwood Trails"
+}
+
+priv fn ui_time(seconds: f64) -> str {
+    let ticks = (bound(seconds,0.0,86400000.0)*100.0+0.5).floor().to_u64()
+    let mm = ticks / 6000
+    let sec = (ticks/100)%60
+    let cent = ticks%100
+    let ss = if sec < 10 { "0$sec" } else { "$sec" }
+    let cc = if cent < 10 { "0$cent" } else { "$cent" }
+    "$mm:$ss.$cc"
+}
+
+priv fn ui_delta(seconds: f64) -> str {
+    let ticks = (bound(seconds.abs(),0.0,864000.0)*100.0+0.5).floor().to_u64()
+    let cent = ticks%100
+    let cc = if cent < 10 { "0$cent" } else { "$cent" }
+    let mark = if seconds < 0.0 { "-" } else { "+" }
+    "$mark${ticks/100}.$cc"
+}
+
+priv fn ui_distance(meters: f64) -> str {
+    let m = bound(meters,0.0,1000000000.0).floor().to_u64()
+    if m < 1000 { return "$m m" }
+    let units = m%1000
+    let tail = if units < 10 { "00$units" } else if units < 100 { "0$units" } else { "$units" }
+    "${m/1000},$tail m"
+}
+
+priv fn ui_focus(u: Menu, q: UiZone) -> bool { q.enabled && u.cursor == q.id }
+
+priv fn ui_center(f: Letterpress, words: str, x: f64, y: f64, size: f64, serif: bool,
+                  color: u32, a: f64) needs { GLDevice } {
+    ui_type(f,words,x-ui_width(f,words,size,serif)*0.5,y,size,serif,color,a)
+}
+
+priv fn ui_end(f: Letterpress, words: str, x: f64, y: f64, size: f64, serif: bool,
+               color: u32, a: f64) needs { GLDevice } {
+    ui_type(f,words,x-ui_width(f,words,size,serif),y,size,serif,color,a)
+}
+
+priv fn ui_fit(f: Letterpress, words: str, width: f64, size: f64, serif: bool) -> f64 {
+    let span = ui_width(f,words,size,serif)
+    if span > width && span > 0.0 { size*width/span } else { size }
+}
+
+/// Keep the same triangle stream on desktop OpenGL and on GLES. A small
+/// fixed buffer is reused for all three edge strips of a line.
+priv fn ui_patch(mut mesh: [f32], base: u64, xy: [f64], c: u32, a0: f64, a1: f64) {
+    let rr = ((c >> 16)&255).to_f32()/255.0
+    let gg = ((c >> 8)&255).to_f32()/255.0
+    let bb = (c&255).to_f32()/255.0
+    let indices: [u64;6] = [0,1,2,0,2,3]
+    for i in 0..6 {
+        let j = indices[i]
+        let n = base+i*12
+        mesh[n+2] = rr
+        mesh[n+3] = gg
+        mesh[n+4] = bb
+        mesh[n+5] = if j < 2 { a0.to_f32() } else { a1.to_f32() }
+        mesh[n+8] = 1.0
+        mesh[n+9] = xy[j*2].to_f32()
+        mesh[n+10] = xy[j*2+1].to_f32()
+    }
+}
+
+priv fn ui_fade(x: f64,y: f64,w: f64,h: f64,c: u32,a0: f64,a1: f64) needs { GLDevice } {
+    let xy: [f64;8] = [x,y,x+w,y,x+w,y+h,x,y+h]
+    let mesh: [f32;72] = [0.0;72]
+    ui_patch(mut mesh,0,xy,c,a0,a1)
+    gl_draw(mesh,0,19)
+}
+
+/// A soft hairline, with a transparent fringe, for the keyline icons.
+priv fn ui_line(x: f64,y: f64,tx: f64,ty: f64,thickness: f64,c: u32,a: f64) needs { GLDevice } {
+    let dx = tx-x
+    let dy = ty-y
+    let distance = (dx*dx+dy*dy).sqrt()
+    if device_tier() > 0 {
+        // GLES touch glyphs use the same path as our filled rectangles.
+        // Overlap stroke ends so a scaled diagonal never opens at a joint.
+        let radius = std.f64.max(0.92,thickness*0.52)
+        gl_push(x,y,0.0,0.0,0.0,dy.atan2(dx),1.0)
+        gl_rect(-0.45*radius,-radius,distance+0.9*radius,2.0*radius,c,a)
+        gl_pop()
+        return
+    }
+    let inv = 1.0/std.f64.max(0.001,distance)
+    let nx = -dy*inv
+    let ny = dx*inv
+    let half = std.f64.max(0.04,thickness*0.5-0.42)
+    let w: [f64;4] = [-half-0.85,-half,half,half+0.85]
+    let opacity: [f64;4] = [0.0,a,a,0.0]
+    let mesh: [f32;216] = [0.0;216]
+    for i in 0..3 {
+        let a0 = w[i]
+        let a1 = w[i+1]
+        let xy: [f64;8] = [x+nx*a0,y+ny*a0,tx+nx*a0,ty+ny*a0,tx+nx*a1,ty+ny*a1,x+nx*a1,y+ny*a1]
+        ui_patch(mut mesh,i*72,xy,c,opacity[i],opacity[i+1])
+    }
+    gl_draw(mesh,0,19)
+}
+
+priv fn ui_disc(f: Letterpress, x: f64, y: f64, r: f64, c: u32, a: f64) needs { GLDevice } {
+    let d = r*1.065
+    gl_image_uv(f.texture,x-d,y-d,2.0*d,2.0*d,1.0/1024.0,769.0/1024.0,127.0/1024.0,895.0/1024.0,c,a)
+}
+
+priv fn ui_bead(f: Letterpress,x: f64,y: f64,r: f64,c: u32,a: f64) needs { GLDevice } {
+    let d = r*1.065
+    gl_image_uv(f.texture,x-d,y-d,2.0*d,2.0*d,129.0/1024.0,769.0/1024.0,255.0/1024.0,895.0/1024.0,c,a)
+    ui_disc(f,x-r*0.38,y-r*0.48,r*0.154,0xffffff,a*0.76)
+}
+
+priv fn ui_round(f: Letterpress,x: f64,y: f64,w: f64,h: f64,rad: f64,c: u32,a: f64) needs { GLDevice } {
+    let r = std.f64.min(rad, std.f64.min(h,w)*0.5)
+    if r <= 0.1 { gl_rect(x,y,w,h,c,a)
+        return
+    }
+    gl_rect(x+r,y,w-2.0*r,h,c,a)
+    gl_rect(x,y+r,r,h-2.0*r,c,a)
+    gl_rect(x+w-r,y+r,r,h-2.0*r,c,a)
+    let t = f.texture
+    gl_image_uv(t,x,y,r,r,5.0/1024.0,773.0/1024.0,64.0/1024.0,832.0/1024.0,c,a)
+    gl_image_uv(t,x+w-r,y,r,r,64.0/1024.0,773.0/1024.0,123.0/1024.0,832.0/1024.0,c,a)
+    gl_image_uv(t,x,y+h-r,r,r,5.0/1024.0,832.0/1024.0,64.0/1024.0,891.0/1024.0,c,a)
+    gl_image_uv(t,x+w-r,y+h-r,r,r,64.0/1024.0,832.0/1024.0,123.0/1024.0,891.0/1024.0,c,a)
+}
+
+priv fn ui_wash(u: Menu,r: Tableau) needs { GLDevice } {
+    if r.narrow {
+        gl_rect(0.0,0.0,r.w,r.h,UI_DEEP,if u.page == 7 { 0.10 } else { 0.54 })
+        let t = if u.page == 7 { r.h*0.32 } else { r.h*0.20 }
+        let b = if u.page == 7 { r.h*0.43 } else { r.h*0.76 }
+        let a = if u.page == 7 { 0.91 } else { 0.57 }
+        ui_fade(0.0,t,r.w,b-t,UI_DEEP,0.0,a)
+        gl_rect(0.0,b,r.w,r.h-b,UI_DEEP,a)
+        return
+    }
+    let fixed = r.left + 130.0
+    let length = std.f64.min(r.w-fixed, r.w*0.56)
+    gl_rect(0.0,0.0,fixed,r.h,UI_DEEP,0.91)
+    gl_image_uv(u.press.texture,fixed,0.0,length,r.h,0.016,0.925,0.984,0.945,UI_DEEP,0.91)
+}
+
+priv fn ui_arrow(x: f64,y: f64,direction: f64,c: u32,a: f64) needs { GLDevice } {
+    ui_line(x-3.0*direction,y-6.0,x+3.0*direction,y+0.65,2.0,c,a)
+    ui_line(x-3.0*direction,y+6.0,x+3.0*direction,y-0.65,2.0,c,a)
+}
+
+priv fn ui_stroke(u: Menu,q: UiZone,a: f64) needs { GLDevice } {
+    if u.brush != 0 {
+        gl_image(u.brush,q.x-q.w*0.047,q.y-0.29*q.h,q.w*1.094,q.h*1.58,a)
+    } else {
+        ui_round(u.press,q.x,q.y,q.w,q.h,11.0,UI_HONEY,a)
+    }
+}
+
+priv fn ui_badge(u: Menu,q: UiZone,label: str,primary: bool) needs { GLDevice } {
+    let focus = ui_focus(u,q)
+    let on = focus || primary
+    let alpha = if q.enabled { 1.0 } else { 0.38 }
+    if on {
+        ui_stroke(u,q,alpha)
+    } else {
+        ui_round(u.press,q.x,q.y,q.w,q.h,8.0,0x446450,0.42*alpha)
+    }
+    let c = if on { UI_INK } else { UI_PARCHMENT }
+    let size = ui_fit(u.press,label,q.w-22.0,if primary { 21.0 } else { 17.0 },primary)
+    ui_center(u.press,label,q.x+q.w*0.5,q.y+q.h*0.5,size,primary,c,alpha)
+}
+
+priv fn ui_stamp(f: Letterpress, text: str,x: f64,y: f64) needs { GLDevice } {
+    ui_line(x,y,x+29.0,y,1.5,UI_HONEY,0.9)
+    ui_type(f,text,x+42.0,y,14.0,false,UI_HONEY,1.0)
+}
+
+priv fn ui_title(u: Menu,r: Tableau,section: str,title: str,sub: str,y: f64) needs { GLDevice } {
+    ui_stamp(u.press,section,r.left+1.0,y)
+    let size = ui_fit(u.press,title,r.wide,47.0,true)
+    ui_type(u.press,title,r.left-1.0,y+51.0,size,true,UI_PARCHMENT,1.0)
+    if sub.len() != 0 {
+        let t = ui_fit(u.press,sub,r.wide,17.0,false)
+        ui_type(u.press,sub,r.left+1.0,y+101.0,t,false,UI_MIST,1.0)
+    }
+}

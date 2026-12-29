@@ -1,0 +1,142 @@
+/// Import only the game's public save fields. Unknown data has no mapping.
+namespace underbough
+
+priv fn legacy_book(mut p: Profile, slot: u64, obj: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let count = obj.field("count")?.as_u64()?
+    let capacity: u64 = if slot == 2 { 17 } else if slot == 1 { 13 } else { 11 }
+    let minimum: u64 = if slot == 2 { 14 } else if slot == 1 { 12 } else { 1 }
+    if count < minimum || count > capacity { return false }
+    let hold = obj.u64_or("hold",0)?
+    if hold >= count { return false }
+    let b = Vec.filled<f64>(BOOK,0.0)
+    b[0] = count.to_f64()
+    b[1] = hold.to_f64()
+    if obj.bool_or("auto",true)? { b[2] = 1.0 }
+    for i in 0..count { b[ENABLED+i] = 1.0 }
+    if obj.get_field("meter")? is .Some(data) {
+        let meters = data.decode<Vec<f64>>()?
+        if meters.len() > capacity || meters.len() < count { return false }
+        for i in 0..count {
+            let d = meters[i]
+            if !d.is_finite() || d < 0.0 || d > GOAL { return false }
+            b[METRES+i] = d
+        }
+    }
+    if obj.get_field("enabled")? is .Some(data) {
+        let active = data.decode<Vec<bool>>()?
+        if active.len() > capacity || active.len() < count { return false }
+        for i in 0..count { if !active[i] { b[ENABLED+i] = 0.0 } }
+    }
+    if normalize(mut b) < 0 { return false }
+    p.book = move b
+    true
+}
+
+priv fn legacy_places(mut p: Profile, obj: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let places = obj.field("places")?.decode<Vec<u64>>()?
+    if places.len() > 51 { return false }
+    let marks = Vec.filled<u32>(REGIONS,0)
+    for i in 0..places.len() {
+        let place = places[i]
+        if place >= 51 { return false }
+        marks[place/3] |= 1 << (place%3).to_u32()
+    }
+    let enamels: u32 = 0
+    for i in 0..REGIONS {
+        if award(i.to_u32(),marks[i],2,0) >= 0 { enamels |= 1 << i.to_u32() }
+    }
+    p.marks = move marks
+    p.enamels = enamels
+    true
+}
+
+priv fn legacy_hud(mut p: Profile, obj: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let percent = obj.field("opacity")?.as_u64()?
+    if percent > 100 { return false }
+    let pinned = obj.bool_or("pinned",!obj.bool_or("fade",true)?)?
+    let announce = obj.bool_or("announcements",false)?
+    p.prefs.opacity = percent.to_f64()/100.0
+    p.prefs.pinned = pinned
+    p.prefs.announce = announce
+    true
+}
+
+priv fn legacy_paint(s: str) -> u32 {
+    if s.len() != 7 || s.byte(0) != '#' { return 0xffffffff }
+    let rgb: u32 = 0
+    for i in 1..7 {
+        let c = s.byte(i)
+        let d = if c >= '0' && c <= '9' { c-'0' }
+            else if c >= 'a' && c <= 'f' { c-'a'+10 }
+            else if c >= 'A' && c <= 'F' { c-'A'+10 }
+            else { return 0xffffffff }
+        rgb = (rgb << 4) | d.to_u32()
+    }
+    rgb
+}
+
+priv fn legacy_ball(mut p: Profile, obj: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let pattern: i32 = match obj.field("pattern")?.as_str()? {
+        "stripe" => 0, "twin" => 1, "tide" => 2, "summit" => 3,
+        "compass" => 4, "solid" => 5, _ => return false
+    }
+    let coat: i32 = match obj.field("finish")?.as_str()? {
+        "glaze" => 0, "matte" => 1, "pearl" => 2, _ => return false
+    }
+    let body = legacy_paint(obj.field("body")?.as_str()?)
+    let band = legacy_paint(obj.field("band")?.as_str()?)
+    if body > 0xffffff || band > 0xffffff { return false }
+    let index: i32 = -1
+    if obj.opt_u64("enamel")? is .Some(id) {
+        if id >= 17 || p.enamels & (1 << id.to_u32()) == 0 { return false }
+        index = 6+id.to_i32()
+    } else {
+        for i in 0..6 {
+            let g = glaze_scheme(i.to_i32())
+            if body == g.body && band == g.band && pattern == g.pattern && coat == g.finish {
+                index = i.to_i32()
+            }
+        }
+    }
+    p.prefs.custom = index < 0
+    p.prefs.finish = if index < 0 { 0 } else { index }
+    let g = glaze_scheme(p.prefs.finish)
+    p.prefs.pattern = if index >= 6 { g.pattern } else { pattern }
+    p.prefs.coating = coat
+    p.prefs.body = body
+    p.prefs.band = band
+    true
+}
+
+priv fn legacy_decode(mut p: Profile, slot: u64, s: str) -> bool fails { std.json.Bad } {
+    if s.is_empty() { return false }
+    if slot == 6 {
+        if s != "reduced" && s != "standard" { return false }
+        p.prefs.reduced = s == "reduced"
+        return true
+    }
+    let bytes = std.bytes.of_str(s)
+    let docs = std.json.Cursor.new(bytes)
+    if docs.next_doc()?.is_none() || docs.next_doc()?.is_some() { return false }
+    let obj = std.json.Cursor.new(bytes)
+    if slot <= 2 { return legacy_book(mut p,slot,obj)? }
+    if slot == 3 { return legacy_places(mut p,obj)? }
+    if slot == 4 { return legacy_hud(mut p,obj)? }
+    if slot == 5 { return legacy_ball(mut p,obj)? }
+    false
+}
+
+priv fn legacy_apply(mut p: Profile, db: LegacyDb) -> bool {
+    let imported = false
+    for i in 0..3 {
+        let slot = 2-i
+        if legacy_decode(mut p,slot,db.values[slot].value) ?? false {
+            imported = true
+            break
+        }
+    }
+    for i in 3..7 {
+        if legacy_decode(mut p,i,db.values[i].value) ?? false { imported = true }
+    }
+    imported
+}

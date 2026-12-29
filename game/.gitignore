@@ -1,12 +1,30 @@
-/Underbough.html
-/Underbough - Source.zip
-/Underbough - Browser Build.zip
+# Generated native programs, packages and compiler state
+.blood/
+/build/
+/dist/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+*.so
+*.apk
+*.aab
+*.idsig
+*.log
 
-# Local build cache and generated Worker upload files
-__pycache__/
-dist/.openai/
-dist/client/
-dist/server/
-/.checks/
-/engine/.blood/
-/dist/index.html
+# Local signing, development and save data
+/private/
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.dpapi
+*.pem
+*.key
+.env
+.env.*
+*.db
+*.sqlite*
+*.sav

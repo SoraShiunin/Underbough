@@ -21,7 +21,6 @@ priv fn flip(mut seed: u32) -> f64 {
     if random(mut seed) < 0.5 { -1.0 } else { 1.0 }
 }
 
-@export("ub_route")
 pub fn route(mut out: [f64], seed: u32) -> i32 {
     if out.len() != 14 { return -1 }
     let r = seed ^ 0x752d7af1
@@ -42,7 +41,6 @@ pub fn route(mut out: [f64], seed: u32) -> i32 {
     0
 }
 
-@export("ub_lower_seed")
 pub fn lower_seed(seed: u32, mouth_next: u32, level_next: u32) -> u32 {
     salt(seed ^ 0x3e51a6d9, 1664525) ^ salt(mouth_next, 1013904223) ^ salt(level_next, 327317)
 }

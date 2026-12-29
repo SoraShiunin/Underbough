@@ -5,7 +5,6 @@ namespace underbough
 
 priv const LENS: u64 = 56
 
-@export("ub_lens")
 pub fn lens(mut m: [f64], mode: i32, reduced: i32, dt: f64, room: f64, speed: f64,
             x: f64, vx: f64, bank: f64, fork: f64, side: f64, fov: f64) -> i32 {
     if m.len() != LENS || !(dt >= 0.0 && dt <= 0.25) { return -1 }
@@ -33,7 +32,6 @@ pub fn lens(mut m: [f64], mode: i32, reduced: i32, dt: f64, room: f64, speed: f6
     0
 }
 
-@export("ub_pose")
 pub fn pose(mut m: [f64]) -> i32 {
     if m.len() != LENS || !(m[22] > 0.0 && m[11] > 0.0) { return -1 }
     let room = m[16]
@@ -53,10 +51,9 @@ pub fn pose(mut m: [f64]) -> i32 {
     if m[18] > 0.82 { 1 } else { 0 }
 }
 
-/// Browser hints are optional. A single modest desktop hint only affects
+/// Platform hints are optional. A single modest desktop hint only affects
 /// starting resolution. Reserve the lighter render path for very small
 /// devices, two independent hints, or a coarse primary pointer.
-@export("ub_display_tier")
 pub fn display_tier(coarse: i32, cores: f64, memory: f64) -> i32 {
     let few = cores > 0.0 && cores <= 4.0
     let low = memory > 0.0 && memory <= 4.0
@@ -67,7 +64,6 @@ pub fn display_tier(coarse: i32, cores: f64, memory: f64) -> i32 {
 
 /// Start within a 720p or 900p pixel budget. Small viewports retain
 /// full resolution and a fast device can recover the entire display.
-@export("ub_start_scale")
 pub fn start_scale(pixels: f64, tier: i32) -> f64 {
     let target = if tier == 2 { 921600.0 } else { 1440000.0 }
     if tier == 0 || !pixels.is_finite() || pixels <= target { return 1.0 }
@@ -76,7 +72,6 @@ pub fn start_scale(pixels: f64, tier: i32) -> f64 {
 
 /// Camera detail adapts only after sustained pressure. Values 0..2 are slow
 /// time, fast time and quality. Expedition also smooths mean ms and fidelity.
-@export("ub_budget")
 pub fn budget(mut b: [f64], mode: i32, elapsed: f64, dt: f64, adjusting: i32) -> i32 {
     if b.len() != 5 || !elapsed.is_finite() || !(dt >= 0.0 && dt <= 0.25) { return -1 }
     if mode == 0 || mode == 2 {
@@ -115,7 +110,6 @@ pub fn budget(mut b: [f64], mode: i32, elapsed: f64, dt: f64, adjusting: i32) ->
     0
 }
 
-@export("ub_fidelity")
 pub fn fidelity(mut b: [f64], elapsed: f64, dt: f64, slow: f64, target: f64, recovery: f64) -> i32 {
     if b.len() != 5 { return -1 }
     if !(dt > 0.0 && elapsed > 0.0 && elapsed <= 0.35) { return 0 }

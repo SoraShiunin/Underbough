@@ -27,19 +27,11 @@ priv fn valid_plan(plan: [f64], z: f64, span: f64) -> bool {
     plan.len() >= EPOCH && plan.len() % EPOCH == 0 && z.is_finite() && span > 0.0
 }
 
-@export("ub_biome")
 pub fn biome_at(plan: [f64], z: f64, span: f64) -> i32 {
     if !valid_plan(plan, z, span) { return -1 }
     lookup(plan, z, span)
 }
 
-@export("ub_epoch")
-pub fn which_epoch(plan: [f64], z: f64) -> i32 {
-    if !valid_plan(plan, z, 1.0) { return -1 }
-    (epoch_at(plan, z) / EPOCH).to_i32()
-}
-
-@export("ub_biome_field")
 pub fn biome_field(plan: [f64], mut dst: [f64], z: f64, span: f64, seam: f64) -> i32 {
     field_at(plan,mut dst,z,span,seam)
 }
@@ -76,7 +68,6 @@ priv fn field_at(plan: [f64], mut dst: [f64], z: f64, span: f64, seam: f64) -> i
     0
 }
 
-@export("ub_stretch")
 pub fn stretch(plan: [f64], mut dst: [f64], z: f64, end: f64, span: f64) -> i32 {
     if !valid_plan(plan, z, span) || dst.len() != 3 || !end.is_finite() { return -1 }
     let k = epoch_at(plan, z)
@@ -88,7 +79,6 @@ pub fn stretch(plan: [f64], mut dst: [f64], z: f64, end: f64, span: f64) -> i32 
     region_at(plan, k, slot)
 }
 
-@export("ub_mark")
 pub fn mark(at: f64, prefetch: f64) -> f64 {
     ((at + prefetch) / 48.0).ceil() * 48.0
 }

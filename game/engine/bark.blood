@@ -1,0 +1,164 @@
+/// A single, prefiltered woodland atlas for the whole stand. The left
+/// half carries a continuous bark relief. The upper and lower right cells
+/// are opaque sprays punched through to sky between the leaflets.
+namespace underbough
+
+priv fn bark_tone(u: f64, v: f64) -> f64 {
+    // Stretch the flecks along the grain and divert fissures around scars.
+    let meander = texture_noise(u,v,7,3,179)
+    let fold = texture_noise(u,v,19,6,3401)
+    let ax = texture_fract(2.0*u+0.38)-0.5
+    let ay = texture_fract(v*2.0+ax*0.2+0.36)-0.5
+    let knot = 1.0/(1.0+211.0*ax*ax+82.0*ay*ay)
+    let drift = u + (meander-0.5)*0.073 + (fold-0.5)*0.017 + ax*knot*0.54
+    let long = texture_noise(drift,v,18,4,5573)
+    let grain = texture_noise(drift+0.003*fold,v,57,9,47)
+    let flake = texture_noise(drift,v,114,42,847)
+    let rift = texture_noise(drift+0.012*long,v,25,5,331)
+    let pores = texture_noise(drift,v,207,168,713)
+    let chipped = texture_noise(u+0.01*grain,v,48,67,711)
+    let crack = 1.0-smooth(0.01,0.146,(rift-0.47+0.086*(flake-0.5)).abs())
+    let rim = 1.0-smooth(0.005,0.092,(rift-0.647).abs())
+    let seam = 1.0-smooth(0.01,0.103,(grain-0.51+0.067*(pores-0.5)).abs())
+    let fissure = (crack*0.43+seam*0.19)*(0.72+0.62*chipped)
+    let w = 0.411+long*0.40+flake*0.19+pores*0.12+grain*0.115+0.143*rim
+    let stain = knot*(0.19+0.23*(knot*31.0).cos()) + 0.09*(fold-0.5)
+    bound(w-fissure-stain,0.166,1.0)
+}
+
+/// Rasterize a tapered woody offshoot or a folded lancet. Units here are
+/// the local UVs of one spray, with the twig rooted at (0.5, 0).
+priv fn bark_stroke(mut pixels: [u8], size: u64, needles: bool, a: Point, b: Point,
+                    radius: f64, tone: f64, blade: bool) {
+    let dim = size.to_f64()*0.46875
+    let d = minus(b,a)
+    let len = (d.x*d.x+d.y*d.y).sqrt()
+    if len <= 0.00001 { return }
+    let origin_x = size.to_f64()*0.515625
+    let origin_y = size.to_f64()*(if needles { 0.515625 } else { 0.015625 })
+    let ul = bound(std.f64.min(a.x,b.x)-radius-0.007,0.0,1.0)*dim+origin_x
+    let ur = bound(std.f64.max(a.x,b.x)+radius+0.007,0.0,1.0)*dim+origin_x
+    let vb = bound(std.f64.min(a.y,b.y)-radius-0.007,0.0,1.0)*dim+origin_y
+    let vt = bound(std.f64.max(a.y,b.y)+radius+0.007,0.0,1.0)*dim+origin_y
+    let offset = a.x*dim+origin_x-0.5
+    let y_offset = a.y*dim+origin_y-0.5
+    let dx = d.x/len
+    let dy = d.y/len
+    let w = radius*dim
+    for y in vb.to_u64()..vt.to_u64() {
+        let v = y.to_f64()-y_offset
+        for x in ul.to_u64()..ur.to_u64() {
+            let u = x.to_f64()-offset
+            let t = (dx*u+dy*v)/(len*dim)
+            if t < 0.0 || t >= 1.0 { continue }
+            let side = v*dx-u*dy
+            let profile = if blade { 0.06+3.89*t*(1.0-t) } else { 1.0-0.42*t }
+            let cover = w*profile-side.abs()+0.63
+            if cover <= 0.01 { continue }
+            let value = tone*(if blade { 0.80+0.31*t+0.18*side/w } else { 0.94+0.10*t })
+            let i = (y*size+x)*4
+            let shade = bound(255.0*value,40.0,255.0).to_u8()
+            let alpha = bound(cover*255.0,0.0,255.0).to_u8()
+            if alpha > pixels[i+3] || cover >= 0.72 {
+                pixels[i] = shade
+                pixels[i+1] = shade
+                pixels[i+2] = bound(225.0*value,27.0,255.0).to_u8()
+                pixels[i+3] = std.num.max(pixels[i+3],alpha)
+            }
+        }
+    }
+}
+
+priv fn bark_spray(mut pixels: [u8], size: u64, needles: bool) {
+    let seed: u32 = if needles { 0x4918bf52 } else { 0xbf377da3 }
+    let stem = pt(0.50,-0.01,0.0)
+    let crown = pt(0.49,0.959,0.0)
+    bark_stroke(mut pixels,size,needles,stem,crown,0.013,0.48,false)
+    for k in 0..19 {
+        let t = 0.033+0.0435*k.to_f64()
+        let x = if k%2 == 0 { -1.0 } else { 1.0 }
+        let fork = lerp3(stem,crown,t)
+        let reach = (0.104+0.293*(3.25*t+0.4).sin())*pick(mut seed,0.83,1.09)
+        let tip = pt(fork.x+reach*x,fork.y+(0.19+0.136*(1.0-t))*pick(mut seed,0.69,1.10),0.0)
+        bark_stroke(mut pixels,size,needles,fork,tip,0.007,0.56,false)
+        let phase = pick(mut seed,0.0,6.0)
+        let count: u64 = if needles { 13 } else { 10 }
+        for j in 0..count {
+            let f = 0.08+0.93*j.to_f64()/count.to_f64()
+            let seat = lerp3(fork,tip,f)
+            let sign0 = if j%2 == 0 { -1.0 } else { 1.0 }
+            let a = 0.53+sign0*pick(mut seed,0.49,1.06)
+            let width = pick(mut seed,0.060,0.164)*(1.12-0.49*f)
+            let bud = pt(seat.x+width*x*a.cos(),seat.y+width*a.sin(),0.0)
+            bark_stroke(mut pixels,size,needles,seat,bud,0.0048,0.65,false)
+            let leaves: u64 = if needles { 11 } else { 7 }
+            let green = 0.73+0.13*(phase+4.0*f).cos()+0.20*f
+            for b in 0..leaves {
+                let fraction = b.to_f64()/leaves.to_f64()
+                let base = lerp3(seat,bud,fraction)
+                let side = if b%2 == 0 { 1.0 } else { -1.0 }
+                let angle = a+side*pick(mut seed,0.51,1.30)*(1.0-0.49*fraction)
+                let length = pick(mut seed,0.036,0.088)
+                let end = pt(base.x+length*angle.cos()*x,base.y+length*angle.sin(),0.0)
+                let r = if needles { 0.00452 } else { length*0.322 }
+                bark_stroke(mut pixels,size,needles,base,end,r,green*pick(mut seed,0.81,1.27),true)
+            }
+        }
+    }
+}
+
+/// UV (0,0) samples neutral white, even under repeat and linear filtering.
+pub fn bark_pixels(size: u64) -> Vec<u8> {
+    if size < 64 || size > 4096 { return [] }
+    let image = Vec.filled<u8>(size*size*4,0)
+    for y in 0..size {
+        let v = (y.to_f64()+0.5)/size.to_f64()
+        for x in 0..size/2 {
+            let u = ((x.to_f64()+0.5)/size.to_f64()-0.03125)/0.4375
+            let value = bark_tone(u,v)
+            let i = (y*size+x)*4
+            image[i] = (255.0*value).to_u8()
+            image[i+1] = (241.0*value+14.0*value*value).to_u8()
+            image[i+2] = (231.0*value+24.0*value*value).to_u8()
+            image[i+3] = 255
+        }
+    }
+    let samples = size*size*4
+    bark_spray(mut image.items.slice_mut(0,samples),size,true)
+    bark_spray(mut image.items.slice_mut(0,samples),size,false)
+    let edge = size/64
+    for y in 0..edge*2 {
+        let row = (y+size-edge)%size
+        for x in 0..edge*2 {
+            let col = (x+size-edge)%size
+            let k = (row*size+col)*4
+            for c in 0..4 { image[k+c] = 255 }
+        }
+    }
+    image
+}
+
+
+test "tree tile preserves white corners, furrows and both alpha silhouettes" {
+    let n: u64 = 512
+    let image = bark_pixels(n)
+    assert image.len() == n*n*4
+    let cover: [u64; 2] = [0;2]
+    let furrows: u64 = 0
+    for y in 0..n {
+        for x in 0..n {
+            let k = 4*(y*n+x)
+            if (x==0 || x+1==n) && (y==0 || y+1==n) {
+                for j in 0..4 { assert image[k+j] == 255 }
+            }
+            if x<n/2 {
+                assert image[k+3]==255
+                if image[k]<104 { furrows+=1 }
+            } else if image[k+3]>107 { cover[y/(n/2)] += 1 }
+        }
+    }
+    assert furrows>1000
+    for i in 0..2 {
+        assert cover[i]>16000 && cover[i]<57000
+    }
+}

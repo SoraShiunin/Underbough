@@ -1,0 +1,572 @@
+/// Android NativeActivity, arm64. All handles are used on the render
+/// looper. NativeActivity owns its windows and queues, this host owns EGL.
+namespace underbough
+
+priv fn device_tier() -> i32 { display_tier(1,0.0,0.0) }
+
+/// Bionic LP64 struct tm. Its trailing long and pointer require 8-byte
+/// alignment even though the game reads only the calendar fields.
+@repr(C)
+@derive(Copy)
+pub struct DroidCalendar {
+    pub sec: i32 = 0
+    pub min: i32 = 0
+    pub hour: i32 = 0
+    pub day: i32 = 0
+    pub month: i32 = 0
+    pub year: i32 = 0
+    pub weekday: i32 = 0
+    pub yearday: i32 = 0
+    pub dst: i32 = 0
+    pub offset: i64 = 0
+    pub zone: u64 = 0
+}
+
+pub extern service WinHost {
+    fn display(native_display: u64) -> u64 = "eglGetDisplay"
+    fn initialize(d: u64, major: u64, minor: u64) -> u32 = "eglInitialize"
+    fn bind(api: u32) -> u32 = "eglBindAPI"
+    fn choose(d: u64, @ptr attrs: [i32], @ptr mut configs: [u64], n: i32, @ptr mut count: [i32]) -> u32 = "eglChooseConfig"
+    fn visual(d: u64, config: u64, attr: i32, @ptr mut out: [i32]) -> u32 = "eglGetConfigAttrib"
+    fn buffers(window: u64, width: i32, height: i32, format: i32) -> i32 = "ANativeWindow_setBuffersGeometry"
+    fn surface(d: u64, config: u64, window: u64, attrs: u64) -> u64 = "eglCreateWindowSurface"
+    fn context(d: u64, config: u64, shared: u64, @ptr attrs: [i32]) -> u64 = "eglCreateContext"
+    fn current(d: u64, draw: u64, read: u64, context: u64) -> u32 = "eglMakeCurrent"
+    fn query(d: u64, surface: u64, attr: i32, @ptr mut out: [i32]) -> u32 = "eglQuerySurface"
+    fn interval(d: u64, n: i32) -> u32 = "eglSwapInterval"
+    fn swap(d: u64, surface: u64) -> u32 = "eglSwapBuffers"
+    fn drop_surface(d: u64, surface: u64) -> u32 = "eglDestroySurface"
+    fn drop_context(d: u64, context: u64) -> u32 = "eglDestroyContext"
+    fn terminate(d: u64) -> u32 = "eglTerminate"
+    fn release_thread() -> u32 = "eglReleaseThread"
+    fn error() -> i32 = "eglGetError"
+    fn looper() -> u64 = "ALooper_forThread"
+    fn attach(queue: u64, looper: u64, id: i32, callback: u64, data: u64) = "AInputQueue_attachLooper"
+    fn detach(queue: u64) = "AInputQueue_detachLooper"
+    fn event(queue: u64, @ptr mut out: [u64]) -> i32 = "AInputQueue_getEvent"
+    fn dispatch(queue: u64, event: u64) -> i32 = "AInputQueue_preDispatchEvent"
+    fn finish(queue: u64, event: u64, handled: i32) = "AInputQueue_finishEvent"
+    fn kind(event: u64) -> i32 = "AInputEvent_getType"
+    fn source(event: u64) -> i32 = "AInputEvent_getSource"
+    fn action(event: u64) -> i32 = "AKeyEvent_getAction"
+    fn code(event: u64) -> i32 = "AKeyEvent_getKeyCode"
+    fn repeats(event: u64) -> i32 = "AKeyEvent_getRepeatCount"
+    fn motion(event: u64) -> i32 = "AMotionEvent_getAction"
+    fn instant(event: u64) -> i64 = "AMotionEvent_getEventTime"
+    fn count(event: u64) -> u64 = "AMotionEvent_getPointerCount"
+    fn id(event: u64, index: u64) -> i32 = "AMotionEvent_getPointerId"
+    fn x(event: u64, index: u64) -> f32 = "AMotionEvent_getX"
+    fn y(event: u64, index: u64) -> f32 = "AMotionEvent_getY"
+    fn axis(event: u64, axis: i32, index: u64) -> f32 = "AMotionEvent_getAxisValue"
+    fn clock(which: i32, @ptr mut timespec: [i64]) -> i32 = "clock_gettime"
+    fn utc(@ptr seconds: [i64], mut fields: DroidCalendar) -> u64 = "gmtime_r"
+    fn sleep(@ptr timespec: [i64], remaining: u64) -> i32 = "nanosleep"
+}
+
+pub struct Window {
+    pub hwnd: u64 = 0
+    pub dc: u64 = 0
+    pub width: i32 = 1280
+    pub height: i32 = 720
+    pub focus: bool = false
+    pub minimized: bool = true
+    pub dt: f64 = 0.0
+    pub mx: f64 = 0.0
+    pub my: f64 = 0.0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub wheel: i32 = 0
+    pub stick: bool = false
+    pub stick_x: f64 = 0.0
+    pub stick_y: f64 = 0.0
+    pub stick_radius: f64 = 72.0
+    pub stick_dx: f64 = 0.0
+    pub stick_dy: f64 = 0.0
+    pub tap: bool = false
+    priv display: u64 = 0
+    priv config: u64 = 0
+    priv rc: u64 = 0
+    priv queue: u64 = 0
+    priv active: bool = false
+    priv previous: i64 = 0
+    priv held: Vec<u8>
+    priv pointer: i32 = -1
+    priv press_time: i64 = 0
+    priv dragged: bool = false
+    priv pending_x: f64 = 0.0
+    priv pending_y: f64 = 0.0
+    priv pending_tap: bool = false
+    priv wheel_rest: f64 = 0.0
+    priv fingers: u64 = 0
+    priv center_x: f64 = 0.0
+    priv center_y: f64 = 0.0
+    priv span: f64 = 0.0
+    priv pan_x: f64 = 0.0
+    priv pan_y: f64 = 0.0
+}
+
+pub fn wall_date(mut out: [i32]) needs { WinHost } {
+    if out.len() < 3 { return }
+    let t: [i64; 2] = [0; 2]
+    let fields = DroidCalendar {}
+    if WinHost.clock(0,mut t) != 0 || WinHost.utc(t,mut fields) == 0 { return }
+    out[0] = fields.year + 1900
+    out[1] = fields.month + 1
+    out[2] = fields.day
+    if out.len() >= 4 { out[3] = fields.hour }
+}
+
+@overflow(wrap)
+pub fn fresh_seed() -> u32 needs { WinHost } {
+    let t: [i64; 2] = [0; 2]
+    let _ = WinHost.clock(0,mut t)
+    let x = (t[0] & 0xffffffff).to_u32() ^ t[1].to_u32()
+    let _ = WinHost.clock(1,mut t)
+    x ^= t[1].to_u32() * 16777619
+    x = (x ^ (x >> 16)) * 2246822519
+    x = (x ^ (x >> 13)) * 3266489917
+    x ^= x >> 16
+    if x == 0 { 1 } else { x }
+}
+
+pub fn window_wait(ms: u32) needs { WinHost } {
+    let t: [i64; 2] = [(ms / 1000).to_i64(), (ms % 1000).to_i64() * 1000000]
+    let _ = WinHost.sleep(t,0)
+}
+
+pub fn open_window(_hidden: bool) -> Window needs { WinHost } {
+    Window { held: Vec.filled<u8>(256,0) }
+}
+
+priv fn droid_init(mut w: Window) -> bool needs { WinHost } {
+    let d = WinHost.display(0)
+    if d == 0 || WinHost.initialize(d,0,0) == 0 { return false }
+    w.display = d
+    if WinHost.bind(0x30a0) == 0 { return false }
+    // EGL_WINDOW_BIT, EGL_OPENGL_ES_BIT, RGBA8, 24-bit Z and 8-bit stencil.
+    // The projected shadows require stencil, so never fall back to zero.
+    let attrs: [i32; 17] = [
+        0x3033,4, 0x3040,1, 0x3024,8, 0x3023,8, 0x3022,8, 0x3021,8,
+        0x3025,24, 0x3026,8, 0x3038
+    ]
+    let config: [u64; 1] = [0; 1]
+    let count: [i32; 1] = [0; 1]
+    if WinHost.choose(d,attrs,mut config,1,mut count) == 0 || count[0] < 1 { return false }
+    w.config = config[0]
+    let version: [i32; 3] = [0x3098,1,0x3038]
+    w.rc = WinHost.context(d,w.config,0,version)
+    w.rc != 0
+}
+
+priv fn droid_dimensions(mut w: Window) -> bool needs { WinHost } {
+    let size: [i32; 1] = [0; 1]
+    if WinHost.query(w.display,w.dc,0x3057,mut size) == 0 { return false }
+    let width = size[0]
+    if WinHost.query(w.display,w.dc,0x3056,mut size) == 0 { return false }
+    w.minimized = width <= 0 || size[0] <= 0
+    if !w.minimized {
+        w.width = width
+        w.height = size[0]
+    }
+    w.focus = w.active && !w.minimized
+    true
+}
+
+/// Detaching the drawable must not invalidate the game's texture names.
+/// Only close_window destroys the context and its resident objects.
+pub fn android_detach(mut w: Window) needs { WinHost } {
+    if w.dc != 0 {
+        let _ = WinHost.current(w.display,0,0,0)
+        let _ = WinHost.drop_surface(w.display,w.dc)
+        w.dc = 0
+    }
+    w.hwnd = 0
+    w.focus = false
+    w.minimized = true
+    w.previous = 0
+    droid_reset(mut w)
+}
+
+priv fn droid_shutdown(mut w: Window) needs { WinHost } {
+    if w.display != 0 {
+        if w.rc != 0 { let _ = WinHost.drop_context(w.display,w.rc) }
+        let _ = WinHost.terminate(w.display)
+        let _ = WinHost.release_thread()
+        w.display = 0
+        w.config = 0
+        w.rc = 0
+    }
+}
+
+pub fn android_surface(mut w: Window, native_window: u64) -> bool needs { WinHost } {
+    if w.hwnd == native_window && w.dc != 0 { return droid_dimensions(mut w) }
+    android_detach(mut w)
+    if native_window == 0 { return false }
+    if w.rc == 0 && !droid_init(mut w) {
+        droid_shutdown(mut w)
+        return false
+    }
+    let format: [i32; 1] = [0; 1]
+    if WinHost.visual(w.display,w.config,0x302e,mut format) == 0 { return false }
+    if WinHost.buffers(native_window,0,0,format[0]) != 0 { return false }
+    w.dc = WinHost.surface(w.display,w.config,native_window,0)
+    if w.dc == 0 { return false }
+    if WinHost.current(w.display,w.dc,w.dc,w.rc) == 0 || !droid_dimensions(mut w) {
+        android_detach(mut w)
+        return false
+    }
+    let _ = WinHost.interval(w.display,1)
+    w.hwnd = native_window
+    true
+}
+
+pub fn android_present(w: Window) -> bool needs { WinHost } {
+    w.dc != 0 && (w.minimized || WinHost.swap(w.display,w.dc) != 0)
+}
+
+pub fn present_window(w: Window) needs { WinHost } {
+    let _ = android_present(w)
+}
+
+pub fn android_focus(mut w: Window, active: bool) {
+    if w.active != active {
+        w.previous = 0
+        droid_reset(mut w)
+    }
+    w.active = active
+    w.focus = active && !w.minimized && w.dc != 0
+}
+
+pub fn android_queue(mut w: Window, q: u64) needs { WinHost } {
+    if w.queue == q { return }
+    if w.queue != 0 { WinHost.detach(w.queue) }
+    droid_reset(mut w)
+    w.queue = q
+    if q != 0 {
+        let looper = WinHost.looper()
+        if looper != 0 { WinHost.attach(q,looper,3,0,0) }
+    }
+}
+
+pub fn close_window(mut w: Window) needs { WinHost } {
+    android_queue(mut w,0)
+    android_detach(mut w)
+    droid_shutdown(mut w)
+    w.active = false
+}
+
+/// One byte per virtual key. Bit 0 is held, bit 1 a press this frame,
+/// bit 2 an edge waiting for the next frame. A looper wake can deliver
+/// both down and up well before the choreographer requests a render.
+priv fn droid_pressed(w: Window, vk: i32) -> bool {
+    vk >= 0 && vk < 256 && (w.held[vk.to_u64()] & 1) != 0
+}
+
+pub fn key_hit(w: Window, vk: i32) -> bool {
+    vk >= 0 && vk < 256 && (w.held[vk.to_u64()] & 2) != 0
+}
+
+/// Two-finger pan drives the Freecam's WASD movement. A third finger
+/// changes its vertical axis to elevation. Neither generates menu edges.
+pub fn key_down(w: Window, vk: i32) -> bool {
+    if droid_pressed(w,vk) { return true }
+    if w.fingers < 2 { return false }
+    let up = if w.fingers == 2 { 87 } else { 69 }
+    let down = if w.fingers == 2 { 83 } else { 81 }
+    (vk == 65 && w.pan_x < -0.23) || (vk == 68 && w.pan_x > 0.23) ||
+        (vk == up && w.pan_y < -0.23) || (vk == down && w.pan_y > 0.23)
+}
+
+/// Keep camera gestures out of steering and acceleration.
+pub fn window_axes(w: Window, mut axes: [f64]) -> i32 {
+    let buttons: i32 = 0
+    if droid_pressed(w,39) || droid_pressed(w,68) { buttons += 1 }
+    if droid_pressed(w,37) || droid_pressed(w,65) { buttons += 2 }
+    if droid_pressed(w,40) || droid_pressed(w,83) { buttons += 4 }
+    if droid_pressed(w,38) || droid_pressed(w,87) { buttons += 8 }
+    controls(mut axes,buttons,w.stick_dx,-w.stick_dy)
+}
+
+priv fn droid_button(mut keys: [u8], vk: i32, down: bool) {
+    if vk <= 0 || vk > 255 { return }
+    let i = vk.to_u64()
+    if down {
+        if (keys[i] & 1) == 0 { keys[i] |= 5 }
+    } else {
+        keys[i] &= 6
+    }
+}
+
+/// Android key codes translated at the boundary. Leave volume, media,
+/// home and other system buttons unhandled.
+priv fn droid_vk(code: i32) -> i32 {
+    if code >= 29 && code <= 54 { return code + 36 }
+    if code >= 7 && code <= 16 { return code + 41 }
+    if code >= 131 && code <= 142 { return code - 19 }
+    if code >= 144 && code <= 153 { return code - 96 }
+    if code == 4 || code == 111 || code == 97 { return 27 }
+    if code == 23 || code == 66 || code == 96 || code == 160 { return 13 }
+    if code == 59 || code == 60 { return 16 }
+    if code == 113 || code == 114 { return 17 }
+    match code {
+        19 => 38
+        20 => 40
+        21 => 37
+        22 => 39
+        61 => 9
+        62 => 32
+        67 => 8
+        92 => 33
+        93 => 34
+        108 => 80
+        112 => 46
+        122 => 36
+        123 => 35
+        _ => 0
+    }
+}
+
+pub fn window_reset_stick(mut w: Window) {
+    w.stick = false
+    w.stick_dx = 0.0
+    w.stick_dy = 0.0
+    w.tap = false
+    w.pending_tap = false
+    w.pointer = -1
+    w.fingers = 0
+    w.pan_x = 0.0
+    w.pan_y = 0.0
+    w.span = 0.0
+    w.held[1] = 0
+}
+
+priv fn droid_reset(mut w: Window) {
+    window_reset_stick(mut w)
+    for key in mut w.held { key = 0 }
+    w.dx = 0.0
+    w.dy = 0.0
+    w.pending_x = 0.0
+    w.pending_y = 0.0
+    w.wheel = 0
+    w.wheel_rest = 0.0
+    w.dt = 0.0
+}
+
+priv fn droid_down(mut w: Window, pointer: i32, x: f64, y: f64, time: i64) {
+    window_reset_stick(mut w)
+    w.stick = true
+    w.pointer = pointer
+    w.fingers = 1
+    w.mx = x
+    w.my = y
+    w.pending_x = 0.0
+    w.pending_y = 0.0
+    w.stick_x = x
+    w.stick_y = y
+    w.stick_radius = bound(std.num.min(w.width,w.height).to_f64()*0.11,48.0,210.0)
+    w.press_time = time
+    w.dragged = false
+    droid_button(mut w.held,1,true)
+}
+
+priv fn droid_axis(distance: f64, radius: f64) -> f64 {
+    let dead = radius*0.105
+    sign(distance)*bound((distance.abs()-dead)/(radius-dead),0.0,1.0)
+}
+
+priv fn droid_move(mut w: Window, x: f64, y: f64, fingers: u64) {
+    if fingers == 1 && w.fingers == 1 {
+        w.pending_x += x-w.mx
+        w.pending_y += y-w.my
+    }
+    if w.fingers != fingers {
+        w.fingers = fingers
+        w.pan_x = 0.0
+        w.pan_y = 0.0
+        w.span = 0.0
+    }
+    w.mx = x
+    w.my = y
+    w.stick_dx = droid_axis(x-w.stick_x,w.stick_radius)
+    w.stick_dy = droid_axis(y-w.stick_y,w.stick_radius)
+    if w.stick_dx != 0.0 || w.stick_dy != 0.0 || fingers > 1 { w.dragged = true }
+}
+
+priv fn droid_pinch(mut w: Window, x: f64, y: f64) {
+    let cx = (w.mx+x)*0.5
+    let cy = (w.my+y)*0.5
+    let dx = x-w.mx
+    let dy = y-w.my
+    let span = (dx*dx+dy*dy).sqrt()
+    if w.span == 0.0 {
+        w.center_x = cx
+        w.center_y = cy
+    } else {
+        w.wheel_rest += (span-w.span)/(w.stick_radius*0.34)
+        w.pan_x = (cx-w.center_x)/w.stick_radius
+        w.pan_y = (cy-w.center_y)/w.stick_radius
+    }
+    w.span = span
+}
+
+priv fn droid_up(mut w: Window, time: i64) {
+    w.pending_tap = !w.dragged && time >= w.press_time && time-w.press_time <= 280000000
+    w.stick = false
+    w.stick_dx = 0.0
+    w.stick_dy = 0.0
+    w.pointer = -1
+    w.fingers = 0
+    droid_button(mut w.held,1,false)
+}
+
+priv fn droid_motion(mut w: Window, event: u64) needs { WinHost } {
+    let action = WinHost.motion(event)
+    let code = action & 255
+    let n = WinHost.count(event)
+    if code == 3 || code == 4 || n == 0 {
+        window_reset_stick(mut w)
+        return
+    }
+    if code == 0 || code == 7 || code == 8 {
+        let x = WinHost.x(event,0).to_f64()
+        let y = WinHost.y(event,0).to_f64()
+        if !x.is_finite() || !y.is_finite() { return }
+        if code == 0 {
+            droid_down(mut w,WinHost.id(event,0),x,y,WinHost.instant(event))
+        } else {
+            w.mx = x
+            w.my = y
+            if code == 8 { w.wheel_rest += WinHost.axis(event,9,0).to_f64() }
+        }
+        return
+    }
+    if !w.stick { return }
+    // Pointer indices can change after a lift. Never assign steering to
+    // another contact when the original finger leaves the screen.
+    let lifted = if code == 6 { ((action >> 8) & 255).to_u64() } else { n }
+    let primary = n
+    let other = n
+    for i in 0..n {
+        if WinHost.id(event,i) == w.pointer {
+            primary = i
+        } else if other == n && lifted != i { other = i }
+    }
+    if primary == n {
+        window_reset_stick(mut w)
+        return
+    }
+    let x = WinHost.x(event,primary).to_f64()
+    let y = WinHost.y(event,primary).to_f64()
+    if !x.is_finite() || !y.is_finite() {
+        window_reset_stick(mut w)
+        return
+    }
+    let fingers = if lifted < n { n-1 } else { n }
+    droid_move(mut w,x,y,fingers)
+    if code == 1 || primary == lifted {
+        droid_up(mut w,WinHost.instant(event))
+    } else if other != n {
+        let ax = WinHost.x(event,other).to_f64()
+        let ay = WinHost.y(event,other).to_f64()
+        if ax.is_finite() && ay.is_finite() { droid_pinch(mut w,ax,ay) }
+    }
+}
+
+priv fn droid_input(mut w: Window, event: u64) -> i32 needs { WinHost } {
+    if !w.focus { return 0 }
+    let kind = WinHost.kind(event)
+    if kind == 1 {
+        let vk = droid_vk(WinHost.code(event))
+        if vk == 0 { return 0 }
+        let action = WinHost.action(event)
+        if action == 1 || (action == 0 && WinHost.repeats(event) == 0) {
+            droid_button(mut w.held,vk,action == 0)
+        }
+        return 1
+    }
+    if kind == 2 && (WinHost.source(event) & 2) != 0 {
+        droid_motion(mut w,event)
+        return 1
+    }
+    0
+}
+
+/// Looper id 3. Finish every consumed event, except those handed back
+/// to the system by pre-dispatch. Bound work in the face of input floods.
+pub fn android_drain(mut w: Window) needs { WinHost } {
+    let q = w.queue
+    if q == 0 { return }
+    let next: [u64; 1] = [0; 1]
+    for _ in 0..128 {
+        if WinHost.event(q,mut next) < 0 { return }
+        let e = next[0]
+        if WinHost.dispatch(q,e) == 0 {
+            let handled = droid_input(mut w,e)
+            WinHost.finish(q,e,handled)
+        }
+    }
+}
+
+priv fn droid_frame(mut w: Window, now: i64) {
+    if !w.focus {
+        droid_reset(mut w)
+        w.previous = 0
+        return
+    }
+    for k in mut w.held { k = (k & 1) | ((k & 4) >> 1) }
+    w.dx = w.pending_x
+    w.dy = w.pending_y
+    w.pending_x = 0.0
+    w.pending_y = 0.0
+    w.tap = w.pending_tap
+    w.pending_tap = false
+    w.wheel_rest = bound(w.wheel_rest,-32.0,32.0)
+    w.wheel = w.wheel_rest.to_i32()
+    w.wheel_rest -= w.wheel.to_f64()
+    w.dt = if w.previous > 0 { bound((now-w.previous).to_f64()*1e-9,0.0,0.1) } else { 0.0 }
+    w.previous = now
+}
+
+pub fn poll_window(mut w: Window) -> bool needs { WinHost } {
+    if w.dc == 0 || !droid_dimensions(mut w) { return false }
+    android_drain(mut w)
+    let t: [i64; 2] = [0; 2]
+    if WinHost.clock(1,mut t) != 0 { return false }
+    droid_frame(mut w,t[0]*1000000000+t[1])
+    true
+}
+
+test "Android tap and key edges survive a wake between vsyncs" {
+    let w = Window { held: Vec.filled<u8>(256,0), focus: true }
+    droid_down(mut w,9,400.0,170.0,500000000)
+    droid_move(mut w,402.0,174.0,1)
+    droid_up(mut w,560000000)
+    droid_button(mut w.held,droid_vk(4),true)
+    droid_button(mut w.held,droid_vk(4),false)
+    droid_frame(mut w,600000000)
+    assert w.tap && !w.stick && key_hit(w,1) && !key_down(w,1)
+    assert key_hit(w,27) && !key_down(w,27) && w.dt == 0.0
+    droid_frame(mut w,616000000)
+    assert !w.tap && !key_hit(w,1) && !key_hit(w,27)
+    assert w.dt > 0.0159 && w.dt < 0.0161
+}
+
+test "Android steering, pinch and focus loss" {
+    let w = Window { held: Vec.filled<u8>(256,0), focus: true, active: true }
+    let axes: [f64; 2] = [0.0; 2]
+    droid_down(mut w,1,100.0,400.0,0)
+    droid_move(mut w,201.0,301.0,1)
+    assert window_axes(w,mut axes) == 0 && axes[0] == 1.0 && axes[1] == 1.0
+    droid_move(mut w,201.0,301.0,2)
+    droid_pinch(mut w,301.0,301.0)
+    droid_move(mut w,151.0,261.0,2)
+    droid_pinch(mut w,351.0,261.0)
+    droid_frame(mut w,20000000)
+    assert key_down(w,87) && !key_hit(w,87) && w.wheel == 3
+    droid_button(mut w.held,droid_vk(29),true)
+    droid_button(mut w.held,droid_vk(20),true)
+    assert window_axes(w,mut axes) == 0 && axes[0] == -1.0 && axes[1] == -1.0
+    android_focus(mut w,false)
+    assert !key_down(w,1) && !key_down(w,65) && !w.stick && w.dt == 0.0
+    assert window_axes(w,mut axes) == 0 && axes[0] == 0.0 && axes[1] == -1.0
+}

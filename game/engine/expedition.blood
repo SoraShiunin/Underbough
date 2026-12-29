@@ -22,7 +22,6 @@ priv fn row(id: u32) -> u64 { (id.to_u64() + 1) * 12 }
 
 priv fn valid_biome(id: u32) -> bool { id.to_u64() < REGIONS }
 
-@export("ub_material")
 pub fn material(mut s: [f64], recipe: [f64], id: u32, kind: i32) -> i32 {
     if recipe.len() != RECIPE || s.len() != RIDER || !valid_biome(id) || s[EXPLORE] == 0.0 { return -1 }
     let i = row(id)
@@ -30,7 +29,6 @@ pub fn material(mut s: [f64], recipe: [f64], id: u32, kind: i32) -> i32 {
     0
 }
 
-@export("ub_split")
 pub fn split_strength(length: f64, z: f64, site: f64) -> f64 {
     1.0 - smooth(length * 0.23, length * 0.5, (z - site).abs())
 }
@@ -79,7 +77,6 @@ priv fn crossing(mut s: [f64], recipe: [f64], fast: bool, wall: f64, braking: bo
 /// The terrain sampler is also used to build the visible trail. Return 1
 /// only when a second phase needs the two heights at the new lateral offset.
 /// Flags are 1 fork, 2 hidden line, 4 takeoff.
-@export("ub_explore")
 pub fn explore(mut s: [f64], recipe: [f64], dt: f64, axis: f64, gas: f64,
                left: u32, right: u32, t: f64, biome: u32, section: f64,
                site: f64, side: f64, flags: i32) -> i32 {
@@ -141,7 +138,6 @@ pub fn explore(mut s: [f64], recipe: [f64], dt: f64, axis: f64, gas: f64,
     1
 }
 
-@export("ub_settle")
 pub fn settle(mut s: [f64], old_height: f64, new_height: f64) -> i32 {
     if s.len() != RIDER || s[IN_FLIGHT] == 0.0 || !old_height.is_finite() || !new_height.is_finite() { return -1 }
     s[IN_FLIGHT] = 0.0

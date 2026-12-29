@@ -1,0 +1,10 @@
+Package {
+    name: "alphabet"
+    ffi: Ffi {
+        symbols: ["AddFontMemResourceEx", "RemoveFontMemResourceEx", "CreateCompatibleDC",
+            "DeleteDC", "CreateDIBSection", "DeleteObject", "SelectObject", "CreateFontA",
+            "GetTextFaceA", "PatBlt", "SetBkMode", "SetTextColor", "TextOutA",
+            "GetTextExtentPoint32A", "GetDIBits"]
+        windows: Link { libs: ["gdi32"] }
+    }
+}

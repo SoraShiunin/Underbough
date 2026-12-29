@@ -1,0 +1,173 @@
+/// Declarative NativeActivity metadata and the game's own adaptive launcher
+/// layers. These become temporary Android resource inputs only while packing.
+namespace pack
+
+priv const MANIFEST: str = r###"<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.safirey.underbough" android:versionCode="13" android:versionName="1.12">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:glEsVersion="0x00010001" android:required="true" />
+    <application android:hasCode="false"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/Underbough"
+        android:appCategory="game"
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:hardwareAccelerated="true"
+        android:resizeableActivity="true"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="false">
+        <activity android:name="android.app.NativeActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|colorMode"
+            android:launchMode="singleTop"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="underbough" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>"###
+
+priv fn resources(stage: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(stage, "AndroidManifest.xml"), MANIFEST)?
+    let res = std.path.join(stage, "res")
+    std.sys.Fs.make_dir_all(std.path.join(res, "drawable"))?
+    std.sys.write_text(std.path.join(res, "drawable/grove.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="67" android:centerY="31" android:gradientRadius="52">
+                <item android:offset="0" android:color="#FFF4A1" />
+                <item android:offset=".29" android:color="#AED254" />
+                <item android:offset=".63" android:color="#257456" />
+                <item android:offset="1" android:color="#072D29" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Redwoods, receding towards a break in the canopy. -->
+    <path android:fillColor="#48325936" android:pathData="M60,0 L58,52 61,51 64,0 Z M53,0 L51,43 55,42 55,0 Z M69,0 L65,49 69,47 74,0 Z M79,0 L72,47 79,54 86,0 Z M36,0 L39,48 46,46 44,0 Z" />
+    <path android:fillColor="#9B143F2F" android:pathData="M19,0 L23,52 34,50 30,0 Z M43,0 L45,43 49,43 48,0 Z M85,0 L76,50 85,53 95,0 Z M31,28 C50,24 54,11 56,0 L52,0 Q51,16 31,21 Z" />
+    <path android:fillColor="#DB0B392C" android:pathData="M0,0 H26 Q28,16 25,34 Q24,47 42,58 L0,65 Z M108,0 H92 L87,27 Q83,43 75,49 L105,70 Z M14,18 Q34,26 50,16 Q39,30 18,29 Z"/>
+    <path android:fillColor="#80FFE598" android:pathData="M70,12 L35,66 46,66 72,12 Z M77,11 L54,51 59,51 Z M65,17 L30,52 26,52 Z"/>
+    <path android:fillColor="#C5DC6A" android:pathData="M34,42 Q23,38 24,29 Q32,30 34,42 Z M39,35 Q31,29 35,23 Q41,26 39,35 Z M75,42 Q78,29 85,30 Q85,37 75,42 Z"/>
+    <path android:fillColor="#62A037" android:pathData="M32,48 Q18,46 16,37 Q27,37 32,48 Z M76,49 Q82,38 94,38 Q92,47 76,49 Z M78,55 Q88,47 101,53 Q94,59 78,55 Z"/>
+    <path android:fillColor="#075041" android:pathData="M0,49 Q22,46 40,62 L74,59 Q94,52 108,55 V83 H0 Z"/>
+    <path android:pathData="M0,77 Q21,49 54,54 Q91,58 108,45 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="55" android:startY="54" android:endX="59" android:endY="90">
+                <item android:offset="0" android:color="#69321B" />
+                <item android:offset=".3" android:color="#C15521" />
+                <item android:offset=".75" android:color="#FFAB43" />
+                <item android:offset="1" android:color="#9E3F22" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#A75C2011" android:pathData="M0,79 Q16,58 43,57 Q22,61 0,85 Z M5,91 Q30,65 50,63 Q16,80 15,95 Z M108,58 Q75,69 74,72 Q96,66 108,61 Z M96,84 Q74,73 60,74 Q68,75 97,89 Z M40,105 Q49,79 58,72 Q53,82 51,108 Z"/>
+    <path android:fillColor="#FFFFCA76" android:pathData="M20,80 Q33,64 46,64 Q34,67 20,80 Z M64,69 Q92,68 107,59 Q98,67 64,69 Z M65,76 Q76,79 83,88 Z"/>
+</vector>"###)?
+    std.sys.Fs.make_dir_all(std.path.join(res, "drawable"))?
+    std.sys.write_text(std.path.join(res, "drawable/marble_mask.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:rotation="-34" android:pivotX="54" android:pivotY="54">
+        <clip-path android:pathData="M27,54 a27,27 0,1 0,54 0 a27,27 0,1 0,-54 0 Z"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M24,20 H84 V40 Q54,48 24,40 Z M24,44 Q54,52 84,44 V56 Q54,66 24,56 Z M24,60 Q54,70 84,60 V84 H24 Z"/>
+    </group>
+</vector>"###)?
+    std.sys.Fs.make_dir_all(std.path.join(res, "drawable"))?
+    std.sys.write_text(std.path.join(res, "drawable/marble.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleY="0.22" android:pivotY="78">
+        <path android:pathData="M18,44 H89 V110 H18 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="53" android:centerY="78" android:gradientRadius="34"
+                    android:startColor="#FB180F0B" android:centerColor="#AB2F1409" android:endColor="#002F1409" />
+            </aapt:attr>
+        </path>
+    </group>
+    <path android:pathData="M28,53 a26,26 0,1 0,52 0 a26,26 0,1 0,-52 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="45" android:centerY="35" android:gradientRadius="45">
+                <item android:offset="0" android:color="#FFFFFF"/>
+                <item android:offset=".29" android:color="#FFFCE7"/>
+                <item android:offset=".60" android:color="#FFE2A7"/>
+                <item android:offset=".84" android:color="#AF663D"/>
+                <item android:offset=".94" android:color="#673627"/>
+                <item android:offset="1" android:color="#A2703D"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group>
+        <clip-path android:pathData="M28,53 a26,26 0,1 0,52 0 a26,26 0,1 0,-52 0 Z"/>
+        <group android:rotation="-34" android:pivotX="54" android:pivotY="53">
+            <path android:fillColor="#422320" android:pathData="M23,40 Q54,47 85,40 V60 Q54,70 23,60 Z"/>
+            <path android:fillColor="#FFCF68" android:pathData="M23,41.5 Q54,48.5 85,41.5 V58.5 Q54,68.5 23,58.5 Z"/>
+            <path android:pathData="M23,42.4 Q54,49.4 85,42.4 V57.6 Q54,67.6 23,57.6 Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient android:type="radial" android:centerX="57" android:centerY="37" android:gradientRadius="35">
+                        <item android:offset="0" android:color="#FF9B64"/>
+                        <item android:offset=".46" android:color="#FF3024"/>
+                        <item android:offset=".76" android:color="#BA1020"/>
+                        <item android:offset="1" android:color="#510D13"/>
+                    </gradient>
+                </aapt:attr>
+            </path>
+        </group>
+        <path android:fillColor="#36FFFFFF" android:pathData="M30,50 A24,24 0,0 1,75 41 Q51,62 30,50 Z"/>
+        <path android:fillColor="#EFFFFFFF" android:pathData="M35,44 C34,38 44,30 49,33 C53,35 45,37 42,41 Q35,49 35,44 Z"/>
+        <path android:fillColor="#B8FFFFFF" android:pathData="M53,33 a2,1.4 0,1 0,4 0 a2,1.4 0,1 0,-4 0 Z"/>
+        <path android:fillColor="#B6FFF7AE" android:pathData="M54,27 A26,26 0,0 1,79.8 56 Q77,33 54,27 Z"/>
+        <path android:fillColor="#75FFCF79" android:pathData="M78,60 Q73,79 52,78 Q69,76 78,60 Z"/>
+    </group>
+</vector>"###)?
+    std.sys.Fs.make_dir_all(std.path.join(res, "mipmap-anydpi-v33"))?
+    std.sys.write_text(std.path.join(res, "mipmap-anydpi-v33/ic_launcher.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/grove" />
+    <foreground android:drawable="@drawable/marble" />
+    <monochrome android:drawable="@drawable/marble_mask" />
+</adaptive-icon>"###)?
+    std.sys.Fs.make_dir_all(std.path.join(res, "mipmap-anydpi"))?
+    std.sys.write_text(std.path.join(res, "mipmap-anydpi/ic_launcher.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/grove" />
+    <foreground android:drawable="@drawable/marble" />
+</adaptive-icon>"###)?
+    std.sys.Fs.make_dir_all(std.path.join(res, "values-v31"))?
+    std.sys.write_text(std.path.join(res, "values-v31/styles.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Underbough" parent="@style/UnderboughBase">
+        <item name="android:windowSplashScreenBackground">@color/forest</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>"###)?
+    std.sys.Fs.make_dir_all(std.path.join(res, "values"))?
+    std.sys.write_text(std.path.join(res, "values/styles.xml"), r###"<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Underbough</string>
+    <color name="forest">#101F1B</color>
+    <style name="UnderboughBase" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/forest</item>
+        <item name="android:colorAccent">#FFD480</item>
+        <item name="android:statusBarColor">@color/forest</item>
+        <item name="android:navigationBarColor">@color/forest</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="Underbough" parent="@style/UnderboughBase" />
+</resources>"###)?
+}

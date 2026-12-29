@@ -1,0 +1,661 @@
+/// Eight-rider direct rooms. Default construction performs no network I/O.
+/// The host binds one named local interface, never the wildcard or public IPs.
+/// The wire protocol contains fixed-size snapshots and no text, player names,
+/// credentials or file paths. Race reports are for casual play on a trusted LAN.
+namespace underbough
+
+priv const ROOM_MAGIC: u32 = 0x314d4255
+priv const ROOM_BAD: u64 = 0xffffffffffffffff
+priv const ROOM_BYTES: i32 = 288
+priv const ROOM_SLOTS: u64 = 8
+priv const ROOM_JOIN: u32 = 1
+priv const ROOM_RIDER: u32 = 2
+priv const ROOM_BOARD: u32 = 3
+priv const ROOM_LEAVE: u32 = 4
+// Keep the trial wire format. The next two bits extend the lobby phase.
+priv const ROOM_ENDLESS: u32 = 256
+priv const ROOM_ENDED: u32 = 512
+priv const ROOM_LONG_RUN_MM: u32 = 4000000000
+
+@repr(C)
+@derive(Copy)
+pub struct RoomEndpoint {
+    pub family: u16
+    pub port: u16
+    pub ip: u32
+    pub reserved: u64
+}
+
+@derive(Copy)
+priv struct RoomMark {
+    priv active: bool = false
+    priv ready: bool = false
+    priv hidden: bool = false
+    priv done: bool = false
+    priv layer: u32 = 0
+    priv distance: f64 = 0.0
+    priv elapsed: f64 = 0.0
+    priv z: f64 = 0.0
+    priv x: f64 = 0.0
+    priv hop: f64 = 0.0
+    priv roll: f64 = 0.0
+}
+
+priv struct RoomSeat {
+    priv addr: RoomEndpoint
+    priv tag: u32 = 0
+    priv seq: u32 = 0
+    priv age: f64 = 0.0
+    priv before: RoomMark = RoomMark {}
+    priv after: RoomMark = RoomMark {}
+}
+
+pub struct Rooms {
+    pub state: i32 = 0
+    pub host: bool = false
+    pub trial: bool = true
+    pub ended: bool = false
+    pub count: i32 = 0
+    pub ready: i32 = 0
+    pub seed: u32 = 0
+    pub wait: f64 = 0.0
+    priv seats: Vec<RoomSeat>
+    priv handle: u64 = ROOM_BAD
+    priv dest: RoomEndpoint
+    priv slot: u64 = 0
+    priv tag: u32 = 0
+    priv seq: u32 = 0
+    priv last: u32 = 0
+    priv silence: f64 = 0.0
+    priv until_send: f64 = 0.0
+    priv reason: i32 = 0
+    priv final_age: f64 = 0.0
+}
+
+priv fn room_endpoint(ip: u32, port: u16) -> RoomEndpoint {
+    RoomEndpoint { family: 2, port: ((port >> 8) | ((port & 255) << 8)), ip, reserved: 0 }
+}
+
+priv fn room_local(ip: u32) -> bool {
+    let a = ip & 255
+    let b = (ip >> 8) & 255
+    let last = (ip >> 24) & 255
+    last != 0 && last != 255 && (a == 127 || a == 10 ||
+       (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31))
+}
+
+priv fn room_ip(address: str) -> u32 {
+    if address.is_empty() { return 0x0100007f }
+    if address.len() < 7 || address.len() > 15 { return 0 }
+    let parts = address.split(".")
+    if parts.len() != 4 { return 0 }
+    let ip: u32 = 0
+    for part in parts {
+        if part.is_empty() || part.len() > 3 || (part.len() > 1 && part.byte(0) == 48) { return 0 }
+        let v: u32 = 0
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 { return 0 }
+            v = v * 10 + (b - 48).to_u32()
+        }
+        if v > 255 { return 0 }
+        ip = (ip >> 8) | (v << 24)
+    }
+    if room_local(ip) { ip } else { 0 }
+}
+
+pub fn rooms_address_ok(address: str) -> bool {
+    room_ip(address) != 0
+}
+
+priv fn room_match(a: RoomEndpoint, b: RoomEndpoint) -> bool {
+    a.family == 2 && b.family == 2 && a.ip == b.ip && a.port == b.port
+}
+
+pub fn rooms_offline() -> Rooms {
+    let zero = room_endpoint(0, 0)
+    let seats = Vec.with_capacity<RoomSeat>(ROOM_SLOTS)
+    for _ in 0..ROOM_SLOTS { seats.push(RoomSeat { addr: zero }) }
+    Rooms { dest: zero, seats: move seats }
+}
+
+priv fn room_abort(mut r: Rooms, reason: i32) needs { RoomSocket } {
+    if r.handle != ROOM_BAD {
+        room_socket_close(r.handle)
+        r.handle = ROOM_BAD
+    }
+    r.state = -1
+    r.ended = false
+    r.reason = reason
+    r.count = 0
+    r.ready = 0
+}
+
+/// A failed bind or invalid address is a local failure. Never retry by
+/// listening on all interfaces. Joiners send only to the supplied endpoint.
+pub fn rooms_open(host: bool, address: str, port: i32, seed: u32) -> Rooms needs { RoomSocket } {
+    let r = rooms_offline()
+    let ip = room_ip(address)
+    if ip == 0 || port < 1024 || port > 65535 {
+        room_abort(mut r, 1)
+        return r
+    }
+    r.host = host
+    r.dest = room_endpoint(ip, port.to_u16())
+    r.tag = if seed == 0 { 1 } else { seed }
+    r.handle = room_socket_create()
+    if r.handle == ROOM_BAD {
+        room_abort(mut r, 2)
+        return r
+    }
+    if host && !room_socket_bind(r.handle, r.dest) {
+        room_abort(mut r, 3)
+        return r
+    }
+    if host {
+        r.seed = r.tag
+        r.state = 2
+        r.count = 1
+        r.seats[0].after.active = true
+    } else {
+        r.state = 1
+    }
+    r
+}
+
+/// Host either a timed trial or a shared Endless distance challenge.
+/// Joining riders learn the mode together with the seed in the first board.
+pub fn rooms_create(address: str, port: i32, seed: u32, trial: bool) -> Rooms needs { RoomSocket } {
+    let r = rooms_open(true, address, port, seed)
+    r.trial = trial
+    r
+}
+
+test "rooms reject public, wildcard and malformed addresses without opening" {
+    assert room_ip("127.0.0.1") == 0x0100007f
+    assert room_ip("192.168.3.8") == 0x0803a8c0
+    assert rooms_address_ok("10.2.3.4") && !rooms_address_ok("8.8.8.8")
+    assert room_ip("172.15.0.1") == 0 && room_ip("172.16.0.1") != 0
+    assert room_ip("172.32.0.1") == 0 && room_ip("172.31.0.1") != 0
+    assert room_ip("192.168.0.255") == 0 && room_ip("10.2.3.1 ") == 0
+    assert room_ip("localhost") == 0 && room_ip("127.0.0.01") == 0
+    assert room_ip("0.0.0.0") == 0 && room_ip("1.2.3.4") == 0
+    assert room_ip("169.254.1.1") == 0 && room_ip("224.0.0.1") == 0
+    assert rooms_offline().state == 0
+}
+
+/// Protocol v1, little endian u32 words. Eight header words then eight rider
+/// records of eight words each. Guests write only the first rider record.
+/// Hosts assign its destination slot from the sender endpoint and return
+/// the whole board. Datagram size stays constant in both directions.
+priv fn room_mm(x: f64, hi: f64) -> u32 {
+    if !x.is_finite() { return 0 }
+    (bound(x, 0.0, hi) * 1000.0 + 0.5).to_u32()
+}
+
+priv fn room_pack(mut words: [u32], idx: u64, p: RoomMark) {
+    let k = 8 + 8 * idx
+    if !p.active { words[k] = 0; return }
+    let bits: u32 = 1
+    if p.ready { bits |= 2 }
+    if p.hidden { bits |= 4 }
+    if p.done { bits |= 8 }
+    words[k] = bits
+    words[k+1] = p.layer
+    words[k+2] = room_mm(p.elapsed, 86400.0)
+    words[k+3] = room_mm(p.distance, 4000000.0)
+    words[k+4] = room_mm(p.z, 4000000.0)
+    words[k+5] = room_mm(p.x + 5.0, 10.0)
+    words[k+6] = room_mm(p.hop, 16.0)
+    words[k+7] = room_mm((p.roll % TAU + TAU) % TAU, TAU)
+}
+
+priv fn room_unpack(w: [u32], idx: u64, trial: bool) -> RoomMark {
+    let k = 8 + 8 * idx
+    let bits = w[k]
+    let limit = if trial { 1100000 } else { ROOM_LONG_RUN_MM }
+    let depth_limit = if trial { 1500000 } else { ROOM_LONG_RUN_MM }
+    if bits > 15 || (bits & 1) == 0 || w[k+2] > 86400000 || w[k+3] > limit ||
+        w[k+4] > depth_limit || w[k+5] > 10000 || w[k+6] > 16000 || w[k+7] > 6284 {
+        return RoomMark {}
+    }
+    let done = (bits & 8) != 0
+    if trial && done && (w[k+3] < 1099990 || w[k+2] < 1000) { return RoomMark {} }
+    RoomMark {
+        active: true, ready: (bits & 2) != 0, hidden: (bits & 4) != 0, done,
+        layer: w[k+1], elapsed: w[k+2].to_f64() / 1000.0,
+        distance: w[k+3].to_f64() / 1000.0, z: w[k+4].to_f64() / 1000.0,
+        x: w[k+5].to_f64() / 1000.0 - 5.0,
+        hop: w[k+6].to_f64() / 1000.0, roll: w[k+7].to_f64() / 1000.0
+    }
+}
+
+priv fn room_set(mut seat: RoomSeat, mark: RoomMark) {
+    seat.before = seat.after
+    seat.after = mark
+    seat.age = 0.0
+}
+
+priv fn room_host_packet(mut r: Rooms, peer: RoomEndpoint, w: [u32]) {
+    if r.ended || w.len() != 72 || w[0] != ROOM_MAGIC || w[3] == 0 || w[4] == 0 { return }
+    if peer.family != 2 || !room_local(peer.ip) || peer.port == 0 { return }
+    if ((r.dest.ip & 255) == 127) != ((peer.ip & 255) == 127) { return }
+    let slot = ROOM_SLOTS
+    let vacancy = ROOM_SLOTS
+    for i in 1..ROOM_SLOTS {
+        if r.seats[i].after.active {
+            if room_match(r.seats[i].addr, peer) { slot = i; break }
+        } else if vacancy == ROOM_SLOTS { vacancy = i }
+    }
+    if w[1] == ROOM_JOIN {
+        if r.state != 2 { return }
+        if slot == ROOM_SLOTS {
+            if vacancy == ROOM_SLOTS { return }
+            slot = vacancy
+            r.seats[slot] = RoomSeat { addr: peer, tag: w[3], after: RoomMark { active: true, layer: r.seed } }
+        }
+        if r.seats[slot].tag == w[3] && w[4] > r.seats[slot].seq {
+            r.seats[slot].seq = w[4]
+            r.seats[slot].age = 0.0
+        }
+        return
+    }
+    if slot == ROOM_SLOTS || w[2] != r.seed || w[3] != r.seats[slot].tag ||
+        w[4] <= r.seats[slot].seq || w[5] != slot.to_u32() { return }
+    if w[6] != (if r.trial { 0 } else { ROOM_ENDLESS }) { return }
+    if w[1] == ROOM_LEAVE {
+        r.seats[slot].after = RoomMark {}
+        return
+    }
+    if w[1] != ROOM_RIDER { return }
+    let sample = room_unpack(w, 0, r.trial)
+    if !sample.active || (r.state != 4 && sample.done) { return }
+    r.seats[slot].seq = w[4]
+    if r.seats[slot].after.done { r.seats[slot].age = 0.0; return }
+    room_set(mut r.seats[slot], sample)
+}
+
+priv fn room_guest_packet(mut r: Rooms, peer: RoomEndpoint, w: [u32]) {
+    if r.ended || w.len() != 72 || w[0] != ROOM_MAGIC || !room_local(peer.ip) || !room_match(r.dest, peer) ||
+        w[2] == 0 || w[3] != r.tag || w[4] <= r.last || w[5] == 0 || w[5] >= 8 { return }
+    let slot = w[5].to_u64()
+    if r.state != 1 && (slot != r.slot || w[2] != r.seed) { return }
+    if w[1] == ROOM_LEAVE {
+        r.reason = 5
+        r.state = -1
+        return
+    }
+    let phase = (w[6] & 255).to_i32()
+    let trial = (w[6] & ROOM_ENDLESS) == 0
+    let ended = (w[6] & ROOM_ENDED) != 0
+    if w[1] != ROOM_BOARD || w[6] >= 1024 || phase < 2 || phase > 4 || w[7] > 3000 { return }
+    if (r.state == 1 && phase != 2) || phase < r.state { return }
+    if r.state != 1 && trial != r.trial { return }
+    let host = room_unpack(w, 0, trial)
+    if !host.active || !room_unpack(w, slot, trial).active { return }
+    if ended && (trial || phase != 4 || !host.done) { return }
+    r.last = w[4]
+    r.seed = w[2]
+    r.trial = trial
+    r.ended = ended
+    r.state = phase
+    r.wait = w[7].to_f64() / 1000.0
+    r.silence = 0.0
+    r.slot = slot
+    r.seats[slot].after.active = true
+    for i in 0..ROOM_SLOTS {
+        if i != slot || ended { room_set(mut r.seats[i], room_unpack(w, i, trial)) }
+    }
+    if ended { room_counts(mut r) }
+}
+
+priv fn room_counts(mut r: Rooms) {
+    r.count = 0
+    r.ready = 0
+    for seat in r.seats {
+        if seat.after.active {
+            r.count += 1
+            if seat.after.ready { r.ready += 1 }
+        }
+    }
+}
+
+priv fn room_advance(mut r: Rooms, dt: f64, start: bool) {
+    for i in 0..ROOM_SLOTS {
+        if i == r.slot || !r.seats[i].after.active { continue }
+        r.seats[i].age += dt
+        if r.host && r.seats[i].age > (if r.state == 2 { 30.0 } else { 8.0 }) {
+            r.seats[i].after = RoomMark {}
+        }
+    }
+    room_counts(mut r)
+    if r.state == 3 {
+        r.wait = std.f64.max(0.0, r.wait - dt)
+        if r.wait <= 0.0 { r.state = 4; r.until_send = 0.0 }
+    } else if r.host && r.state == 2 && start && r.count >= 2 && r.ready == r.count {
+        r.state = 3
+        r.wait = 3.0
+        r.until_send = 0.0
+    }
+}
+
+priv fn room_board(mut frame: [u32], r: Rooms) {
+    frame[6] = r.state.to_u32()
+    if !r.trial { frame[6] |= ROOM_ENDLESS }
+    if r.ended { frame[6] |= ROOM_ENDED }
+    frame[7] = room_mm(r.wait, 3.0)
+    for i in 0..ROOM_SLOTS { room_pack(mut frame, i, r.seats[i].after) }
+}
+
+priv fn room_send(mut r: Rooms, leave: bool) needs { RoomSocket } {
+    if r.seq == 0xffffffff { return }
+    r.seq += 1
+    let frame: [u32; 72] = [0; 72]
+    frame[0] = ROOM_MAGIC
+    frame[2] = r.seed
+    frame[4] = r.seq
+    if r.host {
+        frame[1] = if leave { ROOM_LEAVE } else { ROOM_BOARD }
+        room_board(mut frame, r)
+        for i in 1..ROOM_SLOTS {
+            if r.seats[i].after.active {
+                frame[3] = r.seats[i].tag
+                frame[5] = i.to_u32()
+                room_socket_send(r.handle, frame, r.seats[i].addr)
+            }
+        }
+    } else {
+        frame[1] = if leave { ROOM_LEAVE } else if r.state == 1 { ROOM_JOIN } else { ROOM_RIDER }
+        frame[3] = r.tag
+        frame[5] = r.slot.to_u32()
+        if !r.trial { frame[6] = ROOM_ENDLESS }
+        if r.slot != 0 { room_pack(mut frame, 0, r.seats[r.slot].after) }
+        room_socket_send(r.handle, frame, r.dest)
+    }
+}
+
+priv fn room_read(mut r: Rooms) needs { RoomSocket } {
+    // Limit even malformed traffic to a bounded cost per rendered frame.
+    for _ in 0..48 {
+        let w: [u32; 72] = [0; 72]
+        let peer = room_endpoint(0, 0)
+        let n = room_socket_read(r.handle, mut w, mut peer)
+        if n == 0 { return }
+        if n < 0 { room_abort(mut r, 2); return }
+        if n == 1 {
+            if r.host { room_host_packet(mut r, peer, w) } else { room_guest_packet(mut r, peer, w) }
+            if r.state < 0 { room_abort(mut r, 5); return }
+        }
+    }
+}
+
+pub fn rooms_close(mut r: Rooms) needs { RoomSocket } {
+    if r.handle != ROOM_BAD && r.state >= 2 { room_send(mut r, !(r.host && r.ended)) }
+    room_abort(mut r, 0)
+    r.state = 0
+}
+
+/// Live input belongs to the rider. Guests never select a remote slot.
+@derive(Copy)
+pub struct RoomInput {
+    pub ready: bool = false
+    pub start: bool = false
+    pub elapsed: f64 = 0.0
+    pub distance: f64 = 0.0
+    pub z: f64 = 0.0
+    pub x: f64 = 0.0
+    pub hop: f64 = 0.0
+    pub rot: f64 = 0.0
+    pub layer_seed: u32 = 0
+    pub falling: bool = false
+    pub finished: bool = false
+}
+
+/// The packet format never decodes floats. Validate local floating-point
+/// state before quantization too, keeping the previous snapshot on failure.
+priv fn room_input_valid(p: RoomInput, trial: bool) -> bool {
+    let limit = if trial { 1100.01 } else { 4000000.0 }
+    let depth_limit = if trial { 1500.0 } else { 4000000.0 }
+    p.elapsed >= 0.0 && p.elapsed <= 86400.0 &&
+    p.distance >= 0.0 && p.distance <= limit &&
+    p.z >= 0.0 && p.z <= depth_limit && p.x.abs() <= 5.0 &&
+    p.hop >= 0.0 && p.hop <= 16.0 && p.rot.is_finite() &&
+    (!trial || !p.finished || (p.distance >= 1099.99 && p.elapsed >= 1.0))
+}
+
+/// Called every frame while a room is active, including time on the grid.
+/// Only the host can start, and all participants must report a loaded trail.
+/// Race clocks and pose samples use seconds and metres.
+pub fn rooms_tick(mut r: Rooms, dt: f64, input: RoomInput) needs { RoomSocket } {
+    if r.state <= 0 || r.handle == ROOM_BAD { return }
+    let step = if dt.is_finite() { bound(dt, 0.0, 1.0) } else { 0.0 }
+    let old = r.state
+    r.silence += step
+    r.until_send -= step
+    if r.ended {
+        // Repeat the final board briefly in case the first UDP snapshot was lost.
+        r.final_age += step
+        if r.host && r.final_age < 5.0 && r.until_send <= 0.0 {
+            room_send(mut r, false)
+            r.until_send = 0.15
+        }
+        return
+    }
+    // Both platforms bind a guest socket to an ephemeral port at first send.
+    if r.state == 1 && r.seq == 0 {
+        room_send(mut r, false)
+        r.until_send = 0.35
+    }
+    room_read(mut r)
+    if r.state <= 0 || r.ended { return }
+    if !r.host && r.silence > (if r.state == 1 { 15.0 } else { 8.0 }) {
+        room_abort(mut r, 4)
+        return
+    }
+    if r.state >= 2 {
+        if !r.seats[r.slot].after.done && room_input_valid(input, r.trial) {
+            let own = RoomMark {
+                active: true, ready: input.ready && old != 1, hidden: input.falling,
+                done: input.finished && r.state == 4, layer: input.layer_seed,
+                distance: if r.trial { std.f64.min(input.distance, 1100.0) } else { input.distance },
+                elapsed: input.elapsed, z: input.z,
+                x: input.x, hop: input.hop, roll: input.rot
+            }
+            room_set(mut r.seats[r.slot], own)
+            if r.host && !r.trial && own.done {
+                r.ended = true
+                room_counts(mut r)
+                room_send(mut r, false)
+                r.until_send = 0.15
+                return
+            }
+        }
+        room_advance(mut r, step, input.start)
+        if r.state != old { r.until_send = 0.0 }
+    }
+    if r.until_send <= 0.0 {
+        room_send(mut r, false)
+        r.until_send = if r.state == 1 { 0.35 } else if r.state == 2 { 0.16 } else { 0.05 }
+    }
+}
+
+pub fn rooms_status(r: Rooms) -> str {
+    if r.state < 0 {
+        if r.reason == 1 { return "Use a private IPv4 address and port 1024-65535." }
+        if r.reason == 3 { return "Cannot host on this address and port." }
+        if r.reason == 4 { return "Room timed out." }
+        if r.reason == 5 { return "The host closed the room." }
+        return "Room connection unavailable."
+    }
+    if r.ended { return "Final place ${rooms_rank(r)} of ${r.count}" }
+    if r.state == 1 { return "Looking for the host..." }
+    if r.state == 2 {
+        if r.count < 2 { return "Waiting for riders..." }
+        if r.ready < r.count { return "${r.ready} of ${r.count} ready" }
+        if r.host { return "Tap or press Enter to start" }
+        return "Waiting for host"
+    }
+    if r.state == 3 { return "${r.wait.ceil().to_i32()}" }
+    if r.state == 4 { return "${rooms_rank(r)} of ${r.count}" }
+    ""
+}
+
+pub fn rooms_rank(r: Rooms) -> i32 {
+    if r.state < 2 { return 0 }
+    let position: i32 = 1
+    let ours = r.seats[r.slot].after
+    let own_done: i32 = if ours.done { 1 } else { 0 }
+    for i in 0..ROOM_SLOTS {
+        let other = r.seats[i].after
+        if !other.active || i == r.slot { continue }
+        let theirs: i32 = if other.done { 1 } else { 0 }
+        let mode: i32 = if r.trial { 1 } else { 0 }
+        let cmp = standings(mode, other.distance, other.elapsed, theirs, ours.distance, ours.elapsed, own_done)
+        if cmp < 0 || (cmp == 0 && i < r.slot) { position += 1 }
+    }
+    position
+}
+
+/// Slot numbers are stable throughout a race, even with disconnected gaps.
+/// Render only live opponents on the same layer, blending one snapshot back.
+pub fn rooms_pose(r: Rooms, slot: i32, layer_seed: u32, mut out: [f64]) -> bool {
+    if slot < 0 || slot >= 8 || r.state != 4 || out.len() < 4 { return false }
+    let idx = slot.to_u64()
+    let age = r.seats[idx].age
+    let a = r.seats[idx].before
+    let b = r.seats[idx].after
+    if r.slot == idx || !b.active || b.hidden || age > 1.0 || b.layer != layer_seed { return false }
+    if visible_rider(1, r.seats[r.slot].after.z, b.z) == 0 { return false }
+    let t = if a.active && a.layer == layer_seed && !a.hidden && (b.z - a.z).abs() < 16.0 {
+        bound(age / 0.05, 0.0, 1.0)
+    } else { 1.0 }
+    out[0] = mix(a.z, b.z, t)
+    out[1] = mix(a.x, b.x, t)
+    out[2] = mix(a.hop, b.hop, t)
+    let turn = b.roll - a.roll
+    let short = if turn > TAU * 0.5 { turn - TAU } else if turn < -TAU * 0.5 { turn + TAU } else { turn }
+    out[3] = a.roll + short * t
+    true
+}
+
+test "rooms preserve the grid until both riders are ready, isolate layers and recover slots" {
+    let r = rooms_offline()
+    r.host = true
+    r.seed = 318
+    r.state = 2
+    r.dest = room_endpoint(0x0100007f, 23001)
+    r.seats[0].after = RoomMark { active: true, ready: true, layer: 318, z: 120.0, distance: 120.0 }
+    let peer = room_endpoint(0x0100007f, 23000)
+    let frame: [u32; 72] = [0; 72]
+    frame[0] = ROOM_MAGIC
+    frame[1] = ROOM_JOIN
+    frame[3] = 45
+    frame[4] = 1
+    room_host_packet(mut r, peer, frame)
+    room_advance(mut r, 0.01, true)
+    assert r.count == 2 && r.ready == 1 && r.state == 2
+    frame[1] = ROOM_RIDER
+    frame[2] = 318
+    frame[4] = 2
+    frame[5] = 1
+    let other = RoomMark { active: true, ready: true, layer: 318, z: 124.5, distance: 124.5, x: -0.5, hop: 0.125 }
+    room_pack(mut frame, 0, other)
+    room_host_packet(mut r, peer, frame)
+    room_advance(mut r, 0.01, true)
+    assert r.state == 3 && r.wait == 3.0
+    room_advance(mut r, 3.0, false)
+    assert r.state == 4 && rooms_rank(r) == 2
+    frame[4] = 3
+    frame[12] = 0xffffffff
+    room_host_packet(mut r, peer, frame)
+    assert r.seats[1].seq == 2
+    frame[12] = 124500
+    room_host_packet(mut r, peer, frame)
+    let p: [f64; 4] = [0.0; 4]
+    assert !rooms_pose(r, 1, 200, mut p)
+    assert rooms_pose(r, 1, 318, mut p) && p[0] == 124.5 && p[1] == -0.5 && p[2] == 0.125
+    room_advance(mut r, 8.1, false)
+    assert rooms_rank(r) == 1 && r.count == 1
+}
+
+test "rooms cap lobbies at eight riders and reject bad snapshots" {
+    let r = rooms_offline()
+    r.host = true
+    r.state = 2
+    r.seed = 306
+    r.dest = room_endpoint(0x0100007f, 49100)
+    r.seats[0].after = RoomMark { active: true, ready: true }
+    let frame: [u32; 72] = [0; 72]
+    frame[0] = ROOM_MAGIC
+    frame[1] = ROOM_JOIN
+    frame[4] = 1
+    for i in 1..11 {
+        frame[3] = i.to_u32()
+        room_host_packet(mut r, room_endpoint(0x0100007f, 49100 + i.to_u16()), frame)
+    }
+    room_counts(mut r)
+    assert r.count == 8
+    assert r.seats[7].tag == 7
+    let bad: [u32; 2] = [0; 2]
+    room_host_packet(mut r, r.dest, bad)
+    assert room_input_valid(RoomInput { elapsed: 46.0, distance: 1100.0, finished: true }, true)
+    assert !room_input_valid(RoomInput { elapsed: std.f64.INFINITY }, true)
+    assert !room_input_valid(RoomInput { x: std.f64.NAN }, true)
+    assert !room_input_valid(RoomInput { rot: std.f64.NAN }, true)
+    assert !room_input_valid(RoomInput { distance: 1100.0, elapsed: 0.0, finished: true }, true)
+    frame[8] = 1
+    frame[10] = 0x7fc00000
+    assert !room_unpack(frame, 0, true).active
+}
+
+test "rooms negotiate Endless before countdown and freeze host standings beyond 1100 metres" {
+    let host = rooms_offline()
+    let guest = rooms_offline()
+    host.dest = room_endpoint(0x0301a8c0, 29100)
+    host.host = true
+    host.seed = 318
+    host.state = 2
+    host.trial = false
+    host.seats[0].after = RoomMark { active: true, ready: true }
+    let from = room_endpoint(0x0401a8c0, 51123)
+    host.seats[1] = RoomSeat { addr: from, tag: 189, after: RoomMark { active: true, ready: true } }
+    guest.dest = host.dest
+    guest.tag = 189
+    guest.state = 1
+    let frame: [u32; 72] = [0; 72]
+    frame[0] = ROOM_MAGIC
+    frame[1] = ROOM_BOARD
+    frame[2] = host.seed
+    frame[3] = guest.tag
+    frame[4] = 1
+    frame[5] = 1
+    room_board(mut frame, host)
+    room_guest_packet(mut guest, host.dest, frame)
+    assert guest.state == 2 && !guest.trial && guest.seed == 318
+    frame[4] = 2
+    frame[6] = 3
+    room_guest_packet(mut guest, host.dest, frame)
+    assert guest.last == 1 && !guest.trial
+    let ride = RoomInput { elapsed: 340.0, distance: 6532.25, z: 2813.1, finished: true }
+    assert room_input_valid(ride, false) && !room_input_valid(ride, true)
+    host.state = 4
+    frame[1] = ROOM_RIDER
+    frame[6] = ROOM_ENDLESS
+    room_pack(mut frame, 0, RoomMark {
+        active: true, ready: true, elapsed: 340.0, distance: 6532.25, z: 2813.1
+    })
+    room_host_packet(mut host, from, frame)
+    assert host.seats[1].after.distance == 6532.25
+    host.seats[0].after = RoomMark { active: true, done: true, distance: 5110.5, elapsed: 340.0 }
+    host.ended = true
+    room_counts(mut host)
+    frame[1] = ROOM_BOARD
+    room_board(mut frame, host)
+    room_guest_packet(mut guest, host.dest, frame)
+    assert guest.ended && guest.seats[1].after.z == 2813.1
+    assert rooms_rank(host) == 2 && rooms_rank(guest) == 1
+    frame[4] = 3
+    frame[6] = 4 | ROOM_ENDLESS
+    room_guest_packet(mut guest, host.dest, frame)
+    assert guest.ended && guest.last == 2
+}

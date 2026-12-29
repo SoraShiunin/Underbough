@@ -1,0 +1,153 @@
+/// A region is always open for photography. The riding journal and the
+/// running order use the player's separate unlock count and enabled flags.
+namespace underbough
+
+priv fn ui_tagline(id: i32) -> str {
+    match id {
+        0 => "Pollen and fireflies drift under giant sequoias.",
+        1 => "Spring water spills into fern-lined grottos.",
+        2 => "Paper bark and gold leaves catch the light.",
+        3 => "Quartz seams cross the bare granite.",
+        4 => "Copper canopies drop leaves across the trail.",
+        5 => "Alder roots thread between lily pads.",
+        6 => "Sunlit arches rise from red sandstone.",
+        7 => "Blue ice opens beneath snowy pines.",
+        8 => "Tall green canes lean over the trail.",
+        9 => "Heather grows on the rim of a sea arch.",
+        10 => "Mushrooms glow beneath violet branches.",
+        11 => "Mangrove roots reach into the tidal pools.",
+        12 => "Waves break against black basalt columns.",
+        13 => "Reef fish shelter in a sunken hull.",
+        14 => "Wind carves ribs into the shifting sand.",
+        15 => "Bands of ochre trace the worn cliffs.",
+        _ => "Salt crystals rise from mirrored flats."
+    }
+}
+
+priv fn ui_area_art(u: Menu,x: f64,y: f64,w: f64,h: f64) needs { GLDevice } {
+    let area = std.num.clamp(u.biome,0,16).to_u64()
+    let card = if area < u.cards.len() { u.cards[area] } else { 0 }
+    let label = ui_name(u,u.biome)
+    let flicker = if u.reduced { 0.0 } else { 1.0-smooth(0.0,0.64,u.age) }
+    let v = 0.5 * (1.0-std.f64.min(1.0,h*16.0/(w*9.0))) + 0.012*flicker
+    let crop = 0.012*flicker
+    gl_rect(x-1.0,y-1.0,w+2.0,h+2.0,UI_HONEY,0.42)
+    gl_rect(x,y,w,h,0x243b31,1.0)
+    if card != 0 { gl_image_uv(card,x,y,w,h,crop,v,1.0-crop,1.0-v,0xffffff,1.0) }
+    ui_fade(x,y+h-100.0,w,100.0,0x020d09,0.0,0.89)
+    let size = ui_fit(u.press,label,w-38.0,if w < 400.0 { 25.0 } else { 29.5 },true)
+    ui_type(u.press,label,x+18.0,y+h-31.0,size,true,UI_PARCHMENT,1.0)
+}
+
+priv fn ui_places_found(u: Menu) -> i32 {
+    if u.biome < 0 || u.biome.to_u64() >= u.marks.len() { return 0 }
+    let bits = u.marks[u.biome.to_u64()]
+    ((bits & 1)+((bits>>1)&1)+((bits>>2)&1)).to_i32()
+}
+
+priv fn ui_book_progress(u: Menu,x: f64,y: f64,width: f64) needs { GLDevice } {
+    let id = std.num.clamp(u.biome,0,16)
+    let marked = ui_places_found(u)
+    let known = ui_unlocked(u,id)
+    if !known {
+        let old = ui_name(u,id-1)
+        let hint = "Ride 1,000 m in $old to unlock."
+        ui_type(u.press,hint,x,y+7.0,ui_fit(u.press,hint,width,16.0,false),false,UI_HONEY,1.0)
+        return
+    }
+    let meters = if id.to_u64() < u.distances.len() { u.distances[id.to_u64()] } else { 0.0 }
+    let earned = ui_bit(u.enamels,id)
+    let done = id < u.unlocked-1
+    let fraction = if done { 1.0 } else { bound(meters/1000.0,0.0,1.0) }
+    let shown = ui_distance(fraction*1000.0)
+    let title = if id == 16 && done { "Route complete" } else { "$shown / 1,000 m" }
+    ui_type(u.press,title,x,y,15.0,false,UI_MIST,1.0)
+    let stamp = if earned { "Glaze earned" } else { "$marked / 3 sites found" }
+    ui_end(u.press,stamp,x+width,y,15.0,false,UI_HONEY,1.0)
+    gl_rect(x,y+21.0,width,3.0,UI_MIST,0.24)
+    gl_rect(x,y+21.0,width*fraction,3.0,UI_HONEY,1.0)
+}
+
+priv fn ui_journal(u: Menu,r: Tableau) needs { GLDevice } {
+    let cam = u.page == 8
+    let area = std.num.clamp(u.biome,0,16)
+    let x = ui_sheet_x(r)
+    let title = if cam { "Choose a landscape" } else { "Biomes" }
+    let title_size = if r.narrow { 30.0 } else { 42.0 }
+    let stamp = if cam { "FREECAM" } else { "TRAIL JOURNAL" }
+    let sub = if cam { "All 17 regions" } else { "${u.unlocked} / 17 unlocked" }
+    let caption = ui_tagline(area)
+    gl_rect(0.0,0.0,r.w,r.h,0x061812,0.90)
+    if r.narrow {
+        ui_type(u.press,stamp,x,r.cy-357.0,13.0,false,UI_HONEY,1.0)
+        ui_end(u.press,sub,x+r.wide,r.cy-357.0,14.0,false,UI_MIST,1.0)
+        ui_type(u.press,title,x-1.0,r.cy-322.0,title_size,true,UI_PARCHMENT,1.0)
+        ui_area_art(u,x,r.cy-285.0,r.wide,152.0)
+        if cam {
+            ui_type(u.press,caption,x,r.cy-93.0,ui_fit(u.press,caption,r.wide,16.0,false),false,UI_MIST,1.0)
+        } else {
+            ui_book_progress(u,x,r.cy-102.0,r.wide)
+        }
+    } else {
+        ui_stamp(u.press,stamp,x,r.cy-288.0)
+        ui_type(u.press,title,x-2.0,r.cy-238.0,title_size,true,UI_PARCHMENT,1.0)
+        ui_end(u.press,sub,x+488.0,r.cy-226.0,16.0,false,UI_MIST,1.0)
+        gl_rect(x,r.cy-198.0,488.0,1.0,UI_MIST,0.22)
+        let detail = x+548.0
+        ui_area_art(u,detail,r.cy-229.0,428.0,241.0)
+        ui_type(u.press,caption,detail,r.cy+53.0,ui_fit(u.press,caption,428.0,17.0,false),false,UI_PARCHMENT,1.0)
+        if cam {
+            ui_type(u.press,"Fly close to the ball or freeze the world.",detail,r.cy+100.0,16.0,false,UI_MIST,1.0)
+            ui_type(u.press,"Visiting keeps your ride progress unchanged.",detail,r.cy+128.0,16.0,false,UI_MIST,1.0)
+        } else {
+            ui_book_progress(u,detail,r.cy+98.0,428.0)
+        }
+        let hint = if device_tier() > 0 { "Tap a biome to select it" } else if cam { "Arrows   Browse        Enter   Explore" } else { "Arrows   Browse        Tab   Route options" }
+        ui_end(u.press,hint,x+488.0,r.cy+299.0,14.0,false,UI_MIST,0.95)
+    }
+}
+
+priv fn ui_journal_row(u: Menu,q: UiZone) needs { GLDevice } {
+    let focus = ui_focus(u,q)
+    if q.id >= 100 {
+        let id = q.id-100
+        let current = id == u.biome
+        let known = u.page == 8 || ui_unlocked(u,id)
+        let color = if current { UI_INK } else if focus { UI_HONEY } else { UI_PARCHMENT }
+        let center = q.y+q.h*0.5
+        if current {
+            ui_stroke(u,q,1.0)
+        } else if focus {
+            ui_round(u.press,q.x,q.y+1.0,q.w,q.h-2.0,8.0,UI_HONEY,0.10)
+        }
+        let n = id+1
+        let no = if n < 10 { "0$n" } else { "$n" }
+        let label = ui_name(u,id)
+        let size = ui_fit(u.press,label,q.w-81.0,17.0,false)
+        ui_type(u.press,no,q.x+13.0,center,13.0,false,color,if current { 0.78 } else { 0.58 })
+        ui_type(u.press,label,q.x+41.0,center,size,false,color,if known || current || focus { 1.0 } else { 0.56 })
+        let right = q.x+q.w-22.0
+        if !known {
+            ui_round(u.press,right-4.0,center-5.0,8.0,10.0,4.0,color,0.58)
+            ui_round(u.press,right-6.0,center-0.8,12.0,7.0,2.0,color,0.87)
+        } else if u.page == 6 && ui_bit(u.enabled,id) {
+            ui_disc(u.press,right,center,3.2,if current { UI_INK } else { UI_SPRING },1.0)
+        } else if u.page == 8 && current {
+            ui_arrow(right,center,1.0,color,1.0)
+        }
+        return
+    }
+    if q.id == 4 {
+        ui_badge(u,q,"Explore",true)
+    } else if q.id == 15 {
+        let pinned = !u.auto && u.biome == u.pinned_id
+        let text = if pinned { "Pinned" } else { "Pin for rides" }
+        ui_badge(u,q,text,!u.auto && pinned)
+    } else if q.id == 14 {
+        ui_badge(u,q,if ui_bit(u.enabled,u.biome) { "Remove" } else { "Include" },false)
+    } else if q.id == 16 {
+        ui_toggle(u,q,"Rotate regions",u.auto)
+    } else {
+        ui_badge(u,q,"Back",false)
+    }
+}

@@ -1,0 +1,139 @@
+namespace underbough
+
+test "native menus gate journal rides separately from freecam" {
+    let u = menu_empty()
+    u.page = 8
+    u.biome = 16
+    assert menu_action(mut u,1280,720,0.0,0.0,false,13,0.1) == 4
+    assert u.biome == 16 && u.unlocked == 1
+    u.page = 6
+    assert menu_action(mut u,1280,720,0.0,0.0,false,13,0.1) == 0
+    assert u.unlocked == 1 && u.enabled == 1
+    assert menu_action(mut u,1280,720,0.0,0.0,false,40,0.1) == 0
+    assert u.biome == 0 && !ui_toggle_ok(u,0)
+    assert menu_action(mut u,1280,720,0.0,0.0,false,13,0.1) == 15
+    assert ui_time(125.998) == "2:06.00"
+    assert ui_distance(1100.0) == "1,100 m"
+    assert ui_delta(-0.25) == "-0.25"
+}
+
+test "native menus preserve immersive defaults and skip locked finishes" {
+    let u = menu_empty()
+    u.page = 1
+    let r = ui_frame(1280,720)
+    assert ui_zones(u,r).is_empty() && !u.announce && !u.pinned
+    u.reveal = 1.0
+    assert menu_action(mut u,1280,720,1222.0,51.0,true,0,0.1) == 8
+    u.page = 7
+    u.finish = 5
+    for _i in 0..23 { u.finishes.push("preset") }
+    assert menu_action(mut u,1280,720,0.0,0.0,false,39,0.1) == 17
+    assert u.finish == 0
+    u.enamels = 1 << 8
+    assert menu_action(mut u,1280,720,0.0,0.0,false,37,0.1) == 17
+    assert u.finish == 14 && !u.custom
+    assert ui_rgb(0x0011af) == "#0011AF"
+}
+
+test "native menus configure local rivals and daily scores" {
+    let u = menu_empty()
+    u.page = 9
+    for _i in 0..2 {
+        assert menu_action(mut u,1280,720,0.0,0.0,false,40,0.01) == 0
+    }
+    assert menu_action(mut u,1280,720,0.0,0.0,false,39,0.01) == 17
+    assert !u.race_trial
+    assert menu_action(mut u,1280,720,0.0,0.0,false,40,0.01) == 0
+    assert menu_action(mut u,1280,720,0.0,0.0,false,39,0.01) == 17
+    assert u.racers == 4
+    assert menu_action(mut u,1280,720,0.0,0.0,false,40,0.01) == 0
+    assert menu_action(mut u,1280,720,0.0,0.0,false,37,0.01) == 17
+    assert u.race_pace == 0
+    u.multi = true
+    u.board = [3451.0, 3012.5]
+    u.page = 3
+    assert menu_action(mut u,720,1280,0.0,0.0,false,40,0.01) == 0
+    assert menu_action(mut u,720,1280,0.0,0.0,false,13,0.01) == 0
+    assert u.panel == 2
+    assert menu_action(mut u,720,1280,0.0,0.0,false,27,0.01) == 0
+    assert u.panel == 0
+}
+
+test "native menus capture freecam pads and expose replay, banking and camera" {
+    let u = menu_empty()
+    u.page = 4
+    let axes: [f64;3] = [0.0;3]
+    assert menu_flight(u,1280,720,104.0,458.0,true,mut axes)
+    assert (axes[0]-1.0).abs() < 0.000001 && axes[1] == 0.0
+    assert menu_flight(u,1280,720,1198.0,549.0,true,mut axes) && axes[2] == -1.0
+    assert menu_flight(u,640,360,599.0,239.5,true,mut axes) && axes[2] == 1.0
+    assert !menu_flight(u,1280,720,640.0,350.0,true,mut axes) && axes[2] == 0.0
+    u.stick = true
+    u.stick_x = 104.0
+    u.stick_y = 514.0
+    assert menu_flight(u,1280,720,310.0,514.0,true,mut axes) && (axes[1]-1.0).abs() < 0.000001
+    u.stick = false
+    u.page = 1
+    u.reveal = 1.0
+    assert menu_action(mut u,1280,720,1164.0,50.0,true,0,0.01) == 57
+    u.page = 2
+    u.can_replay = true
+    u.multi = true
+    assert menu_action(mut u,1280,720,200.0,414.0,true,0,0.01) == 55
+    assert menu_action(mut u,1280,720,200.0,469.0,true,0,0.01) == 56
+    u.page = 3
+    assert menu_action(mut u,1280,720,200.0,479.0,true,0,0.01) == 56
+}
+
+test "native menus edit a private LAN address with touch and keys" {
+    let u = menu_empty()
+    u.page = 9
+    let r = ui_frame(410,788)
+    assert menu_action(mut u,410,788,180.0,530.0,true,0,0.01) == 0
+    assert u.panel == 3 && !ui_lan_ready(u)
+    assert menu_action(mut u,410,788,89.0,333.0,true,0,0.01) == 0
+    assert u.address == "1"
+    let keys: [i32;9] = [48,190,96,110,48,190,51,8,50]
+    for k in 0..keys.len() {
+        assert menu_action(mut u,410,788,89.0,333.0,false,keys[k],0.01) == 0
+    }
+    assert u.address == "10.0.0.2" && ui_lan_ready(u)
+    assert menu_action(mut u,410,788,89.0,333.0,false,13,0.01) == 59
+    assert menu_action(mut u,410,788,96.0,554.0,true,0,0.01) == 17
+    assert !u.race_trial
+    assert menu_action(mut u,410,788,96.0,635.0,true,0,0.01) == 58
+    assert menu_action(mut u,410,788,344.0,263.0,true,0,0.01) == 0
+    assert u.address.is_empty() && ui_hot(ui_zones(u,r),96.0,635.0) == 0
+    u.address = "1.2.3.4"
+    assert !ui_lan_ready(u)
+    assert menu_action(mut u,410,788,0.0,0.0,false,27,0.01) == 0
+    assert u.panel == 0 && u.page == 9
+}
+
+test "native menus leave a LAN room without pausing or retrying" {
+    let u = menu_empty()
+    u.page = 1
+    u.network = true
+    u.multi = true
+    u.room = "Waiting"
+    assert menu_action(mut u,1280,720,1199.0,46.0,true,0,0.01) == 7
+    assert menu_action(mut u,1280,720,0.0,0.0,false,27,0.01) == 7
+    assert menu_action(mut u,1280,720,0.0,0.0,false,13,0.01) == 0
+    u.room = ""
+    u.reveal = 1.0
+    assert menu_action(mut u,1280,720,1222.0,50.0,true,0,0.01) == 0
+    assert menu_confirming(u) && u.page == 1
+    assert menu_action(mut u,1280,720,180.0,445.0,true,0,0.01) == 55
+    assert menu_action(mut u,1280,720,0.0,0.0,false,27,0.01) == 0 && !menu_confirming(u)
+    u.trial = true
+    assert menu_action(mut u,1280,720,0.0,0.0,false,27,0.01) == 0
+    assert menu_action(mut u,1280,720,180.0,445.0,true,0,0.01) == 7
+    u.page = 3
+    assert menu_action(mut u,1280,720,0.0,0.0,false,13,0.01) == 7
+    u.network = false
+    u.trial = false
+    u.multi = false
+    u.falling = true
+    u.page = 2
+    assert menu_action(mut u,1280,720,180.0,414.0,true,0,0.01) == 10
+}

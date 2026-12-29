@@ -105,7 +105,6 @@ priv fn rare(mut out: [f64], seed: u32, depth: u32, n: f64, limit: f64) -> bool 
 /// One caller-owned buffer of four records. Each record is
 /// kind, slot, z, x, radius, length. Flavor 0 selects the saved edition,
 /// 1 asks for the unfiltered legacy generation, 2 just the rare aperture.
-@export("ub_hazards")
 pub fn hazards(mut out: [f64], seed: u32, depth: u32, edition: i32, n: f64,
                limit: f64, flavor: i32) -> i32 {
     if out.len() != 24 || !n.is_finite() || n > 281474976710655.0 || limit.is_nan() { return -1 }

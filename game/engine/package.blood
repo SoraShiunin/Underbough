@@ -1,4 +1,27 @@
 Package {
     name: "underbough"
-    ffi: Ffi { symbols: ["ub_*"] }
+    ffi: Ffi {
+        symbols: [
+            "AdjustWindowRect", "ChoosePixelFormat", "CoInitializeEx", "CoUninitialize", "CreateCompatibleBitmap",
+            "CreateCompatibleDC", "CreateFontA", "CreateWindowExA", "DeleteDC", "DeleteObject",
+            "DestroyWindow", "DispatchMessageA", "GetClientRect", "GetCursorPos", "GetDC",
+            "GetDIBits", "GetForegroundWindow", "GetModuleHandleA", "GetProcAddress", "GetSystemMetrics",
+            "GetSystemTime", "GetTextExtentPoint32A", "IUnknown_AtomicRelease", "IWICBitmapDecoder_GetFrame_Proxy", "IWICBitmapSource_CopyPixels_Proxy",
+            "IWICBitmapSource_GetSize_Proxy", "IWICImagingFactory_CreateDecoderFromFilename_Proxy", "IsIconic", "IsWindow", "LoadCursorA",
+            "LocalAlloc", "LocalFree", "PatBlt", "PeekMessageA", "QueryPerformanceCounter",
+            "QueryPerformanceFrequency", "RegisterClassA", "ReleaseCapture", "ReleaseDC", "RtlMoveMemory",
+            "ScreenToClient", "SelectObject", "SetBkMode", "SetCapture", "SetPixelFormat",
+            "SetTextColor", "ShowWindow", "Sleep", "SwapBuffers", "TextOutA",
+            "TranslateMessage", "UnregisterClassA", "WICConvertBitmapSource", "WICCreateImagingFactory_Proxy", "WSACleanup",
+            "WSAGetLastError", "WSAStartup", "acmStream*", "bind", "closesocket",
+            "gl*", "ioctlsocket", "memcpy", "memmove", "recvfrom",
+            "sendto", "socket", "waveOut*", "wglCreateContext", "wglDeleteContext",
+            "wglMakeCurrent", "GetConsoleProcessList", "FreeConsole", "SetProcessDPIAware",
+            "GetModuleFileNameW", "WideCharToMultiByte"
+        ]
+        windows: Link { libs: [
+            "gdi32", "kernel32", "msacm32", "ole32", "opengl32",
+            "shlwapi", "user32", "windowscodecs", "winmm", "ws2_32"
+        ] }
+    }
 }

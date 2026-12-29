@@ -1,39 +1,18 @@
 # Underbough
 
-[Play in your browser](https://underbough.safirey.com/) · [Controls](game/README.md#play) · [Android build](android/README.md) · [Workshop](game/WORKSHOP.md)
+Roll a ceramic ball down a forest trail, dive through a hollow and emerge on a new stretch of terrain. The game has 17 biomes, 23 ball finishes, a 1,100 m time trial with a saved ghost, daily courses, local rivals and private LAN races.
 
-Guide a marble down a giant redwood, dive through a hollow and roll across a frozen lake. Underbough generates the trail as you ride through 17 biomes. Chase a ghost in a seeded time trial or use Freecam to explore any biome from the start.
+Underbough is a native game for **Windows x64 and Android ARM64**. Every program in this repository is written in Blood, including rendering, input, menus, audio, saves, networking, tests and the Android packer. The game calls system graphics and audio APIs directly. All mesh geometry is generated at runtime. There is no browser build in this revision.
 
-## Run offline
+- [Build and controls](game/README.md)
+- [Gameplay and procedural world](game/engine/)
+- [Android platform bindings](game/android/) and [APK packer](game/pack/)
+- [Where to make changes](game/WORKSHOP.md)
 
-Clone or download the repository. From its root, with Python 3.12 installed, run
+Start an Endless descent to unlock new riding routes. The Freecam picker visits all 17 environments immediately, with no change to progression. Solo rides, daily routes and ghost races work offline. To play together on the same private network, open **Race** and choose LAN.
 
-```sh
-python -B game/build-multi.py
-```
+## Licensing
 
-Open `game/dist/client/index.html` locally in a modern browser. This file includes the engine, graphics and sound. No account or running server is required for solo play. Steer with **A/D** or the arrow keys, or drag anywhere on a touchscreen. Hold **W** to accelerate and **S** to brake.
+The [MIT license](LICENSE) covers the software and documentation. Commercial forks are welcome. Keep the copyright and permission notice with copies or substantial portions of the software.
 
-For multiplayer and leaderboards, [host the included room service](game/README.md#hosting) with your own database. The [offline Android project](android/README.md) builds a separate app with its own save space and signing key.
-
-## Where to start
-
-| Change | Source |
-| --- | --- |
-| Movement, collisions, camera, procedural terrain and rendering decisions | [Blood engine](game/engine/) |
-| Frame pacing, adaptive resolution and canopy projection | [Lens](game/engine/lens.blood), [canopy](game/engine/canopy.blood), [rendering guide](game/RENDERING.md) |
-| Scenery, WebGL2, controls and audio | [Browser integration](game/src/) |
-| Biome art, obstacles and local editing tools | [Biome guide](game/BIOME-ART.md), [Workshop](game/WORKSHOP.md) |
-| Race rooms and storage | [Worker](game/worker/), [migrations](game/drizzle/) |
-
-The included WebAssembly module is built from the Blood sources. After editing a `.blood` file, follow the [compiler instructions](game/README.md#rebuild) and run `python -B game/build-multi.py --compile`. The build checks that the module matches its source.
-
-## License and media
-
-The game code, tools and Android wrapper are available under the [MIT License](LICENSE). Commercial forks are welcome. Keep the copyright and permission notice with copies or substantial portions of the software.
-
-Artwork, model data, textures, fonts and recordings have separate terms. Check the [asset credits](game/ASSETS.md), [field recordings](game/FOLEY.md) and [Redwood Hollow credits](game/REDWOOD-PASSAGE.md) before redistributing them. The MIT grant covers code and documentation only.
-
-The public build uses procedural sound and the built-in wood and stone materials. It ships without music or recorded samples. The hosted game also uses two extra Redwood Hollow textures. All 17 biomes run offline without these extras.
-
-To use your own music, add `game/assets/audio/menu-music.mp3` for the title and `game/assets/audio/music.mp3` for rides, then rebuild. See the [audio slots](game/ASSETS.md#ride-music) for the rotation and [field recording guide](game/FOLEY.md) for effects. Local recordings are ignored by Git.
+[Artwork and fonts](game/ASSETS.md) and [sound recordings](game/FOLEY.md) have separate terms. The public source uses procedural sound and includes no recordings. You can supply compatible local WAV and MP3 files for the mixer.

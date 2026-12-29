@@ -1,0 +1,71 @@
+/// Native image resources. Keep each WIC object on its creating thread and
+/// release in reverse order, even when a particular codec is unavailable.
+namespace underbough
+
+pub extern service ImageHost {
+    fn begin(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
+    fn end() = "CoUninitialize"
+    fn release(@ptr mut object: [u64]) = "IUnknown_AtomicRelease"
+    fn factory(version: u32, @ptr mut out: [u64]) -> i32 = "WICCreateImagingFactory_Proxy"
+    fn decoder(factory: u64, @ptr filename: [u16], vendor: u64, access: u32, cache: u32, @ptr mut out: [u64]) -> i32 = "IWICImagingFactory_CreateDecoderFromFilename_Proxy"
+    fn frame(decoder: u64, index: u32, @ptr mut out: [u64]) -> i32 = "IWICBitmapDecoder_GetFrame_Proxy"
+    fn size(source: u64, @ptr mut width: [u32], @ptr mut height: [u32]) -> i32 = "IWICBitmapSource_GetSize_Proxy"
+    fn convert(@ptr format: [u32], source: u64, @ptr mut out: [u64]) -> i32 = "WICConvertBitmapSource"
+    fn copy_pixels(source: u64, crop: u64, stride: u32, count: u32, @ptr mut pixels: [u8]) -> i32 = "IWICBitmapSource_CopyPixels_Proxy"
+}
+
+priv fn texture_filename(path: str) -> Vec<u16> {
+    let wide: Vec<u16> = []
+    for cp in path.chars() {
+        if cp == 0 { return [] }
+        if cp < 65536 {
+            wide.push(cp.to_u16())
+        } else {
+            let t = cp - 65536
+            wide.push((0xd800 + (t >> 10)).to_u16())
+            wide.push((0xdc00 + (t & 1023)).to_u16())
+        }
+    }
+    wide.push(0)
+    wide
+}
+
+/// Windows Imaging Component handles the installed JPEG, PNG and WebP codecs.
+/// Missing files and unsupported formats yield an empty map for the caller's
+/// procedural fallback. All returned rows are tight RGBA8, top edge first.
+pub fn load_rgba(path: str, mut w: i32, mut h: i32) -> Vec<u8> needs { ImageHost } {
+    w = 0
+    h = 0
+    if path.is_empty() || path.len() > 32766 { return [] }
+    let filename = texture_filename(path)
+    if filename.is_empty() { return [] }
+    let status = ImageHost.begin(0, 2)
+    // RPC_E_CHANGED_MODE indicates the host already owns another apartment.
+    if status < 0 && status != -2147417850 { return [] }
+    defer { if status >= 0 { ImageHost.end() } }
+    let factory: Vec<u64> = [0]
+    if ImageHost.factory(0x0236, mut factory) < 0 || factory[0] == 0 { return [] }
+    defer ImageHost.release(mut factory)
+    let decoder: Vec<u64> = [0]
+    if ImageHost.decoder(factory[0], filename, 0, 0x80000000, 0, mut decoder) < 0 || decoder[0] == 0 { return [] }
+    defer ImageHost.release(mut decoder)
+    let source: Vec<u64> = [0]
+    if ImageHost.frame(decoder[0], 0, mut source) < 0 || source[0] == 0 { return [] }
+    defer ImageHost.release(mut source)
+    let width: Vec<u32> = [0]
+    let height: Vec<u32> = [0]
+    if ImageHost.size(source[0], mut width, mut height) < 0 { return [] }
+    if width[0] == 0 || height[0] == 0 || width[0] > 4096 || height[0] > 4096 { return [] }
+    // GUID_WICPixelFormat32bppRGBA, Windows little-endian layout.
+    let rgba: Vec<u32> = [0xf5c7ad2d, 0x43dd6a8d, 0x99a2a8a7, 0xe91a2635]
+    let converted: Vec<u64> = [0]
+    if ImageHost.convert(rgba, source[0], mut converted) < 0 || converted[0] == 0 { return [] }
+    defer ImageHost.release(mut converted)
+    let stride = 4 * width[0]
+    let count = stride * height[0]
+    let pixels = Vec.filled<u8>(count.to_u64(), 0)
+    if ImageHost.copy_pixels(converted[0], 0, stride, count, mut pixels) < 0 { return [] }
+    w = width[0].to_i32()
+    h = height[0].to_i32()
+    pixels
+}

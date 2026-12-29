@@ -1,0 +1,972 @@
+/// Android graphics for a current OpenGL ES 1.1 context. The game supplies
+/// a +Z camera, UV2/RGBA4/normal3/position3 triangles and RGBA8 artwork.
+/// All layout, filtering, lighting and projected shadows are written in Blood.
+namespace underbough
+
+priv const GL_ALPHA_TEST: u32 = 0x0BC0
+priv const GL_ALWAYS: u32 = 0x0207
+priv const GL_ARRAY_BUFFER: u32 = 0x8892
+priv const GL_BLEND: u32 = 0x0BE2
+priv const GL_BUFFER_SIZE: u32 = 0x8764
+priv const GL_CLAMP_TO_EDGE: u32 = 0x812F
+priv const GL_COLOR_ARRAY: u32 = 0x8076
+priv const GL_COLOR_BUFFER_BIT: u32 = 0x00004000
+priv const GL_COLOR_MATERIAL: u32 = 0x0B57
+priv const GL_CULL_FACE: u32 = 0x0B44
+priv const GL_DEPTH_BUFFER_BIT: u32 = 0x00000100
+priv const GL_DEPTH_TEST: u32 = 0x0B71
+priv const GL_DIFFUSE: u32 = 0x1201
+priv const GL_EQUAL: u32 = 0x0202
+priv const GL_EXP2: u32 = 0x0801
+priv const GL_FLOAT: u32 = 0x1406
+priv const GL_FOG: u32 = 0x0B60
+priv const GL_FOG_COLOR: u32 = 0x0B66
+priv const GL_FOG_DENSITY: u32 = 0x0B62
+priv const GL_FOG_MODE: u32 = 0x0B65
+priv const GL_FRONT_AND_BACK: u32 = 0x0408
+priv const GL_GREATER: u32 = 0x0204
+priv const GL_KEEP: u32 = 0x1E00
+priv const GL_LEQUAL: u32 = 0x0203
+priv const GL_LIGHT0: u32 = 0x4000
+priv const GL_LIGHT1: u32 = 0x4001
+priv const GL_LIGHTING: u32 = 0x0B50
+priv const GL_LIGHT_MODEL_AMBIENT: u32 = 0x0B53
+priv const GL_LINEAR: u32 = 0x2601
+priv const GL_LINEAR_MIPMAP_LINEAR: u32 = 0x2703
+priv const GL_MAX_TEXTURE_SIZE: u32 = 0x0D33
+priv const GL_MODELVIEW: u32 = 0x1700
+priv const GL_MODULATE: u32 = 0x2100
+priv const GL_NORMALIZE: u32 = 0x0BA1
+priv const GL_NORMAL_ARRAY: u32 = 0x8075
+priv const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303
+priv const GL_POLYGON_OFFSET_FILL: u32 = 0x8037
+priv const GL_POSITION: u32 = 0x1203
+priv const GL_PROJECTION: u32 = 0x1701
+priv const GL_REPEAT: u32 = 0x2901
+priv const GL_REPLACE: u32 = 0x1E01
+priv const GL_RGBA: u32 = 0x1908
+priv const GL_SHININESS: u32 = 0x1601
+priv const GL_SHORT: u32 = 0x1402
+priv const GL_SMOOTH: u32 = 0x1D01
+priv const GL_SPECULAR: u32 = 0x1202
+priv const GL_SRC_ALPHA: u32 = 0x0302
+priv const GL_STATIC_DRAW: u32 = 0x88E4
+priv const GL_STENCIL_BUFFER_BIT: u32 = 0x00000400
+priv const GL_STENCIL_TEST: u32 = 0x0B90
+priv const GL_TEXTURE_2D: u32 = 0x0DE1
+priv const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078
+priv const GL_TEXTURE_ENV: u32 = 0x2300
+priv const GL_TEXTURE_ENV_MODE: u32 = 0x2200
+priv const GL_TEXTURE_MAG_FILTER: u32 = 0x2800
+priv const GL_TEXTURE_MIN_FILTER: u32 = 0x2801
+priv const GL_TEXTURE_WRAP_S: u32 = 0x2802
+priv const GL_TEXTURE_WRAP_T: u32 = 0x2803
+priv const GL_TRIANGLES: u32 = 0x0004
+priv const GL_TRIANGLE_STRIP: u32 = 0x0005
+priv const GL_UNSIGNED_BYTE: u32 = 0x1401
+priv const GL_VERTEX_ARRAY: u32 = 0x8074
+priv const GL_ZERO: u32 = 0
+
+pub extern service GLDevice {
+    fn get_error() -> u32 = "glGetError"
+    fn get_integer(pname: u32, @ptr mut out: [i32]) = "glGetIntegerv"
+    fn viewport(x: i32, y: i32, width: i32, height: i32) = "glViewport"
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
+    fn write_channels(r: u8, g: u8, b: u8, a: u8) = "glColorMask"
+    fn clear(bits: u32) = "glClear"
+    fn enable(id: u32) = "glEnable"
+    fn disable(id: u32) = "glDisable"
+    fn depth_write(enabled: u8) = "glDepthMask"
+    fn depth_func(func: u32) = "glDepthFunc"
+    fn stencil_mask(bits: u32) = "glStencilMask"
+    fn stencil_func(func: u32, ref_value: i32, mask: u32) = "glStencilFunc"
+    fn stencil_op(fail_op: u32, z_fail: u32, passed: u32) = "glStencilOp"
+    fn offset(factor: f32, units: f32) = "glPolygonOffset"
+    fn blend(src: u32, dst: u32) = "glBlendFunc"
+    fn alpha(func: u32, threshold: f32) = "glAlphaFunc"
+    fn matrix(mode: u32) = "glMatrixMode"
+    fn identity() = "glLoadIdentity"
+    fn load(@ptr m: [f32]) = "glLoadMatrixf"
+    fn multiply(@ptr m: [f32]) = "glMultMatrixf"
+    fn push_matrix() = "glPushMatrix"
+    fn pop_matrix() = "glPopMatrix"
+    fn translate(x: f32, y: f32, z: f32) = "glTranslatef"
+    fn rotate(deg: f32, x: f32, y: f32, z: f32) = "glRotatef"
+    fn scale(x: f32, y: f32, z: f32) = "glScalef"
+    fn ortho(l: f32, r: f32, b: f32, t: f32, near: f32, far: f32) = "glOrthof"
+    fn fog_value(id: u32, n: f32) = "glFogf"
+    fn fog_color(id: u32, @ptr rgba: [f32]) = "glFogfv"
+    fn light(id: u32, term: u32, @ptr data: [f32]) = "glLightfv"
+    fn model_v(id: u32, @ptr data: [f32]) = "glLightModelfv"
+    fn material_value(face: u32, term: u32, value: f32) = "glMaterialf"
+    fn material_color(face: u32, term: u32, @ptr value: [f32]) = "glMaterialfv"
+    fn shade(mode: u32) = "glShadeModel"
+    fn client_on(id: u32) = "glEnableClientState"
+    fn client_off(id: u32) = "glDisableClientState"
+    fn positions(n: i32, ty: u32, stride: i32, @ptr data: [f32]) = "glVertexPointer"
+    fn arrays(mode: u32, first: i32, count: i32) = "glDrawArrays"
+    fn coordinates(n: i32, ty: u32, stride: i32, @ptr data: [f32]) = "glTexCoordPointer"
+    fn colors(n: i32, ty: u32, stride: i32, @ptr data: [f32]) = "glColorPointer"
+    fn normals(ty: u32, stride: i32, @ptr data: [f32]) = "glNormalPointer"
+    // A bound VBO changes the final pointer argument to an offset in bytes.
+    fn positions_vbo(n: i32, ty: u32, stride: i32, offset: u64) = "glVertexPointer"
+    fn coordinates_vbo(n: i32, ty: u32, stride: i32, offset: u64) = "glTexCoordPointer"
+    fn colors_vbo(n: i32, ty: u32, stride: i32, offset: u64) = "glColorPointer"
+    fn normals_vbo(ty: u32, stride: i32, offset: u64) = "glNormalPointer"
+    fn is_buffer(handle: u32) -> u8 = "glIsBuffer"
+    fn new_buffers(count: i32, @ptr mut names: [u32]) = "glGenBuffers"
+    fn delete_buffers(count: i32, @ptr names: [u32]) = "glDeleteBuffers"
+    fn bind_buffer(target: u32, handle: u32) = "glBindBuffer"
+    fn store_buffer(target: u32, size: i64, @ptr data: [f32], usage: u32) = "glBufferData"
+    fn store_words(target: u32, size: i64, @ptr data: [u32], usage: u32) = "glBufferData"
+    fn query_buffer(target: u32, term: u32, @ptr mut out: [i32]) = "glGetBufferParameteriv"
+    fn new_texture(count: i32, @ptr mut names: [u32]) = "glGenTextures"
+    fn delete_texture(count: i32, @ptr names: [u32]) = "glDeleteTextures"
+    fn bind(target: u32, texture: u32) = "glBindTexture"
+    fn environment(target: u32, name: u32, value: i32) = "glTexEnvi"
+    fn parameter(target: u32, name: u32, value: i32) = "glTexParameteri"
+    fn image(target: u32, level: i32, storage: i32, width: i32, height: i32,
+             border: i32, format: u32, ty: u32, @ptr data: [u8]) = "glTexImage2D"
+    fn color(r: f32, g: f32, b: f32, a: f32) = "glColor4f"
+    fn pixels(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, @ptr mut out: [u8]) = "glReadPixels"
+}
+
+pub fn gl_error() -> u32 needs { GLDevice } {
+    GLDevice.get_error()
+}
+
+priv fn gl_metric(key: u32) -> i32 needs { GLDevice } {
+    let v: [i32; 1] = [0]
+    GLDevice.get_integer(key, mut v)
+    v[0]
+}
+
+/// Read the current back buffer, RGBA8 from bottom left, before presenting.
+pub fn gl_read(w: i32, h: i32) -> Vec<u8> needs { GLDevice } {
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 || w.to_i64()*h.to_i64() > 67108864 {
+        return Vec.new<u8>()
+    }
+    let raw = Vec.filled<u8>(w.to_u64()*h.to_u64()*4, 0)
+    GLDevice.pixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,mut raw)
+    raw
+}
+
+priv fn gl_toggle(cap: u32, on: bool) needs { GLDevice } {
+    if on { GLDevice.enable(cap) } else { GLDevice.disable(cap) }
+}
+
+priv fn gl_r(c: u32) -> f64 { ((c >> 16) & 255).to_f64()/255.0 }
+priv fn gl_g(c: u32) -> f64 { ((c >> 8) & 255).to_f64()/255.0 }
+priv fn gl_b(c: u32) -> f64 { (c & 255).to_f64()/255.0 }
+
+priv fn gl_tint(c: u32, a: f64) needs { GLDevice } {
+    GLDevice.color(gl_r(c).to_f32(),gl_g(c).to_f32(),gl_b(c).to_f32(),a.to_f32())
+}
+
+/// Convert the camera and local transforms after all positioning maths.
+priv fn gl_matrix_float(mut out: [f32], transform: [f64]) {
+    for i in 0..16 { out[i] = transform[i].to_f32() }
+}
+
+/// Interleaved position followed by straight RGBA. Used for the sky
+/// gradient (XY) and the filtered ellipse on the contact plane (XYZ).
+priv fn gl_strip(data: [f32], dims: i32) needs { GLDevice } {
+    let stride = dims+4
+    let size = stride*4
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,0)
+    GLDevice.client_on(GL_VERTEX_ARRAY)
+    GLDevice.client_on(GL_COLOR_ARRAY)
+    GLDevice.positions(dims,GL_FLOAT,size,data)
+    GLDevice.colors(4,GL_FLOAT,size,data[dims.to_u64()..])
+    GLDevice.arrays(GL_TRIANGLE_STRIP,0,(data.len()/stride.to_u64()).to_i32())
+    GLDevice.client_off(GL_COLOR_ARRAY)
+    GLDevice.client_off(GL_VERTEX_ARRAY)
+}
+
+/// Use the engine's frame axes for both projection and lighting. The camera
+/// looks along +Z in the game and -Z in eye space.
+priv fn gl_camera(mut c: [f64], w: i32, h: i32, ex: f64, ey: f64, ez: f64,
+                  tx: f64, ty: f64, tz: f64, vfov: f64, bank: f64, distance: f64,
+                  sx: f64, sy: f64, sz: f64) {
+    c[0] = ex
+    c[1] = ey
+    c[2] = ez
+    c[3] = tx
+    c[4] = ty
+    c[5] = tz
+    if norm3(tx-ex,ty-ey,tz-ez) < 0.00001 { c[5] = ez+1.0 }
+    c[12] = sx
+    c[13] = sy
+    c[14] = sz
+    if norm3(sx,sy,sz) < 0.00001 { c[13] = 1.0 }
+    let far = std.f64.max(640.0,distance*1.25)
+    let _status = render_view(mut c,w.to_f64(),h.to_f64(),bank,0.0,vfov,0.08,far,1024.0)
+}
+
+priv fn gl_sky_edge(mut lines: [f32], offset: u64, c: [f64], x: f64, y: f64,
+                    w: f64, h: f64, zenith: u32, horizon: u32) {
+    let v = c[4]+c[7]*(2.0*x-1.0)/c[15]+c[10]*(1.0-2.0*y)/c[16]
+    let t = smooth(-0.06,0.56,v)
+    lines[offset] = (w*x).to_f32()
+    lines[offset+1] = (h*y).to_f32()
+    lines[offset+2] = mix(gl_r(horizon),gl_r(zenith),t).to_f32()
+    lines[offset+3] = mix(gl_g(horizon),gl_g(zenith),t).to_f32()
+    lines[offset+4] = mix(gl_b(horizon),gl_b(zenith),t).to_f32()
+    lines[offset+5] = 1.0
+}
+
+priv fn gl_lights(c: [f64], horizon: u32, sunlight: f64) needs { GLDevice } {
+    let day = bound(sunlight,0.0,1.0)
+    let low = 1.0-smooth(0.06,0.52,c[13])
+    let sky_r = gl_r(horizon)
+    let sky_g = gl_g(horizon)
+    let sky_b = gl_b(horizon)
+    let ambient: [f32;4] = [
+        (0.18+day*0.14+sky_r*0.115).to_f32(),
+        (0.21+day*0.13+sky_g*0.115).to_f32(),
+        (0.28+day*0.075+sky_b*0.130).to_f32(),1.0]
+    let direct: [f32;4] = [
+        (0.145+day*(0.515+0.07*low)).to_f32(),
+        (0.180+day*(0.428-0.085*low)).to_f32(),
+        (0.255+day*(0.283-0.115*low)).to_f32(),1.0]
+    let specular: [f32;4] = [
+        (0.31+day*0.69).to_f32(),(0.41+day*(0.56-0.08*low)).to_f32(),
+        (0.60+day*(0.29-0.15*low)).to_f32(),1.0]
+    let dir: [f32;4] = [c[12].to_f32(),c[13].to_f32(),c[14].to_f32(),0.0]
+    let fill: [f32;4] = [(-c[12]).to_f32(),0.65,(-c[14]).to_f32(),0.0]
+    let bounce: [f32;4] = [
+        (0.064+sky_r*0.075).to_f32(),(0.073+sky_g*0.076).to_f32(),
+        (0.087+sky_b*0.09).to_f32(),1.0]
+    GLDevice.model_v(GL_LIGHT_MODEL_AMBIENT,ambient)
+    GLDevice.light(GL_LIGHT0,GL_POSITION,dir)
+    GLDevice.light(GL_LIGHT0,GL_DIFFUSE,direct)
+    GLDevice.light(GL_LIGHT0,GL_SPECULAR,specular)
+    GLDevice.light(GL_LIGHT1,GL_POSITION,fill)
+    GLDevice.light(GL_LIGHT1,GL_DIFFUSE,bounce)
+    GLDevice.enable(GL_LIGHT0)
+    GLDevice.enable(GL_LIGHT1)
+    GLDevice.enable(GL_NORMALIZE)
+    GLDevice.enable(GL_COLOR_MATERIAL)
+}
+
+/// vfov and bank in radians. Sky and horizon hold RGB8. The unit sun
+/// direction points from a surface toward the source. Distance controls
+/// the atmosphere separately from the space reserved for the sky dome.
+pub fn gl_frame(w: i32, h: i32, ex: f64, ey: f64, ez: f64, tx: f64, ty: f64, tz: f64,
+                vfov: f64, bank: f64, distance: f64, sky: u32, horizon: u32,
+                sx: f64, sy: f64, sz: f64, sunlight: f64) needs { GLDevice } {
+    if w <= 0 || h <= 0 { return }
+    let c: [f64;69] = [0.0;69]
+    gl_camera(mut c,w,h,ex,ey,ez,tx,ty,tz,vfov,bank,distance,sx,sy,sz)
+    let mist: [f32;4] = [gl_r(horizon).to_f32(),gl_g(horizon).to_f32(),gl_b(horizon).to_f32(),1.0]
+    GLDevice.viewport(0,0,w,h)
+    GLDevice.disable(GL_CULL_FACE)
+    GLDevice.depth_write(1)
+    // The NativeActivity surface is opaque. Vertex and texture alpha
+    // drive masking and blending, never the Android compositor.
+    GLDevice.write_channels(1,1,1,1)
+    GLDevice.clear_color(mist[0],mist[1],mist[2],1.0)
+    GLDevice.clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
+    GLDevice.write_channels(1,1,1,0)
+    GLDevice.environment(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE.to_i32())
+    gl_overlay(w,h)
+    GLDevice.shade(GL_SMOOTH)
+    GLDevice.disable(GL_BLEND)
+    let lines: [f32;300] = [0.0;300]
+    for i in 0..25 {
+        let v = i.to_f64()/24.0
+        gl_sky_edge(mut lines,i*12,c,0.0,v,w.to_f64(),h.to_f64(),sky,horizon)
+        gl_sky_edge(mut lines,i*12+6,c,1.0,v,w.to_f64(),h.to_f64(),sky,horizon)
+    }
+    gl_strip(lines,2)
+    let proj: [f64;16] = [
+        c[45],0.0,0.0,0.0,
+        0.0,c[46],0.0,0.0,
+        0.0,0.0,-c[47],-1.0,
+        0.0,0.0,c[48],0.0]
+    let view: [f64;16] = [
+        c[6],c[9],-c[3],0.0,
+        c[7],c[10],-c[4],0.0,
+        c[8],c[11],-c[5],0.0,
+        0.0,0.0,0.0,1.0]
+    let matrix: [f32;16] = [0.0;16]
+    GLDevice.matrix(GL_PROJECTION)
+    gl_matrix_float(mut matrix,proj)
+    GLDevice.load(matrix)
+    GLDevice.matrix(GL_MODELVIEW)
+    for k in 0..3 {
+        view[12+k] = -(ex*view[k]+ey*view[4+k]+ez*view[8+k])
+    }
+    gl_matrix_float(mut matrix,view)
+    GLDevice.load(matrix)
+    GLDevice.enable(GL_DEPTH_TEST)
+    GLDevice.depth_func(GL_LEQUAL)
+    GLDevice.depth_write(1)
+    GLDevice.fog_value(GL_FOG_MODE,GL_EXP2.to_f32())
+    GLDevice.fog_color(GL_FOG_COLOR,mist)
+    GLDevice.fog_value(GL_FOG_DENSITY,(1.93/std.f64.max(8.0,distance)).to_f32())
+    gl_lights(c,horizon,sunlight)
+}
+
+/// Angles are in radians. A model rolls about +Z, then pitches about +X
+/// and finally turns about +Y. Uniform scales preserve its normal frame.
+pub fn gl_push(x: f64, y: f64, z: f64, yaw: f64, pitch: f64, roll: f64, scale: f64) needs { GLDevice } {
+    let degrees = 360.0/TAU
+    GLDevice.push_matrix()
+    GLDevice.translate(x.to_f32(),y.to_f32(),z.to_f32())
+    if yaw != 0.0 { GLDevice.rotate((yaw*degrees).to_f32(),0.0,1.0,0.0) }
+    if pitch != 0.0 { GLDevice.rotate((pitch*degrees).to_f32(),1.0,0.0,0.0) }
+    if roll != 0.0 { GLDevice.rotate((roll*degrees).to_f32(),0.0,0.0,1.0) }
+    if scale != 1.0 { GLDevice.scale(scale.to_f32(),scale.to_f32(),scale.to_f32()) }
+}
+
+pub fn gl_pop() needs { GLDevice } { GLDevice.pop_matrix() }
+
+priv fn gl_finish_glaze(flags: i32) needs { GLDevice } {
+    let matte = flags & 128 != 0
+    let pearl = flags & 256 != 0
+    let glazed = flags & 8 != 0
+    let intensity: f32 = if matte { 0.1155 } else if pearl { 0.781 } else if glazed { 0.55 } else { 0.0 }
+    let spec: [f32;4] = [intensity,intensity,intensity,1.0]
+    GLDevice.material_color(GL_FRONT_AND_BACK,GL_SPECULAR,spec)
+    if intensity > 0.0 {
+        let exponent: f32 = if matte { 14.0 } else if pearl { 75.0 } else { 57.0 }
+        GLDevice.material_value(GL_FRONT_AND_BACK,GL_SHININESS,exponent)
+    }
+}
+
+/// Keep the solid crown, stems and rocks for projection. Fine needles,
+/// thin blades and transparent spray cards read as hard rectangle shadows
+/// without their alpha map. Filter them once at chunk upload, leaving the
+/// visible mesh and its texture coordinates untouched.
+priv fn gl_caster_face(v: [f32], i: u64) -> bool {
+    if v[i+5] < 0.3 && v[i+17] < 0.3 && v[i+29] < 0.3 { return false }
+    let u0 = v[i]
+    let u1 = v[i+12]
+    let u2 = v[i+24]
+    if u0 >= 0.515625 && u1 >= 0.515625 && u2 >= 0.515625 &&
+       u0 <= 0.984375 && u1 <= 0.984375 && u2 <= 0.984375 &&
+       (u0 == 0.515625 || u1 == 0.515625 || u2 == 0.515625) &&
+       (u0 == 0.984375 || u1 == 0.984375 || u2 == 0.984375) { return false }
+    if u0 == 0.5 && v[i+1] == 0.0 && (
+        (u1 == 0.0 && v[i+13] == 0.5 && u2 == 0.5 && v[i+25] == 1.0) ||
+        (u1 == 0.5 && v[i+13] == 1.0 && u2 == 1.0 && v[i+25] == 0.5)
+    ) { return false }
+    let ax = v[i+21]-v[i+9]
+    let ay = v[i+22]-v[i+10]
+    let az = v[i+23]-v[i+11]
+    let bx = v[i+33]-v[i+9]
+    let by = v[i+34]-v[i+10]
+    let bz = v[i+35]-v[i+11]
+    let x = ay*bz-az*by
+    let y = az*bx-ax*bz
+    let z = ax*by-ay*bx
+    // Cross-product area suppresses long, thin slivers as well as flecks.
+    x*x+y*y+z*z > 0.0009
+}
+
+priv fn gl_caster_vertices(mesh: [f32]) -> Vec<f32> {
+    let count = mesh.len()/36
+    let xyz = Vec.with_capacity<f32>(count*9)
+    for i in 0..count {
+        let start = 36*i
+        if !gl_caster_face(mesh,start) { continue }
+        for j in 0..3 {
+            let at = start+12*j+9
+            xyz.push(mesh[at])
+            xyz.push(mesh[at+1])
+            xyz.push(mesh[at+2])
+        }
+    }
+    xyz
+}
+
+priv fn gl_mesh_valid(mesh: [f32]) -> bool {
+    mesh.len() > 0 && mesh.len()%36 == 0 && mesh.len() <= 536870911
+}
+
+/// Avoid fetching unused attributes, especially the previous bark atlas's
+/// texture channel when drawing water, HUD lines and other plain colour.
+priv fn gl_mesh_arrays(shadow: bool, lit: bool, textured: bool, on: bool) needs { GLDevice } {
+    if on {
+        GLDevice.client_on(GL_VERTEX_ARRAY)
+        if !shadow { GLDevice.client_on(GL_COLOR_ARRAY) }
+        if lit { GLDevice.client_on(GL_NORMAL_ARRAY) }
+        if textured { GLDevice.client_on(GL_TEXTURE_COORD_ARRAY) }
+    } else {
+        GLDevice.client_off(GL_VERTEX_ARRAY)
+        if !shadow { GLDevice.client_off(GL_COLOR_ARRAY) }
+        if lit { GLDevice.client_off(GL_NORMAL_ARRAY) }
+        if textured { GLDevice.client_off(GL_TEXTURE_COORD_ARRAY) }
+    }
+}
+
+priv fn gl_stream_mesh(mesh: [f32], shadow: bool, lit: bool, textured: bool) needs { GLDevice } {
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,0)
+    gl_mesh_arrays(shadow,lit,textured,true)
+    GLDevice.positions(3,GL_FLOAT,48,mesh[9..])
+    if !shadow { GLDevice.colors(4,GL_FLOAT,48,mesh[2..]) }
+    if lit { GLDevice.normals(GL_FLOAT,48,mesh[6..]) }
+    if textured { GLDevice.coordinates(2,GL_FLOAT,48,mesh) }
+    GLDevice.arrays(GL_TRIANGLES,0,(mesh.len()/12).to_i32())
+    gl_mesh_arrays(shadow,lit,textured,false)
+}
+
+/// Lighting and camera state are independent of geometry lifetime. Query
+/// the bound object's byte size, so no handle or count survives EGL loss
+/// in a process-wide table. A position-only buffer uses 12 bytes per vertex.
+priv fn gl_buffer_size() -> i32 needs { GLDevice } {
+    let n: [i32;1] = [0]
+    GLDevice.query_buffer(GL_ARRAY_BUFFER,GL_BUFFER_SIZE,mut n)
+    n[0]
+}
+
+/// Mobile retained meshes use 32 bytes per vertex. Attribute offsets
+/// are fixed and four-byte aligned. Transient draws always use 48 bytes.
+priv const GL_PACK_STATIC: bool = true
+
+priv fn gl_normal_word(value: f32) -> u32 {
+    if !value.is_finite() { return 0 }
+    let n = std.f32.clamp(value,-1.0,1.0)*32767.0
+    let rounded = if n < 0.0 { n-0.5 } else { n+0.5 }
+    (rounded.to_i32() & 65535).to_u32()
+}
+
+priv fn gl_color_word(value: f32) -> u32 {
+    if !value.is_finite() { return 0 }
+    (std.f32.clamp(value,0.0,1.0)*255.0+0.5).to_u32()
+}
+
+/// GLES consumes interleaved little-endian bytes on Android arm64. Keep
+/// all position and UV bit patterns exact to avoid cracks or tiling seams.
+/// Integer attributes use GLES normalized signed shorts and RGBA bytes.
+priv fn gl_pack_static(mesh: [f32]) -> Vec<u32> {
+    let count = mesh.len()/12
+    let words = Vec.with_capacity<u32>(8*count)
+    for i in 0..count {
+        let v = 12*i
+        words.push(mesh[v+9].to_bits())
+        words.push(mesh[v+10].to_bits())
+        words.push(mesh[v+11].to_bits())
+        words.push(gl_normal_word(mesh[v+6]) | (gl_normal_word(mesh[v+7])<<16))
+        words.push(gl_normal_word(mesh[v+8]))
+        let rg = gl_color_word(mesh[v+2]) | (gl_color_word(mesh[v+3])<<8)
+        let ba = gl_color_word(mesh[v+4]) | (gl_color_word(mesh[v+5])<<8)
+        words.push(rg | (ba<<16))
+        words.push(mesh[v].to_bits())
+        words.push(mesh[v+1].to_bits())
+    }
+    words
+}
+
+pub fn gl_cache(mesh: [f32], shadow: bool) -> u32 needs { GLDevice } {
+    if !gl_mesh_valid(mesh) { return 0 }
+    let name: [u32;1] = [0]
+    GLDevice.new_buffers(1,mut name)
+    if name[0] == 0 { return 0 }
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,name[0])
+    let bytes = if shadow {
+        let xyz = gl_caster_vertices(mesh)
+        let n = xyz.len().to_i64()*4
+        GLDevice.store_buffer(GL_ARRAY_BUFFER,n,xyz,GL_STATIC_DRAW)
+        n
+    } else if GL_PACK_STATIC {
+        let words = gl_pack_static(mesh)
+        let n = words.len().to_i64()*4
+        GLDevice.store_words(GL_ARRAY_BUFFER,n,words,GL_STATIC_DRAW)
+        n
+    } else {
+        let n = mesh.len().to_i64()*4
+        GLDevice.store_buffer(GL_ARRAY_BUFFER,n,mesh,GL_STATIC_DRAW)
+        n
+    }
+    let size = gl_buffer_size()
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,0)
+    if GLDevice.get_error() != 0 || size.to_i64() != bytes {
+        GLDevice.delete_buffers(1,name)
+        return 0
+    }
+    name[0]
+}
+
+pub fn gl_uncache(handle: u32) needs { GLDevice } {
+    if handle == 0 { return }
+    let ids: [u32;1] = [handle]
+    GLDevice.delete_buffers(1,ids)
+}
+
+priv fn gl_draw_buffer(handle: u32, shadow: bool, lit: bool, textured: bool) needs { GLDevice } {
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,handle)
+    let size = gl_buffer_size()
+    let stride: i32 = if shadow { 12 } else if GL_PACK_STATIC { 32 } else { 48 }
+    if size > 0 && size%(stride*3) == 0 {
+        gl_mesh_arrays(shadow,lit,textured,true)
+        if shadow {
+            GLDevice.positions_vbo(3,GL_FLOAT,12,0)
+        } else if GL_PACK_STATIC {
+            GLDevice.positions_vbo(3,GL_FLOAT,32,0)
+            if lit { GLDevice.normals_vbo(GL_SHORT,32,12) }
+            GLDevice.colors_vbo(4,GL_UNSIGNED_BYTE,32,20)
+            if textured { GLDevice.coordinates_vbo(2,GL_FLOAT,32,24) }
+        } else {
+            if textured { GLDevice.coordinates_vbo(2,GL_FLOAT,48,0) }
+            GLDevice.colors_vbo(4,GL_FLOAT,48,8)
+            if lit { GLDevice.normals_vbo(GL_FLOAT,48,24) }
+            GLDevice.positions_vbo(3,GL_FLOAT,48,36)
+        }
+        GLDevice.arrays(GL_TRIANGLES,0,size/stride)
+        gl_mesh_arrays(shadow,lit,textured,false)
+    }
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,0)
+}
+
+/// Flags apply to both streamed and cached draws. They may be combined.
+/// 1 unlit, 2 translucent, 4 cutout, 8 glaze, 16 no fog, 32 decal,
+/// 64 shadow receiver, 128 matte ceramic, 256 pearl ceramic.
+priv fn gl_draw_state(texture: u32, flags: i32) needs { GLDevice } {
+    let lit = flags & 1 == 0
+    let alpha = flags & 2 != 0
+    let receive = flags & 64 != 0
+    gl_toggle(GL_LIGHTING,lit)
+    gl_toggle(GL_FOG,flags & 16 == 0)
+    // Discard the empty parts of a foliage card before depth is written,
+    // then blend the filtered leaf edge against whatever lies behind it.
+    let cutout = flags & 4 != 0
+    gl_toggle(GL_BLEND,alpha || cutout)
+    gl_toggle(GL_ALPHA_TEST,cutout)
+    if cutout { GLDevice.alpha(GL_GREATER,0.42) }
+    gl_toggle(GL_POLYGON_OFFSET_FILL,flags & 32 != 0)
+    if flags & 32 != 0 { GLDevice.offset(-1.0,-2.0) }
+    gl_toggle(GL_TEXTURE_2D,texture != 0)
+    GLDevice.bind(GL_TEXTURE_2D,texture)
+    gl_toggle(GL_STENCIL_TEST,receive)
+    if receive {
+        GLDevice.stencil_func(GL_ALWAYS,7,255)
+        GLDevice.stencil_op(GL_KEEP,GL_KEEP,GL_REPLACE)
+    }
+    if lit { gl_finish_glaze(flags) }
+    if alpha { GLDevice.depth_write(0) } else { GLDevice.depth_write(1) }
+}
+
+pub fn gl_draw(mesh: [f32], texture: u32, flags: i32) needs { GLDevice } {
+    if !gl_mesh_valid(mesh) { return }
+    gl_draw_state(texture,flags)
+    gl_stream_mesh(mesh,false,flags & 1 == 0,texture != 0)
+    if flags & 2 != 0 { GLDevice.depth_write(1) }
+}
+
+pub fn gl_cached(handle: u32, texture: u32, flags: i32) needs { GLDevice } {
+    if handle == 0 { return }
+    gl_draw_state(texture,flags)
+    gl_draw_buffer(handle,false,flags & 1 == 0,texture != 0)
+    if flags & 2 != 0 { GLDevice.depth_write(1) }
+}
+
+/// Persistent pixel-space projection for the HUD. Coordinates and UVs use
+/// the upper-left origin of the decoded artwork and the pointer input.
+pub fn gl_overlay(w: i32, h: i32) needs { GLDevice } {
+    if w <= 0 || h <= 0 { return }
+    GLDevice.disable(GL_DEPTH_TEST)
+    GLDevice.depth_write(0)
+    GLDevice.disable(GL_STENCIL_TEST)
+    GLDevice.disable(GL_LIGHTING)
+    GLDevice.disable(GL_FOG)
+    GLDevice.disable(GL_ALPHA_TEST)
+    GLDevice.disable(GL_TEXTURE_2D)
+    GLDevice.disable(GL_POLYGON_OFFSET_FILL)
+    GLDevice.enable(GL_BLEND)
+    GLDevice.blend(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA)
+    GLDevice.matrix(GL_PROJECTION)
+    GLDevice.identity()
+    GLDevice.ortho(0.0,w.to_f32(),h.to_f32(),0.0,-1.0,1.0)
+    GLDevice.matrix(GL_MODELVIEW)
+    GLDevice.identity()
+}
+
+priv fn gl_quad(x: f64, y: f64, w: f64, h: f64, uv: [f32]) needs { GLDevice } {
+    let left = x.to_f32()
+    let right = (x+w).to_f32()
+    let top = y.to_f32()
+    let bottom = (y+h).to_f32()
+    let rect: [f32;8] = [left,top,right,top,left,bottom,right,bottom]
+    GLDevice.bind_buffer(GL_ARRAY_BUFFER,0)
+    GLDevice.client_on(GL_VERTEX_ARRAY)
+    GLDevice.positions(2,GL_FLOAT,0,rect)
+    if uv.len() == 8 {
+        GLDevice.client_on(GL_TEXTURE_COORD_ARRAY)
+        GLDevice.coordinates(2,GL_FLOAT,0,uv)
+    }
+    GLDevice.arrays(GL_TRIANGLE_STRIP,0,4)
+    if uv.len() == 8 { GLDevice.client_off(GL_TEXTURE_COORD_ARRAY) }
+    GLDevice.client_off(GL_VERTEX_ARRAY)
+}
+
+pub fn gl_rect(x: f64, y: f64, w: f64, h: f64, color: u32, alpha: f64) needs { GLDevice } {
+    if alpha <= 0.0 || w == 0.0 || h == 0.0 { return }
+    GLDevice.disable(GL_TEXTURE_2D)
+    gl_tint(color,alpha)
+    let empty: [f32;1] = [0.0]
+    gl_quad(x,y,w,h,empty[..0])
+}
+
+pub fn gl_image_uv(tex: u32, x: f64, y: f64, w: f64, h: f64,
+                   u0: f64, v0: f64, u1: f64, v1: f64, color: u32, alpha: f64) needs { GLDevice } {
+    if tex == 0 || alpha <= 0.0 || w == 0.0 || h == 0.0 { return }
+    GLDevice.enable(GL_TEXTURE_2D)
+    GLDevice.bind(GL_TEXTURE_2D,tex)
+    gl_tint(color,alpha)
+    let uv: [f32;8] = [
+        u0.to_f32(),v0.to_f32(),u1.to_f32(),v0.to_f32(),
+        u0.to_f32(),v1.to_f32(),u1.to_f32(),v1.to_f32()]
+    gl_quad(x,y,w,h,uv)
+}
+
+pub fn gl_image(tex: u32, x: f64, y: f64, w: f64, h: f64, alpha: f64) needs { GLDevice } {
+    gl_image_uv(tex,x,y,w,h,0.0,0.0,1.0,1.0,0xffffff,alpha)
+}
+
+/// Compatibility devices may require power-of-two dimensions. Preserve
+/// correctly sized atlases verbatim, resampling only when needed.
+priv fn gl_supported_size(n: u64, limit: u64) -> u64 {
+    let v: u64 = 1
+    while v < n && v*2 <= limit { v *= 2 }
+    v
+}
+
+priv fn gl_resize(input: [u8], w: u64, h: u64, dw: u64, dh: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(dw*dh*4,0)
+    for y in 0..dh {
+        let row = ((y*2+1)*h/(dh*2))*w
+        for x in 0..dw {
+            let from = (row+((x*2+1)*w/(dw*2)))*4
+            let dst = (y*dw+x)*4
+            for k in 0..4 { out[dst+k] = input[from+k] }
+        }
+    }
+    out
+}
+
+/// Average straight-alpha texels with coverage weights. Transparent texels
+/// never bleed their matte colour into a leaf or muzzle of foam.
+priv fn gl_half(input: [u8], w: u64, h: u64) -> Vec<u8> {
+    let dw = if w > 1 { w/2 } else { 1 }
+    let dh = if h > 1 { h/2 } else { 1 }
+    let x_step: u64 = if w > 1 { 4 } else { 0 }
+    let y_step = if h > 1 { w*4 } else { 0 }
+    let out = Vec.filled<u8>(dw*dh*4,0)
+    for y in 0..dh {
+        for x in 0..dw {
+            let a = (2*y*w+2*x)*4
+            let b = a+x_step
+            let c = a+y_step
+            let d = c+x_step
+            let target = (y*dw+x)*4
+            let wa = input[a+3].to_u32()
+            let wb = input[b+3].to_u32()
+            let wc = input[c+3].to_u32()
+            let wd = input[d+3].to_u32()
+            let total = wa+wb+wc+wd
+            if total > 0 {
+                for k in 0..3 {
+                    let sum = input[a+k].to_u32()*wa + input[b+k].to_u32()*wb +
+                              input[c+k].to_u32()*wc + input[d+k].to_u32()*wd
+                    out[target+k] = ((sum+total/2)/total).to_u8()
+                }
+                out[target+3] = ((total+2)/4).to_u8()
+            }
+        }
+    }
+    out
+}
+
+priv fn gl_level(level: i32, w: u64, h: u64, rgba: [u8]) needs { GLDevice } {
+    GLDevice.image(GL_TEXTURE_2D,level,GL_RGBA.to_i32(),w.to_i32(),h.to_i32(),
+                   0,GL_RGBA,GL_UNSIGNED_BYTE,rgba)
+}
+
+pub fn gl_upload(w: i32, h: i32, rgba: [u8], mips: bool) -> u32 needs { GLDevice } {
+    if w < 1 || h < 1 || w > 16384 || h > 16384 ||
+        rgba.len() != w.to_u64()*h.to_u64()*4 { return 0 }
+    let limit = gl_metric(GL_MAX_TEXTURE_SIZE)
+    if limit <= 0 { return 0 }
+    let dw = gl_supported_size(w.to_u64(),limit.to_u64())
+    let dh = gl_supported_size(h.to_u64(),limit.to_u64())
+    let tex: [u32; 1] = [0]
+    GLDevice.new_texture(1,mut tex)
+    if tex[0] == 0 { return 0 }
+    GLDevice.bind(GL_TEXTURE_2D,tex[0])
+    let wrap = if mips { GL_REPEAT } else { GL_CLAMP_TO_EDGE }
+    let filter = if mips { GL_LINEAR_MIPMAP_LINEAR } else { GL_LINEAR }
+    GLDevice.parameter(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,filter.to_i32())
+    GLDevice.parameter(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR.to_i32())
+    GLDevice.parameter(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,wrap.to_i32())
+    GLDevice.parameter(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,wrap.to_i32())
+    let exact = dw == w.to_u64() && dh == h.to_u64()
+    let temp = Vec.new<u8>()
+    if exact {
+        gl_level(0,dw,dh,rgba)
+    } else {
+        temp = gl_resize(rgba,w.to_u64(),h.to_u64(),dw,dh)
+        gl_level(0,dw,dh,temp)
+    }
+    let level: i32 = 0
+    while mips && (dw > 1 || dh > 1) {
+        temp = if exact && level == 0 { gl_half(rgba,dw,dh) } else { gl_half(temp,dw,dh) }
+        if dw > 1 { dw /= 2 }
+        if dh > 1 { dh /= 2 }
+        level += 1
+        gl_level(level,dw,dh,temp)
+    }
+    GLDevice.bind(GL_TEXTURE_2D,0)
+    tex[0]
+}
+
+pub fn gl_release(tex: u32) needs { GLDevice } {
+    if tex != 0 {
+        let names: [u32; 1] = [tex]
+        GLDevice.delete_texture(1,names)
+    }
+}
+
+/// Tangent plane of a contact point and the directional light used to
+/// project onto it. Clamp grazing incidence so silhouettes stay local.
+@derive(Copy)
+priv struct GlReceiver {
+    priv nx: f64
+    priv ny: f64
+    priv nz: f64
+    priv lx: f64
+    priv ly: f64
+    priv lz: f64
+    priv dot: f64
+}
+
+priv fn gl_receiver(dx: f64, dz: f64, sx: f64, sy: f64, sz: f64) -> GlReceiver {
+    let inv = 1.0/norm3(dx,1.0,dz)
+    let nx = -dx*inv
+    let nz = -dz*inv
+    let ly = std.f64.max(0.10,sy)
+    let d = sx*nx+ly*inv+sz*nz
+    let t = std.f64.max(0.02,0.36*std.f64.max(0.0,sx*sx+ly*ly+sz*sz-d*d).sqrt())
+    let raise = std.f64.max(0.0,t-d)
+    let x = sx+nx*raise
+    let y = ly+inv*raise
+    let z = sz+nz*raise
+    let den = 1.0/norm3(x,y,z)
+    GlReceiver {
+        nx: nx, ny: inv, nz: nz,
+        lx: x*den, ly: y*den, lz: z*den,
+        dot: (d+raise)*den
+    }
+}
+
+priv fn gl_projection(mut m: [f64], r: GlReceiver, x: f64, y: f64, z: f64) {
+    let normal: [f64;3] = [r.nx,r.ny,r.nz]
+    let ray: [f64;3] = [r.lx/r.dot,r.ly/r.dot,r.lz/r.dot]
+    let offset = r.nx*x+r.ny*y+r.nz*z
+    for i in 0..3 {
+        for j in 0..3 {
+            m[4*i+j] = (if i == j { 1.0 } else { 0.0 })-normal[i]*ray[j]
+        }
+        m[4*i+3] = 0.0
+        m[12+i] = offset*ray[i]
+    }
+    m[15] = 1.0
+}
+
+/// Receiver geometry sets three bits per pixel. The sphere uses bit 2,
+/// each sun sample uses one of bits 0 and 1. Transparent penumbra pixels
+/// cannot erase underlying canopy shade. Within one sample overlapping
+/// leaves shade the ground once, even across adjacent terrain cells.
+priv fn gl_start_shadow() needs { GLDevice } {
+    GLDevice.disable(GL_TEXTURE_2D)
+    GLDevice.disable(GL_LIGHTING)
+    GLDevice.disable(GL_ALPHA_TEST)
+    GLDevice.enable(GL_BLEND)
+    GLDevice.enable(GL_FOG)
+    GLDevice.enable(GL_STENCIL_TEST)
+    GLDevice.stencil_op(GL_KEEP,GL_KEEP,GL_ZERO)
+    GLDevice.depth_write(0)
+    GLDevice.disable(GL_DEPTH_TEST)
+}
+
+priv fn gl_shadow_bit(bit: u32) needs { GLDevice } {
+    GLDevice.stencil_mask(bit)
+    GLDevice.stencil_func(GL_EQUAL,bit.to_i32(),bit)
+}
+
+priv fn gl_end_shadow() needs { GLDevice } {
+    GLDevice.stencil_mask(255)
+    GLDevice.depth_write(1)
+    GLDevice.enable(GL_DEPTH_TEST)
+    GLDevice.disable(GL_STENCIL_TEST)
+}
+
+/// Sample opposite sides of a small solar disk. Light angle moves the
+/// two projections farther apart for high crowns than for roots and low
+/// stones. Each tap contributes half of the total optical density.
+priv fn gl_project_shadow(x: f64, y: f64, z: f64, slope_x: f64, slope_z: f64,
+                          sx: f64, sy: f64, sz: f64, sunlight: f64, tap: u64) needs { GLDevice } {
+    let spread = if tap == 0 { -0.0065 } else { 0.0065 }
+    let h = std.f64.max(0.10,(sx*sx+sz*sz).sqrt())
+    let r = gl_receiver(slope_x,slope_z,sx+sz*spread/h,sy,sz-sx*spread/h)
+    let projection: [f64;16] = [0.0;16]
+    gl_projection(mut projection,r,x,y,z)
+    let day = smooth(0.10,1.0,bound(sunlight,0.0,1.0))
+    let density = 0.042+day*(0.092+0.075*smooth(0.10,0.82,sy))
+    let alpha = 1.0-(1.0-density).sqrt()
+    gl_shadow_bit(if tap == 0 { 1 } else { 2 })
+    GLDevice.push_matrix()
+    let matrix: [f32;16] = [0.0;16]
+    gl_matrix_float(mut matrix,projection)
+    GLDevice.multiply(matrix)
+    GLDevice.color(0.052,0.091,0.147,alpha.to_f32())
+}
+
+/// Project an opaque world-space mesh onto the ground at its root.
+pub fn gl_shadow(mesh: [f32], x: f64, y: f64, z: f64, slope_x: f64, slope_z: f64,
+                 sx: f64, sy: f64, sz: f64, sunlight: f64) needs { GLDevice } {
+    if !gl_mesh_valid(mesh) { return }
+    gl_start_shadow()
+    for tap in 0..2 {
+        gl_project_shadow(x,y,z,slope_x,slope_z,sx,sy,sz,sunlight,tap)
+        gl_stream_mesh(mesh,true,false,false)
+        GLDevice.pop_matrix()
+    }
+    gl_end_shadow()
+}
+
+/// A position-only buffer can follow a moving sun without recompilation.
+pub fn gl_cached_shadow(handle: u32, x: f64, y: f64, z: f64, slope_x: f64, slope_z: f64,
+                        sx: f64, sy: f64, sz: f64, sunlight: f64) needs { GLDevice } {
+    if handle == 0 { return }
+    gl_start_shadow()
+    for tap in 0..2 {
+        gl_project_shadow(x,y,z,slope_x,slope_z,sx,sy,sz,sunlight,tap)
+        gl_draw_buffer(handle,true,false,false)
+        GLDevice.pop_matrix()
+    }
+    gl_end_shadow()
+}
+
+/// A sphere projects to one ellipse. The footprint follows the terrain
+/// tangent, elongates with low light and softens continuously in flight.
+pub fn gl_ball_shadow(x: f64, y: f64, z: f64, radius: f64, floor_y: f64, slope_x: f64, slope_z: f64,
+                      sx: f64, sy: f64, sz: f64, sunlight: f64) needs { GLDevice } {
+    if !(radius > 0.0 && y >= floor_y) { return }
+    let r = gl_receiver(slope_x,slope_z,sx,sy,sz)
+    let height = (y-floor_y)*r.ny
+    let reach = height/r.dot
+    let gap = std.f64.max(0.0,height/radius-1.0)
+    if gap >= 8.0 { return }
+    let cx = x-reach*r.lx
+    let cy = y-reach*r.ly
+    let cz = z-reach*r.lz
+    let ax = r.lx-r.dot*r.nx
+    let ay = r.ly-r.dot*r.ny
+    let az = r.lz-r.dot*r.nz
+    if norm3(ax,ay,az) < 0.0001 {
+        ax = 1.0
+        ay = slope_x
+        az = 0.0
+    }
+    let inv = 1.0/norm3(ax,ay,az)
+    let major = inv*radius/r.dot
+    let bx = (r.ny*az-r.nz*ay)*inv*radius
+    let by = (r.nz*ax-r.nx*az)*inv*radius
+    let bz = (r.nx*ay-r.ny*ax)*inv*radius
+    let blur = bound(0.174+0.11*gap,0.174,0.64)
+    let opacity = (0.36+0.23*bound(sunlight,0.0,1.0))*(1.0-smooth(1.0,8.0,gap))/(1.0+0.27*gap)
+    let rings: [f64;5] = [0.0,1.0-blur,1.0,1.0+blur,1.0+blur*1.65]
+    let weights: [f64;5] = [1.0,0.81,0.385,0.058,0.0]
+    gl_start_shadow()
+    gl_shadow_bit(4)
+    let edges: [f32;686] = [0.0;686]
+    for ring in 0..4 {
+        for i in 0..49 {
+            let phase = (i%48).to_f64()*TAU/48.0
+            let u = phase.cos()*major
+            let v = phase.sin()
+            let dx = ax*u+bx*v
+            let dy = ay*u+by*v
+            let dz = az*u+bz*v
+            for k in ring..ring+2 {
+                let t = rings[k]
+                let at = (i*2+(k-ring))*7
+                edges[at] = (cx+dx*t).to_f32()
+                edges[at+1] = (cy+dy*t).to_f32()
+                edges[at+2] = (cz+dz*t).to_f32()
+                edges[at+3] = 0.026
+                edges[at+4] = 0.042
+                edges[at+5] = 0.075
+                edges[at+6] = (weights[k]*opacity).to_f32()
+            }
+        }
+        gl_strip(edges,3)
+    }
+    gl_end_shadow()
+}
+
+test "native graphics preserves forward camera and sky range" {
+    let c: [f64;69] = [0.0;69]
+    gl_camera(mut c,1280,720,2.0,1.0,4.0,2.0,1.0,9.0,1.0,0.0,124.0,0.0,1.0,0.0)
+    assert c[5] == 1.0 && c[6] == 1.0 && c[10] == 1.0
+    assert (c[45]/c[46]-0.5625).abs() < 0.00001
+    assert c[17] > 0.0 && c[18] >= 640.0
+    let at_near = (c[17]*c[47]+c[48])/c[17]
+    let at_far = (c[18]*c[47]+c[48])/c[18]
+    assert (at_near+1.0).abs() < 0.00001 && (at_far-1.0).abs() < 0.00001
+    gl_camera(mut c,800,600,4.0,3.0,2.0,4.0,3.0,2.0,1.0,0.0,300.0,0.0,0.0,0.0)
+    assert c[5] == 1.0 && c[13] == 1.0
+}
+
+test "native graphics mip filter preserves coverage and hidden borders" {
+    let texels: [u8;16] = [
+        255,0,0,255, 0,255,0,0,
+        255,0,0,128, 0,255,0,0]
+    let filtered = gl_half(texels,2,2)
+    assert filtered.len() == 4 && filtered[0] == 255 && filtered[1] == 0
+    assert filtered[2] == 0 && filtered[3] == 96
+    let strip = gl_half(texels,1,4)
+    assert strip.len() == 8 && strip[3] == 128 && strip[7] == 64
+    let last = gl_half(strip,1,2)
+    assert last[3] == filtered[3]
+    assert gl_supported_size(460,1024) == 512 && gl_supported_size(600,512) == 512
+    assert gl_supported_size(1,1024) == 1
+}
+
+test "native graphics shadow lands on tangent along the incoming ray" {
+    let slope_x = 0.19
+    let slope_z = -0.084
+    let normal = gl_receiver(slope_x,slope_z,0.33,0.81,-0.46)
+    let matrix: [f64;16] = [0.0;16]
+    gl_projection(mut matrix,normal,3.0,0.5,30.0)
+    let vertex: [f64;3] = [-1.0,6.0,32.0]
+    let out: [f64;3] = [0.0;3]
+    for i in 0..3 {
+        out[i] = matrix[12+i]
+        for j in 0..3 { out[i] += matrix[4*j+i]*vertex[j] }
+    }
+    assert (out[1]-0.5-slope_x*(out[0]-3.0)-slope_z*(out[2]-30.0)).abs() < 0.00001
+    let scale = (out[1]-vertex[1])/normal.ly
+    assert (out[0]-vertex[0]-scale*normal.lx).abs() < 0.00001
+    assert (out[2]-vertex[2]-scale*normal.lz).abs() < 0.00001
+    let low = gl_receiver(0.7,0.0,1.0,0.0,0.0)
+    assert low.dot > 0.3 && low.dot <= 1.0
+}
+
+test "native graphics android retains UV bits and packs short normals and RGBA" {
+    let v: [f32;24] = [
+        -0.5,1024.03125, 1.0,0.5,0.0,1.0, -1.0,0.0,1.0, 0.125,-14.5,8192.125,
+        78.9,0.25, 0.003921569,0.25,0.75,0.5, 0.5,-0.5,0.0, -1.5,0.0,-32.0]
+    let words = gl_pack_static(v)
+    assert words.len() == 16
+    for i in 0..2 {
+        let at = i*8
+        let src = i*12
+        for j in 0..3 { assert words[at+j] == v[src+9+j].to_bits() }
+        assert words[at+6] == v[src].to_bits() && words[at+7] == v[src+1].to_bits()
+    }
+    assert words[3] == 0x00008001 && words[4] == 32767 && words[5] == 0xff0080ff
+    assert words[11] == 0xc0004000 && words[12] == 0 && words[13] == 0x80bf4001
+}

@@ -1,0 +1,237 @@
+/// Synthetic, in-memory LevelDB fragments. No test reads a device or host
+/// filesystem and none calls the application lifecycle.
+namespace underbough
+
+priv fn legacy_test_var(mut b: std.bytes.Bytes, value: u64) {
+    let n = value
+    while n >= 128 {
+        b.push_byte(((n & 127) | 128).to_u8())
+        n >>= 7
+    }
+    b.push_byte(n.to_u8())
+}
+
+priv fn legacy_test_text(mut b: std.bytes.Bytes, s: str, wide: bool) {
+    b.push_byte(if wide { 0 } else { 1 })
+    for i in 0..s.len() {
+        b.push_byte(s.byte(i))
+        if wide { b.push_byte(0) }
+    }
+}
+
+priv fn legacy_test_key(slot: u64, wide: bool, trusted: bool) -> std.bytes.Bytes {
+    let key = std.bytes.Bytes.new()
+    key.push_str("_https://underbough.safirey.com")
+    if !trusted { key.push_str(".invalid") }
+    key.push_byte(0)
+    legacy_test_text(mut key,legacy_field(slot),wide)
+    key
+}
+
+priv fn legacy_test_put(mut data: std.bytes.Bytes, slot: u64, payload: str, wide: bool, trusted: bool) {
+    let key = legacy_test_key(slot,wide,trusted)
+    data.push_byte(if payload.is_empty() { 0 } else { 1 })
+    legacy_test_var(mut data,key.len())
+    data.push_bytes(key.view_of())
+    if !payload.is_empty() {
+        legacy_test_var(mut data,1+payload.len()*(if wide { 2 } else { 1 }))
+        legacy_test_text(mut data,payload,wide)
+    }
+}
+
+priv fn legacy_test_chunk(mut log: std.bytes.Bytes, tag: u8, data: [u8]) {
+    let chunk = std.bytes.Bytes.new()
+    chunk.push_byte(tag)
+    chunk.push_bytes(data)
+    log.push_u32_le(legacy_crc(chunk.view_of()))
+    log.push_u16_le(data.len().to_u16())
+    log.push_bytes(chunk.view_of())
+}
+
+priv fn legacy_test_batch(seq: u64, count: u32) -> std.bytes.Bytes {
+    let data = std.bytes.Bytes.new()
+    data.push_u64_le(seq)
+    data.push_u32_le(count)
+    data
+}
+
+priv fn legacy_test_fixture(mut db: std.bytes.Bytes) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = "/data/user/10/com.safirey.underbough"
+    let folder = std.path.join(root,"files")
+    let dir = std.path.join(root,"app_webview/Default/Local Storage/leveldb")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.make_dir_all(dir)?
+    let name = std.bytes.of_str("MANIFEST-000002\n")
+    std.sys.Fs.write_atomic(std.path.join(dir,"CURRENT"),name)?
+    let manifest = std.bytes.Bytes.new()
+    let edits: [u8; 6] = [2,3,3,4,4,7]
+    legacy_test_chunk(mut manifest,1,edits)
+    std.sys.Fs.write_atomic(std.path.join(dir,"MANIFEST-000002"),manifest.view_of())?
+    let data = legacy_test_batch(20,6)
+    legacy_test_put(mut data,2,"{\"count\":17,\"auto\":false,\"hold\":13}",false,true)
+    legacy_test_put(mut data,3,"{\"places\":[0,1,8,48,50],\"events\":[]}",true,true)
+    legacy_test_put(mut data,4,"{\"opacity\":20,\"pinned\":true,\"announcements\":false}",false,true)
+    legacy_test_put(mut data,5,"{\"body\":\"#0a4553\",\"band\":\"#52D2BD\",\"trim\":\"#fff2c7\",\"pattern\":\"tide\",\"finish\":\"pearl\"}",false,true)
+    legacy_test_put(mut data,6,"reduced",true,true)
+    legacy_test_put(mut data,2,"{\"count\":14,\"auto\":true,\"hold\":4}",false,false)
+    legacy_test_chunk(mut db,1,data.view_of())
+    std.sys.Fs.write_atomic(std.path.join(dir,"000003.log"),db.view_of())?
+    let stale = legacy_test_batch(9000,1)
+    legacy_test_put(mut stale,2,"",false,true)
+    let obsolete = std.bytes.Bytes.new()
+    legacy_test_chunk(mut obsolete,1,stale.view_of())
+    std.sys.Fs.write_atomic(std.path.join(dir,"000001.log"),obsolete.view_of())?
+    folder
+}
+
+test "legacy Android imports exact app keys once, leaving the journal intact" {
+    provide { std.sys.MemFs } {
+        let journal = std.bytes.Bytes.new()
+        let folder = legacy_test_fixture(mut journal) ?? ""
+        assert !folder.is_empty()
+        let p = profile_load_from(folder)
+        assert p.book[0] == 17.0 && p.book[1] == 13.0 && p.book[2] == 0.0
+        assert p.enamels == 0x10001 && p.marks[2] == 4 && p.marks[16] == 5
+        assert p.prefs.opacity == 0.2 && p.prefs.pinned && !p.prefs.announce
+        assert p.prefs.finish == 1 && p.prefs.reduced && !p.prefs.custom
+        let log = std.path.join(legacy_root(folder),"app_webview/Default/Local Storage/leveldb/000003.log")
+        let b = std.sys.Fs.read_regular_bounded_nofollow(log,4096) ?? std.bytes.Bytes.new()
+        assert b.len() == journal.len() && stamp(b.view_of()) == stamp(journal.view_of())
+        let fresh = profile_new()
+        fresh.folder = folder.clone()
+        fresh.prefs.muted = true
+        assert profile_store(mut fresh)
+        let q = profile_load_from(folder)
+        assert q.prefs.muted && q.prefs.finish == 0 && !q.prefs.pinned
+        let file = std.path.join(folder,"profile.ub")
+        let invalid: [u8; 2] = [0,1]
+        assert (try std.sys.Fs.write_atomic(file,invalid)).is_ok()
+        assert profile_load_from(folder).book[0] == 1.0
+        assert (std.sys.Fs.read_regular_bounded_nofollow(file,4) ?? std.bytes.Bytes.new()).len() == 2
+    }
+    assert legacy_root("/data/data/com.safirey.underbough/files") == "/data/data/com.safirey.underbough"
+    assert legacy_root("/data/user/0/com.other.a/files").is_empty()
+    assert legacy_root("/data/user/../com.safirey.underbough/files").is_empty()
+    assert legacy_root("/data/user/0/com.safirey.underbough/files/..").is_empty()
+}
+
+test "legacy Android earlier keys and deletions honor sequence numbers" {
+    let db = legacy_empty()
+    let data = legacy_test_batch(45,5)
+    legacy_test_put(mut data,0,"{\"count\":4}",false,true)
+    legacy_test_put(mut data,1,"{\"count\":12,\"meter\":[0,0,0,0,0,0,0,0,0,0,0,620.25]}",false,true)
+    legacy_test_put(mut data,2,"{\"count\":16}",false,true)
+    legacy_test_put(mut data,3,"{\"places\":[51]}",false,true)
+    legacy_test_put(mut data,4,"{\"opacity\":150}",false,true)
+    assert legacy_batch(mut db,data.view_of())
+    let removed = legacy_test_batch(52,1)
+    legacy_test_put(mut removed,2,"",true,true)
+    assert legacy_batch(mut db,removed.view_of())
+    assert legacy_batch(mut db,data.view_of())
+    let p = profile_new()
+    assert legacy_apply(mut p,db)
+    assert p.book[0] == 12.0 && p.book[METRES+11] == 620.25
+    assert p.prefs.opacity == 0.35 && p.enamels == 0
+    assert !(legacy_decode(mut p,2,"{\"count\":18}") ?? false)
+    assert !(legacy_decode(mut p,0,"{\"count\":3}{}") ?? false)
+    assert (legacy_decode(mut p,0,"{\"count\":3,\"enabled\":[true,false,true]}") ?? false)
+    assert p.book[0] == 3.0 && p.book[ENABLED+1] == 0.0
+}
+
+test "legacy Android verifies complete fragmented journal records" {
+    let data = legacy_test_batch(15,2)
+    data.push_byte(1)
+    data.push_byte(1)
+    data.push_byte(0)
+    legacy_test_var(mut data,32760)
+    for i in 0..32760 { data.push_byte(82) }
+    legacy_test_put(mut data,6,"reduced",false,true)
+    let chunks = std.bytes.Bytes.new()
+    legacy_test_chunk(mut chunks,2,data.view_of()[0..32761])
+    legacy_test_chunk(mut chunks,4,data.view_of()[32761..data.len()])
+    let db = legacy_empty()
+    assert legacy_log(mut db,chunks.view_of(),false)
+    assert db.values[6].value == "reduced"
+    let broken = std.bytes.Bytes.into_vec(move chunks)
+    assert !legacy_log(mut db,broken[0..32768],false)
+    broken[100] ^= 128
+    assert !legacy_log(mut db,broken,false)
+}
+
+priv fn legacy_test_block(mut file: std.bytes.Bytes, raw: [u8], packed: bool) -> LegacyBlock {
+    let at = file.len()
+    let tmp = std.bytes.Bytes.new()
+    if packed {
+        legacy_test_var(mut tmp,raw.len())
+        tmp.push_byte(240)
+        tmp.push_byte((raw.len()-1).to_u8())
+    }
+    tmp.push_bytes(raw)
+    let size = tmp.len()
+    tmp.push_byte(if packed { 1 } else { 0 })
+    file.push_bytes(tmp.view_of())
+    file.push_u32_le(legacy_crc(tmp.view_of()))
+    LegacyBlock { at, size }
+}
+
+priv fn legacy_test_table(packed: bool) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    let key = legacy_test_key(6,false,true)
+    let block = std.bytes.Bytes.new()
+    block.push_byte(0)
+    legacy_test_var(mut block,key.len()+8)
+    block.push_byte(8)
+    block.push_bytes(key.view_of())
+    block.push_u64_le((85 << 8) | 1)
+    legacy_test_text(mut block,"reduced",false)
+    // Older entries share the user-key prefix and change only the tag.
+    legacy_test_var(mut block,key.len())
+    block.push_byte(8)
+    block.push_byte(0)
+    block.push_u64_le(82 << 8)
+    block.push_u32_le(0)
+    block.push_u32_le(1)
+    let data = legacy_test_block(mut file,block.view_of(),packed)
+    block.clear()
+    block.push_u32_le(0)
+    block.push_u32_le(1)
+    let meta = legacy_test_block(mut file,block.view_of(),false)
+    block.clear()
+    block.push_byte(0)
+    block.push_byte(1)
+    block.push_byte(2)
+    block.push_byte(95)
+    legacy_test_var(mut block,data.at)
+    legacy_test_var(mut block,data.size)
+    block.push_u32_le(0)
+    block.push_u32_le(1)
+    let index = legacy_test_block(mut file,block.view_of(),false)
+    let footer = file.len()
+    legacy_test_var(mut file,meta.at)
+    legacy_test_var(mut file,meta.size)
+    legacy_test_var(mut file,index.at)
+    legacy_test_var(mut file,index.size)
+    while file.len() < footer+40 { file.push_byte(0) }
+    file.push_u64_le(0xdb4775248b80fb57)
+    std.bytes.Bytes.into_vec(move file)
+}
+
+test "legacy Android reads compressed and uncompressed live table blocks" {
+    for mode in 0..2 {
+        let db = legacy_empty()
+        let table = legacy_test_table(mode == 1)
+        assert legacy_table(mut db,table)
+        assert db.values[6].seq == 85 && db.values[6].value == "reduced"
+        let batch = legacy_test_batch(86,1)
+        legacy_test_put(mut batch,6,"",false,true)
+        assert legacy_batch(mut db,batch.view_of())
+        assert legacy_table(mut db,table) && db.values[6].value.is_empty()
+        table[5] ^= 128
+        assert !legacy_table(mut db,table)
+    }
+    let copy: [u8; 6] = [8,4,65,66,9,2]
+    let text = legacy_snappy(copy)
+    assert text.len() == 8 && text[6] == 65 && text[7] == 66
+    let bad: [u8; 6] = [8,4,65,66,9,9]
+    assert legacy_snappy(bad).is_empty()
+}

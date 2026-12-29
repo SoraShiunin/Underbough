@@ -1,0 +1,118 @@
+/// Underbough for Windows. Without explicit --host or --join options the
+/// program opens no socket. Media can live next to the executable or build.
+namespace underbough
+
+priv fn read_port(text: str) -> i32 {
+    if text.len() == 0 || text.len() > 5 { return 0 }
+    let value = 0
+    for b in std.bytes.of_str(text) {
+        if b < 48 || b > 57 { return 0 }
+        value = value*10 + b.to_i32()-48
+    }
+    value
+}
+
+/// Prefer the resource directory beside a packaged executable, even when
+/// launched by a shortcut whose working directory is somewhere else.
+priv fn desktop_assets() -> str needs { WinHost, std.sys.Fs } {
+    let path = Vec.filled<u16>(32768,0)
+    let length = WinHost.executable(0,mut path,32768)
+    if length > 0 && length < 32768 {
+        let n = length.to_u64()
+        while n > 0 && path[n-1] != 92 && path[n-1] != 47 { n -= 1 }
+        if n > 0 {
+            let buffer = Vec.filled<u8>(n*3,0)
+            let count = WinHost.encode(65001,0,path,n.to_i32(),mut buffer,(n*3).to_i32(),0,0)
+            if count > 0 {
+                let folder = buffer[..count.to_u64()].to_str() ?? ""
+                if !folder.is_empty() {
+                    let root = std.path.join(folder,"assets")
+                    if std.sys.Fs.exists(std.path.join(root,"menu")) ?? false { return root }
+                }
+            }
+        }
+    }
+    if std.sys.Fs.exists("assets/menu") ?? false { "assets" } else { "../assets" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, GLDevice, WinHost, HudGdi, ImageHost, SoundDevice, RoomSocket } {
+        let args = std.os.args()
+        let smoke = false
+        let host = false
+        let address = ""
+        let port = 22471
+        let root = desktop_assets()
+        let i: u64 = 0
+        while i < args.len() {
+            if args[i] == "--smoke" { smoke = true }
+            else if args[i] == "--assets" && i+1 < args.len() {
+                i += 1
+                root = args[i].clone()
+            } else if (args[i] == "--host" || args[i] == "--join") && i+1 < args.len() {
+                host = args[i] == "--host"
+                i += 1
+                address = args[i].clone()
+                if i+1 < args.len() && !args[i+1].starts_with("--") {
+                    i += 1
+                    port = read_port(args[i])
+                }
+            } else {
+                std.sys.Stdio.eprintln("Underbough [--assets path] [--host address [port] | --join address [port]] [--smoke]")
+                return 2
+            }
+            i += 1
+        }
+        if !smoke {
+            let slots: [u32;2] = [0;2]
+            if WinHost.process_ids(mut slots,2) == 1 { let _ = WinHost.release_console() }
+            let _ = WinHost.resolution()
+        }
+        let w = open_window(smoke)
+        if w.hwnd == 0 {
+            std.sys.Stdio.eprintln("Could not open a double-buffered OpenGL window.")
+            return 3
+        }
+        let profile = if smoke { profile_new() } else { profile_load() }
+        let g = game_init(w,profile,root,smoke)
+        if !address.is_empty() && !smoke {
+            g.room = rooms_open(host,address,port,fresh_seed())
+            g.menu.address = address.clone()
+            g.menu.network = true
+            g.menu.room = rooms_status(g.room)
+            ui_enter(mut g.menu,1)
+        }
+        let status: u8 = 0
+        let frame: i32 = 0
+        while poll_window(mut w) {
+            if smoke {
+                w.dt = 1.0/60.0
+                // Exercise the same action dispatch as Enter and Escape.
+                if frame == 1 { w.held[13] = 2 }
+                if frame == 3 { w.held[27] = 2 }
+                if frame == 4 { w.held[13] = 2 }
+            }
+            if !game_frame(mut g,mut w) { break }
+            if smoke {
+                let err = gl_error()
+                let page = if frame == 0 { 0 } else if frame == 3 { 2 } else { 1 }
+                if err != 0 || g.menu.page != page || (frame >= 2 && g.ride.clock[0] <= 0.0) {
+                    std.sys.Stdio.eprintln("Native check failed on frame $frame, GL $err, page ${g.menu.page}")
+                    status = 4
+                }
+                if frame == 2 {
+                    let pixels = gl_read(w.width,w.height)
+                    if pixels.is_empty() || gl_error() != 0 { status = 5 }
+                }
+            }
+            present_window(w)
+            frame += 1
+            if smoke && frame >= 5 { break }
+        }
+        game_close(mut g)
+        close_window(mut w)
+        if smoke && frame != 5 { return 6 }
+        if smoke && status == 0 { std.sys.Stdio.eprintln("Title, ride, pause and resume passed") }
+        status
+    }
+}

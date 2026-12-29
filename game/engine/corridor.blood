@@ -27,7 +27,6 @@ priv fn corridor_base(mut w: [f64], tier: i32) {
 }
 
 @budget(max_heap_allocs: 0)
-@export("ub_corridor")
 pub fn corridor(mut w: [f64], tier: i32) -> i32 {
     if w.len() != 16 || tier < 0 || tier > 2 { return -1 }
     corridor_base(mut w, tier)
@@ -45,7 +44,6 @@ priv fn extend_band(previous: f64, goal: f64, spare: f64, rise: f64, travel: f64
 /// in metres. 19..20 are the fallback contact-shadow fade. The host supplies
 /// spare metres to the end of the last contiguous row in each pair of maps.
 @budget(max_heap_allocs: 0)
-@export("ub_lookahead")
 pub fn lookahead(mut w: [f64], tier: i32, speed: f64, elapsed: f64,
                  near_spare: f64, far_spare: f64) -> i32 {
     if w.len() != 21 || tier < 0 || tier > 2 || !speed.is_finite() || !elapsed.is_finite() { return -1 }

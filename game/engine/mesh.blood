@@ -1,0 +1,320 @@
+/// Metres, +Y up, +Z down the course. Each triangle is a consecutive
+/// group of three T2F_C4F_N3F_V3F vertices. Reuse the buffer across cells.
+namespace underbough
+
+@derive(Copy)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn pt(x: f64, y: f64, z: f64) -> Point {
+    Point { x: x, y: y, z: z }
+}
+
+pub fn plus(a: Point, b: Point) -> Point {
+    pt(a.x+b.x,a.y+b.y,a.z+b.z)
+}
+
+pub fn minus(a: Point, b: Point) -> Point {
+    pt(a.x-b.x,a.y-b.y,a.z-b.z)
+}
+
+pub fn times(p: Point, s: f64) -> Point {
+    pt(p.x*s,p.y*s,p.z*s)
+}
+
+pub fn unit3(p: Point) -> Point {
+    let len = norm3(p.x,p.y,p.z)
+    if len > 0.000000000001 && len.is_finite() { times(p,1.0/len) } else { pt(0.0,1.0,0.0) }
+}
+
+pub fn cross3(a: Point, b: Point) -> Point {
+    pt(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)
+}
+
+pub fn lerp3(a: Point, b: Point, t: f64) -> Point {
+    pt(mix(a.x,b.x,t),mix(a.y,b.y,t),mix(a.z,b.z,t))
+}
+
+priv fn mesh_channel(x: f64) -> u32 {
+    bound(x+0.5,0.0,255.0).to_u32()
+}
+
+pub fn tint(rgb: u32, s: f64) -> u32 {
+    let r = mesh_channel(((rgb >> 16)&255).to_f64()*s)
+    let g = mesh_channel(((rgb >> 8)&255).to_f64()*s)
+    let b = mesh_channel((rgb&255).to_f64()*s)
+    (r << 16) | (g << 8) | b
+}
+
+pub fn blend_rgb(a: u32, b: u32, t: f64) -> u32 {
+    let k = bound(t,0.0,1.0)
+    let r = mesh_channel(mix(((a >> 16)&255).to_f64(),((b >> 16)&255).to_f64(),k))
+    let g = mesh_channel(mix(((a >> 8)&255).to_f64(),((b >> 8)&255).to_f64(),k))
+    let blue = mesh_channel(mix((a&255).to_f64(),(b&255).to_f64(),k))
+    (r << 16) | (g << 8) | blue
+}
+
+// Emit known unit normals directly. Public vert also accepts unscaled
+// gradients supplied by the procedural terrain and foliage builders.
+priv fn mesh_emit(mut v: Vec<f32>, p: Point, n: Point, c: u32, alpha: f64, u: f64, w: f64) {
+    v.push(u.to_f32())
+    v.push(w.to_f32())
+    v.push(((c >> 16)&255).to_f32() * (1.0/255.0))
+    v.push(((c >> 8)&255).to_f32() * (1.0/255.0))
+    v.push((c&255).to_f32() * (1.0/255.0))
+    v.push(alpha.to_f32())
+    v.push(n.x.to_f32())
+    v.push(n.y.to_f32())
+    v.push(n.z.to_f32())
+    v.push(p.x.to_f32())
+    v.push(p.y.to_f32())
+    v.push(p.z.to_f32())
+}
+
+pub fn vert(mut v: Vec<f32>, p: Point, n: Point, c: u32, alpha: f64, u: f64, w: f64) {
+    let n2 = n.x*n.x + n.y*n.y + n.z*n.z
+    let normal = if (n2-1.0).abs() <= 0.000001 { n } else { unit3(n) }
+    mesh_emit(mut v,p,normal,c,bound(alpha,0.0,1.0),u,w)
+}
+
+pub fn tri(mut v: Vec<f32>, a: Point, b: Point, c: Point, color: u32) {
+    let n = unit3(cross3(minus(b,a),minus(c,a)))
+    mesh_emit(mut v,a,n,color,1.0,0.0,0.0)
+    mesh_emit(mut v,b,n,color,1.0,1.0,0.0)
+    mesh_emit(mut v,c,n,color,1.0,0.5,1.0)
+}
+
+pub fn quad(mut v: Vec<f32>, a: Point, b: Point, c: Point, d: Point, color: u32) {
+    let n = unit3(cross3(minus(c,a),minus(d,b)))
+    mesh_emit(mut v,a,n,color,1.0,0.0,0.0)
+    mesh_emit(mut v,b,n,color,1.0,1.0,0.0)
+    mesh_emit(mut v,c,n,color,1.0,1.0,1.0)
+    mesh_emit(mut v,a,n,color,1.0,0.0,0.0)
+    mesh_emit(mut v,c,n,color,1.0,1.0,1.0)
+    mesh_emit(mut v,d,n,color,1.0,0.0,1.0)
+}
+
+/// Open, tapered span for branches and reed joints. Rotate a radial vector
+/// once per edge. A cone emits only its nondegenerate half of each quad.
+/// V is distance in metres. The side normal accounts for the taper.
+pub fn limb(mut v: Vec<f32>, a: Point, b: Point, ra: f64, rb: f64, sides: u64, color: u32) {
+    if sides < 3 || (ra <= 0.0 && rb <= 0.0) { return }
+    let ab = minus(b,a)
+    let len = norm3(ab.x,ab.y,ab.z)
+    if len < 0.0000001 { return }
+    let axis = times(ab,1.0/len)
+    let guide = if axis.z.abs() < 0.92 { pt(0.0,0.0,1.0) } else { pt(1.0,0.0,0.0) }
+    let first = unit3(cross3(axis,guide))
+    let r0 = std.f64.max(0.0,ra)
+    let r1 = std.f64.max(0.0,rb)
+    let taper = r0-r1
+    let gain = 1.0 / (len*len+taper*taper).sqrt()
+    let along = times(axis,taper*gain)
+    let k = len*gain
+    let step = TAU/sides.to_f64()
+    let cs = step.cos()
+    let sn = step.sin()
+    let radial = first
+    let low = plus(a,times(first,r0))
+    let high = plus(b,times(first,r1))
+    let n = plus(times(first,k),along)
+    let u = 0.0
+    for i in 1..=sides {
+        let next = if i == sides { first } else {
+            plus(times(radial,cs),times(cross3(axis,radial),sn))
+        }
+        let base = plus(a,times(next,r0))
+        let top = plus(b,times(next,r1))
+        let tn = plus(times(next,k),along)
+        let end = i.to_f64()/sides.to_f64()
+        if r0 > 0.0 {
+            mesh_emit(mut v,low,n,color,1.0,u,0.0)
+            mesh_emit(mut v,base,tn,color,1.0,end,0.0)
+            mesh_emit(mut v,top,tn,color,1.0,end,len)
+        }
+        if r1 > 0.0 {
+            mesh_emit(mut v,low,n,color,1.0,u,0.0)
+            mesh_emit(mut v,top,tn,color,1.0,end,len)
+            mesh_emit(mut v,high,n,color,1.0,u,len)
+        }
+        radial = next
+        low = base
+        high = top
+        n = tn
+        u = end
+    }
+}
+
+@derive(Copy)
+priv struct MeshSample {
+    priv p: Point
+    priv n: Point
+}
+
+priv fn mesh_sample(c: Point, r: Point, inv: Point, x: f64, z: f64, lat: Point) -> MeshSample {
+    let dx = x*lat.x
+    let dz = z*lat.x
+    let p = pt(c.x+r.x*dx, c.y+r.y*lat.y, c.z+r.z*dz)
+    let n = unit3(pt(inv.x*dx,inv.y*lat.y,inv.z*dz))
+    MeshSample { p: p, n: n }
+}
+
+/// Closed ellipsoid with inverse-scaled normals, a duplicated UV seam
+/// and a single fan around each pole. There are no temporary ring arrays.
+pub fn globe(mut v: Vec<f32>, center: Point, radii: Point, sides: u64, rings: u64, color: u32) {
+    if sides < 3 || rings < 2 { return }
+    let r = pt(radii.x.abs(),radii.y.abs(),radii.z.abs())
+    if r.x <= 0.0 || r.y <= 0.0 || r.z <= 0.0 { return }
+    let inv = pt(1.0/r.x,1.0/r.y,1.0/r.z)
+    let step = TAU/sides.to_f64()
+    let cs = step.cos()
+    let sn = step.sin()
+    let south = pt(0.0,-1.0,0.0)
+    let w = 0.0
+    for j in 1..=rings {
+        let t = j.to_f64()/rings.to_f64()
+        let angle = (t-0.5)*TAU*0.5
+        let north = if j == rings { pt(0.0,1.0,0.0) } else { pt(angle.cos(),angle.sin(),0.0) }
+        let x = 1.0
+        let z = 0.0
+        let u = 0.0
+        let a = mesh_sample(center,r,inv,x,z,south)
+        let d = mesh_sample(center,r,inv,x,z,north)
+        for i in 1..=sides {
+            let nx = if i == sides { 1.0 } else { x*cs + z*sn }
+            let nz = if i == sides { 0.0 } else { z*cs - x*sn }
+            let end = i.to_f64()/sides.to_f64()
+            let b = mesh_sample(center,r,inv,nx,nz,south)
+            let c = mesh_sample(center,r,inv,nx,nz,north)
+            if j > 1 {
+                mesh_emit(mut v,a.p,a.n,color,1.0,u,w)
+                mesh_emit(mut v,b.p,b.n,color,1.0,end,w)
+                mesh_emit(mut v,c.p,c.n,color,1.0,if j == rings { (u+end)*0.5 } else { end },t)
+            }
+            if j < rings {
+                mesh_emit(mut v,a.p,a.n,color,1.0,if j == 1 { (u+end)*0.5 } else { u },w)
+                mesh_emit(mut v,c.p,c.n,color,1.0,end,t)
+                mesh_emit(mut v,d.p,d.n,color,1.0,u,t)
+            }
+            x = nx
+            z = nz
+            u = end
+            a = b
+            d = c
+        }
+        south = north
+        w = t
+    }
+}
+
+/// Rectangular block about its centre. Rotate the X and Z half axes
+/// once about +Y and keep sharp face normals at the creases.
+pub fn slab(mut v: Vec<f32>, center: Point, half_size: Point, yaw: f64, color: u32) {
+    let cs = yaw.cos()
+    let sn = yaw.sin()
+    let x = pt(cs*half_size.x,0.0,-sn*half_size.x)
+    let z = pt(sn*half_size.z,0.0,cs*half_size.z)
+    let rise_by = pt(0.0,2.0*half_size.y,0.0)
+    let low = minus(center,times(rise_by,0.5))
+    let a = minus(minus(low,x),z)
+    let b = minus(plus(low,x),z)
+    let c = plus(plus(low,x),z)
+    let d = plus(minus(low,x),z)
+    let e = plus(a,rise_by)
+    let f = plus(b,rise_by)
+    let g = plus(c,rise_by)
+    let h = plus(d,rise_by)
+    quad(mut v,a,b,c,d,color)
+    quad(mut v,e,h,g,f,color)
+    quad(mut v,a,e,f,b,color)
+    quad(mut v,b,f,g,c,color)
+    quad(mut v,c,g,h,d,color)
+    quad(mut v,d,h,e,a,color)
+}
+
+priv fn mesh_wing(mut v: Vec<f32>, a: Point, b: Point, ridge_p: Point, side: Point, u: f64, color: u32) {
+    let normal = unit3(cross3(minus(side,ridge_p),minus(b,a)))
+    let n = if u > 0.5 { normal } else { times(normal,-1.0) }
+    let accent = tint(color,1.08)
+    let shade = tint(color,0.88)
+    if u > 0.5 {
+        mesh_emit(mut v,a,n,shade,1.0,0.5,0.0)
+        mesh_emit(mut v,side,n,color,1.0,u,0.4)
+        mesh_emit(mut v,ridge_p,n,accent,1.0,0.5,0.4)
+        mesh_emit(mut v,side,n,color,1.0,u,0.4)
+        mesh_emit(mut v,b,n,accent,1.0,0.5,1.0)
+        mesh_emit(mut v,ridge_p,n,accent,1.0,0.5,0.4)
+    } else {
+        mesh_emit(mut v,a,n,shade,1.0,0.5,0.0)
+        mesh_emit(mut v,ridge_p,n,accent,1.0,0.5,0.4)
+        mesh_emit(mut v,side,n,color,1.0,u,0.4)
+        mesh_emit(mut v,side,n,color,1.0,u,0.4)
+        mesh_emit(mut v,ridge_p,n,accent,1.0,0.5,0.4)
+        mesh_emit(mut v,b,n,accent,1.0,0.5,1.0)
+    }
+}
+
+/// A folded leaf or feather. Width is the full span, bend the offset
+/// of the midrib from its chord. Vertical foliage uses a side-on frame.
+pub fn plume(mut v: Vec<f32>, a: Point, b: Point, width: f64, bend: f64, color: u32) {
+    if width <= 0.0 { return }
+    let ab = minus(b,a)
+    if ab.x*ab.x+ab.y*ab.y+ab.z*ab.z < 0.000000000001 { return }
+    let dir = unit3(ab)
+    let up = if dir.y.abs() > 0.998 { pt(0.0,0.0,-1.0) } else { pt(0.0,1.0,0.0) }
+    let wing = unit3(cross3(dir,up))
+    let lift = cross3(wing,dir)
+    let middle = plus(lerp3(a,b,0.4),times(lift,bend))
+    let edge = minus(middle,times(lift,width*0.12))
+    let off = times(wing,width*0.5)
+    mesh_wing(mut v,a,b,middle,plus(edge,off),1.0,color)
+    mesh_wing(mut v,a,b,middle,minus(edge,off),0.0,color)
+}
+
+test "mesh stream layout, normalized gradients and exact colour endpoints" {
+    let v: Vec<f32> = []
+    vert(mut v,pt(5.5,-1.0,12.0),pt(0.0,3.0,4.0),0xff0080,2.0,0.25,0.5)
+    assert v.len() == 12
+    assert v[0] == 0.25 && v[1] == 0.5
+    assert v[2] == 1.0 && v[3] == 0.0 && (v[4]-0.5019608).abs() < 0.00001
+    assert v[5] == 1.0 && v[6] == 0.0 && v[7] == 0.6 && v[8] == 0.8
+    assert v[9] == 5.5 && v[10] == -1.0 && v[11] == 12.0
+    assert tint(0xa04150,2.0) == 0xff82a0
+    assert blend_rgb(0xff8000,0x8000ff,0.5) == 0xc04080
+    assert blend_rgb(0xffff00,0x0000ff,1.2) == 0x0000ff
+}
+
+test "mesh spans have finite unit normals, matching windings and no empty pole triangles" {
+    let v: Vec<f32> = []
+    let origin = pt(0.0,0.0,0.0)
+    let top = pt(0.0,3.0,0.0)
+    limb(mut v,origin,origin,0.25,0.1,8,1)
+    assert v.len() == 0
+    limb(mut v,origin,top,0.35,0.1,8,1)
+    assert v.len() == 16*36
+    assert v[7] > 0.0 && v[0] == 0.0 && v[v.len()-24] == 1.0
+    limb(mut v,top,pt(0.0,3.0,1.0),0.15,0.0,8,2)
+    globe(mut v,top,pt(0.45,0.25,0.15),8,4,3)
+    slab(mut v,origin,pt(0.5,0.2,0.8),0.77,4)
+    plume(mut v,origin,top,0.25,0.1,5)
+    assert v.len() == (16+8+48+12+4)*36
+    for i in 0..v.len()/12 {
+        let j = i*12
+        for k in 0..12 { assert v[j+k].is_finite() }
+        let nx = v[j+6]
+        let ny = v[j+7]
+        let nz = v[j+8]
+        assert (nx*nx+ny*ny+nz*nz-1.0).abs() < 0.00001
+    }
+    for i in 0..v.len()/36 {
+        let j = i*36
+        let a = pt(v[j+9].to_f64(),v[j+10].to_f64(),v[j+11].to_f64())
+        let b = pt(v[j+21].to_f64(),v[j+22].to_f64(),v[j+23].to_f64())
+        let c = pt(v[j+33].to_f64(),v[j+34].to_f64(),v[j+35].to_f64())
+        let n = cross3(minus(b,a),minus(c,a))
+        assert n.x*v[j+6].to_f64()+n.y*v[j+7].to_f64()+n.z*v[j+8].to_f64() > 0.0
+    }
+}

@@ -1,0 +1,8 @@
+/// Windows keeps saves separate from the installation and browser data.
+namespace underbough
+
+pub fn profile_load() -> Profile needs { std.sys.Fs, std.sys.Env } {
+    let .Some(root) = std.sys.Env.var("LOCALAPPDATA") else { return profile_new() }
+    if root.is_empty() { return profile_new() }
+    profile_open_folder(std.path.join(std.path.join(root,"Safirey"),"Underbough"))
+}
