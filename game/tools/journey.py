@@ -74,7 +74,7 @@ def validate(d):
     render = d["render"]
     check(render, "render", maxSiteTriangles=(100, 16000, int), maxSmallTriangles=(80, 6500, int),
           footTolerance=(.02, .75), frameTargetMs=(10, 36), slowMs=(20, 72),
-          recoverySeconds=(1, 30), farLimit=(370, 616), impostors=bool, occlusion=bool, adaptive=bool)
+          recoverySeconds=(1, 30), farLimit=(370, 712), impostors=bool, occlusion=bool, adaptive=bool)
     require(render["frameTargetMs"] < render["slowMs"], "render.slowMs")
     check(d["rewards"], "rewards", discoveries=(1, 3, int), badges=lambda v: isinstance(v, list) and 1 <= len(v) <= 32)
     for i, b in enumerate(d["rewards"]["badges"]):

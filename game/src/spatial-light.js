@@ -36,13 +36,14 @@ globalThis.ubLightQuality=`
     float pixelWidth=max(length(dFdx(wp)),length(dFdy(wp)));
     vec3 pos=lightFrame*(wp-lightCenter)+.5;
     // Stabilise the samples on the world grid while the penumbra at
-    // the boundary travels continuously with the camera over 8.6 metres.
+    // the boundary follows the continuous focus over 10.56 metres.
     vec3 reach=abs(pos-.5+vec3(lightSnap,0.));
     float fade=(1.-smoothstep(.31,.475,max(reach.x,reach.y)))*(1.-smoothstep(.37,.48,reach.z));
     if(fade<=.001)return 1.;
     float slope=1.-abs(dot(n,sun));
     pos.z-=.000082+.00025*slope;
-    pos+=lightFrame*(n*(.58+.86*slope)*52.*shadowStep);
+    // Convert the receiver offset from texels using SUN_SPAN in optics.blood.
+    pos+=local*((.58+.86*slope)*64.*shadowStep);
     float radius=shadowStep*(1.+.82*climateA.y+1.23*smoothstep(.04,.31,pixelWidth));
     vec2 d=vec2(.41,1.08)*radius,ortho=vec2(-d.y,d.x);
     vec3 a=vec3(d,dot(gradient,d)),b=vec3(ortho,dot(gradient,ortho));

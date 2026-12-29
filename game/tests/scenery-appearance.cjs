@@ -91,5 +91,22 @@ check.equal(rear.rearCasters.size,4);check(!rear.crowns.has(-1));
 check(freed.includes(tree)&&freed.includes(floor));
 c.disposeLayer(rear);check.equal(rear.rearCasters.size,0);
 check.equal(freed.filter(h=>h===tree).length,1);
+// A bare trunk still casts into the fallback projection. Release buffers
+// immediately, but retain the trunk description until the taper ends.
+const fallback=c.layer=c.newLayer(makeRoute(3)),trunk={count:9},bank={count:3},wood=[];
+wood.wood=[[[0,0,0],[0,2,0],.4,.2]];
+c.device.mode='software';c.device.renderPass=null;
+fallback.cells.set(-1,bank);
+fallback.prepared={i:-1,ready:{detail:trunk,crowns:wood}};
+c.prepareDetail(fallback,-1,true);
+c.trimCells(fallback,16,0,14,false,true);
+check(freed.includes(bank)&&freed.includes(trunk)&&fallback.crowns.get(-1)===wood);
+check.equal(fallback.rearCasters.get(-1).detail,null);
+c.trimCells(fallback,64,3,17,false,true);
+check.equal(wood.shadowWeight,.5);
+c.trimCells(fallback,80,4,18,false,true);
+check(!fallback.crowns.size&&!fallback.rearCasters.size);
+c.disposeLayer(fallback);
+check.equal(freed.filter(h=>h===trunk).length,1);
 `,ctx);
 console.log('Scenery reveal, distance coverage, foliage ranges, contact shadows and rear caster retirement passed.');

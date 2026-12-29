@@ -48,7 +48,7 @@ function observe(lighting){
   c.enabled=true;
   if(lighting){
     const submit=UBRenderPass.prototype.renderList;
-    c.sun={frames:0,depth:0,travel:0,maxSpeed:0,retained:0};
+    c.sun={frames:0,depth:0,travel:0,maxSpeed:0,retained:0,minLead:1,maxLead:0};
     UBRenderPass.prototype.renderList=function(list,scene){
       if(!scene){
         const {lightCenter,lightFrame}=this.params,data=this.view.gpuView;
@@ -70,6 +70,27 @@ function observe(lighting){
       sun.retained=Math.max(sun.retained,this.layer.rearCasters.size);
       if(sun.frames!==sun.depth||this.device.stats.shadowReused||!this.device.stats.shadowDraws)
         throw Error('Expected one current sun pass per rendered view');
+      if(!this.flight&&!a[5]&&!a[6]&&a[4]>0){
+        const {view:v,params:p}=this.device.renderPass,lead=this.layer.view.lead;
+        if(!(lead>=0&&lead<=1&&v.lead===lead))throw Error('Ride and sun lead diverged');
+        sun.minLead=Math.min(sun.minLead,lead);sun.maxLead=Math.max(sun.maxLead,lead);
+        const frame=p.lightFrame.value,snap=p.lightSnap.value,near=(x,y)=>Math.abs(x-y)<1e-5;
+        for(let j=0;j<2;j++)if(!near(64*Math.hypot(frame[j],frame[j+3],frame[j+6]),1))
+          throw Error('Shadow span changed at speed');
+        // Undo the texel offset using both light axes, each scaled by 1/64.
+        for(let i=0;i<3;i++){
+          const shift=64*64*(frame[3*i]*snap[0]+frame[3*i+1]*snap[1]);
+          if(!near(p.lightCenter.value[i]-shift,this.lastCamera.ball[i]+v.f[i]*(11.5+6*lead)))
+            throw Error('Sun focus left its ball-relative anchor');
+        }
+        if(this.device.grove){
+          const focus=p.shadeFocus.value,at=(i,d=22+6*lead)=>v.eye[i]+v.f[i]*d;
+          for(const [j,i] of [[0,0],[1,2]])
+            if(!near(focus[j]+p.groveTile.value[j],at(i)-v.sun[i]/v.sun[1]*at(1))||
+               !near(focus[j+2]+p.floodTile.value[j],at(i,12)))
+              throw Error('Canopy or wetland focus drifted');
+        }
+      }
     }
     if(c.sample&&!c.pixels){
       const g=world.getContext('webgl2'),w=g.drawingBufferWidth,h=g.drawingBufferHeight;
@@ -164,7 +185,8 @@ async function inspect(browser,url,label){
     if(lighting&&label!=='reference'){
       console.log('Lighting',JSON.stringify(run.sun));
       assert(run.sun.frames>=samples&&run.sun.maxSpeed>24&&run.sun.retained>0&&run.sun.retained<=4,
-        'Use at least 20 frames to cross a streaming boundary at speed');
+        'Use at least 16 frames to cross a streaming boundary at speed');
+      assert(run.sun.maxLead>run.sun.minLead,'Shadow lead did not respond to acceleration');
     }
     const pause=async()=>{await key('Escape',true);await key('Escape',false);await tick();assert.equal(await page.locator('#shell').getAttribute('data-view'),'paused')};
     await pause();

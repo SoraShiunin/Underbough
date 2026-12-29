@@ -125,8 +125,10 @@
     if(!cam.grove?.crowns?.size||cam.inside>.78)return null;
     const sx=cam.sun[0]/cam.sun[1],sz=cam.sun[2]/cam.sun[1],k=SHADE_SIZE/SHADE_SPAN;
     const prior=previous?.layer===cam.grove&&previous.lit===lit?previous:null;
-    const ey=cam.eye[1]+cam.f[1]*22;
-    const x=cam.eye[0]+cam.f[0]*22-sx*ey,z=cam.eye[2]+cam.f[2]*22-sz*ey;
+    // Follow the sun map's advance while keeping wetland reflections close.
+    const ahead=22+6*(cam.lead??0);
+    const ey=cam.eye[1]+cam.f[1]*ahead;
+    const x=cam.eye[0]+cam.f[0]*ahead-sx*ey,z=cam.eye[2]+cam.f[2]*ahead-sz*ey;
     // Transport the previous lattice by the change of sun angle at the local
     // trail height. A steady sun keeps every sample fixed even on a deep run.
     const ax=prior?prior.x-(sx-prior.sx)*ey:0,az=prior?prior.z-(sz-prior.sz)*ey:0;

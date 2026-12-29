@@ -12,7 +12,7 @@ const UBlood=(()=>{
   function create(module){
     const e=new WebAssembly.Instance(module,{}).exports;
     e.__wasm_call_ctors?.();
-    for(const name of ['blood_alloc','blood_free','ub_start','ub_race','ub_contact','ub_signals','ub_steer','ub_view','ub_pack','ub_draws','ub_graph','ub_project','ub_watershed']){
+    for(const name of ['blood_alloc','blood_free','ub_start','ub_race','ub_contact','ub_signals','ub_steer','ub_corridor','ub_lookahead','ub_view','ub_pack','ub_draws','ub_graph','ub_project','ub_watershed']){
       if(typeof e[name]!=='function')throw Error('Missing Underbough engine export '+name);
     }
     const check=status=>{if(status<0)throw RangeError('Rejected Underbough state ('+status+')');return status};
@@ -115,14 +115,19 @@ const UBRender=(()=>{
   const neutral=[0,0,0],white=[1,1,1];
   let active;
   function camera(w,h,c,res){
-    const eye=c.eye||neutral,weather=c.weather;
+    const eye=c.eye||neutral,ball=c.ball;
     const a=view.view();
     a.set(eye,0);a.set(c.target||[0,0,1],3);
     a.set(Array.isArray(c.sun)||ArrayBuffer.isView(c.sun)?c.sun:[-.43,.80,.36],12);
+    // ub_view replaces these input slots with the snapped centre and frame.
+    const ride=Number.isFinite(c.lead)&&ball&&Number.isFinite(ball[0])&&Number.isFinite(ball[1])&&Number.isFinite(ball[2]);
+    const lead=ride?Math.min(1,Math.max(0,c.lead)):0;
+    if(ride){a[33]=ball[0];a[34]=ball[1];a[35]=ball[2]}
+    a[36]=ride?1:0;a[37]=lead;
     check(e.ub_view(view.p,view.n,w,h,c.bank||0,c.seaGrade||0,c.fov||1.02,c.near||.12,c.far||185,res||2048));
     const data=Array.from(a);
     const v=at=>data.slice(at,at+3);
-    active={eye,f:v(3),right:v(6),up:v(9),sun:v(12),fx:data[15],fy:data[16],
+    active={eye,lead,f:v(3),right:v(6),up:v(9),sun:v(12),fx:data[15],fy:data[16],
       near:data[17],far:data[18],sideRadius:data[19],topRadius:data[20],
       planes:[v(21),v(24),v(27),v(30)],gpuView:data};
     return active;
@@ -205,20 +210,33 @@ const UBRender=(()=>{
     return check(e.ub_packets(clips.p,clips.n,input.p,input.n,outIndex.p,outIndex.n,h.count,h.packetSize,
       (frame?1:0)|(m?2:0)|(h.box?4:0)));
   }
-  // Copy the policy out of Wasm once per backend. A retained typed view
-  // would be invalidated by memory growth while streaming the next layer.
-  const corridors=[];
+  // The tier floor is shared. Each layer owns its eased lighting and fade
+  // distances. Copy out of the scratch block before a possible memory.grow.
+  const corridors=[],ahead=block(21);
+  function readCorridor(v,a){
+    v.detail=a[0];v.ground=a[1];v.far=a[2];v.valley=a[3];
+    v.treesIn=a[4];v.treesOut=a[5];v.groundIn=a[6];v.groundOut=a[7];
+    v.cover=a[8];v.horizon=a[9];v.fade=a[10];v.siteIn=a[11];v.siteOut=a[12];
+    v.siteAhead=a[13];v.modelEnd=a[14];v.modelScale=a[15];
+    return v;
+  }
   function corridor(course){
     const tier=course.device.mode==='software'?2:course.worldCoarse||UBlood.small?1:0;
     if(corridors[tier])return corridors[tier];
-    const u=block(16);
-    try{
-      check(e.ub_corridor(u.p,u.n,tier));
-      const [detail,ground,far,valley,treesIn,treesOut,groundIn,groundOut,cover,
-        horizon,fade,siteIn,siteOut,siteAhead,modelEnd,modelScale]=u.view();
-      return corridors[tier]=Object.freeze({detail,ground,far,valley,treesIn,treesOut,
-        groundIn,groundOut,cover,horizon,fade,siteIn,siteOut,siteAhead,modelEnd,modelScale});
-    }finally{u.dispose()}
+    check(e.ub_corridor(ahead.p,16,tier));
+    return corridors[tier]=Object.freeze(readCorridor({tier},ahead.view()));
+  }
+  function lookahead(layer,base,z,speed,clock){
+    const v=layer.view??={lead:0,nearExtra:0,farExtra:0},a=ahead.view();
+    const dt=clock-(layer.viewClock??clock);layer.viewClock=clock;
+    a[16]=v.lead;a[17]=v.nearExtra;a[18]=v.farExtra;
+    const near=(Math.min(layer.detailFront-base.detail,layer.groundFront-base.ground)+1)*SCENE_CHUNK;
+    const far=Math.min((layer.farFront-base.far+1)*SCENE_CHUNK,(layer.valleyFront-base.valley+1)*VALLEY_SECTION);
+    check(e.ub_lookahead(ahead.p,ahead.n,base.tier,speed,dt,near-z,far-z));
+    readCorridor(v,a);
+    v.lead=a[16];v.nearExtra=a[17];v.farExtra=a[18];
+    v.shadeIn=a[19];v.shadeOut=a[20];
+    return v;
   }
   // Crown groups are immutable once a scenery cell is promoted. Only the
   // rear fade changes. Weak keys release the axes with the cell.
@@ -276,5 +294,5 @@ const UBRender=(()=>{
       return dest.bytes().slice();
     }finally{dest.dispose();f.dispose()}
   }
-  return {camera,transform,projectObject,project,bounds,pack,orb,packets,outIndex,corridor,canopy,radiance,noise,plan,batch,Stream};
+  return {camera,transform,projectObject,project,bounds,pack,orb,packets,outIndex,corridor,lookahead,canopy,radiance,noise,plan,batch,Stream};
 })();

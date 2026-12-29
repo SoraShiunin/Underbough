@@ -70,7 +70,7 @@ const U_JOURNEY = {
     "frameTargetMs": 23,
     "slowMs": 38,
     "recoverySeconds": 5,
-    "farLimit": 616,
+    "farLimit": 712,
     "impostors": true,
     "occlusion": true,
     "adaptive": true

@@ -3,11 +3,9 @@
 namespace underbough
 
 /// 0..3 last resident rows, 4..8 detail and ground fades, 9..10 skyline,
-/// 11..15 landmarks and placed models. The host caches one row per tier.
-@budget(max_heap_allocs: 0)
-@export("ub_corridor")
-pub fn corridor(mut w: [f64], tier: i32) -> i32 {
-    if w.len() != 16 || tier < 0 || tier > 2 { return -1 }
+/// 11..15 landmarks and placed models. These are also the minimum reserves
+/// for warming a trailhead or a catch ramp, independent of launch speed.
+priv fn corridor_base(mut w: [f64], tier: i32) {
     let cpu = tier == 2
     let small = tier == 1
     w[0] = if cpu { 10.0 } else if small { 13.0 } else { 15.0 }
@@ -26,6 +24,71 @@ pub fn corridor(mut w: [f64], tier: i32) -> i32 {
     w[13] = w[12]+68.0
     w[14] = if cpu { 184.0 } else if small { 354.0 } else { 424.0 }
     w[15] = if cpu { 1.08 } else if small { 1.14 } else { 1.18 }
+}
+
+@budget(max_heap_allocs: 0)
+@export("ub_corridor")
+pub fn corridor(mut w: [f64], tier: i32) -> i32 {
+    if w.len() != 16 || tier < 0 || tier > 2 { return -1 }
+    corridor_base(mut w, tier)
+    0
+}
+
+// Extend only into finished rows. The far edge coasts on braking, so it
+// still moves forward in world space even if the player releases the gas.
+priv fn extend_band(previous: f64, goal: f64, spare: f64, rise: f64, travel: f64) -> f64 {
+    let next = previous + bound(goal-previous, -0.75*travel, rise)
+    bound(next, 0.0, std.f64.max(0.0, spare))
+}
+
+/// Reusable per-ride state in 16..18: lighting lead and two visible bands
+/// in metres. 19..20 are the fallback contact-shadow fade. The host supplies
+/// spare metres to the end of the last contiguous row in each pair of maps.
+@budget(max_heap_allocs: 0)
+@export("ub_lookahead")
+pub fn lookahead(mut w: [f64], tier: i32, speed: f64, elapsed: f64,
+                 near_spare: f64, far_spare: f64) -> i32 {
+    if w.len() != 21 || tier < 0 || tier > 2 || !speed.is_finite() || !elapsed.is_finite() { return -1 }
+    corridor_base(mut w, tier)
+    let dt = bound(elapsed, 0.0, 0.25)
+    let v = bound(speed, 0.0, TOP_SPEED)
+    let target = bound((v-MIN_SPEED)/(TOP_SPEED-MIN_SPEED), 0.0, 1.0)
+    // Keep sunlight continuous even on a sudden collision. Preparing a
+    // mesh can take longer than steering the light, so its fade has its
+    // own readiness limit, independent of the current shadow projection.
+    let lead = w[16]+bound(target-w[16], -0.48*dt, 0.85*dt)
+    let cpu = tier == 2
+    let small = tier == 1
+    let rows = if cpu { 2.0 } else if small { 4.0 } else { 5.0 }
+    let distant = if cpu { 4.0 } else if small { 6.0 } else { 8.0 }
+    let valley = if cpu { 1.0 } else if small { 2.0 } else { 3.0 }
+    let near = extend_band(w[17], lead*(if cpu { 20.0 } else if small { 44.0 } else { 56.0 }),
+                           near_spare, 16.0*dt, v*dt)
+    let far = extend_band(w[18], lead*(if cpu { 32.0 } else if small { 64.0 } else { 96.0 }),
+                          far_spare, 26.0*dt, v*dt)
+    // Round up the preparation request, never the visible boundary.
+    let extra = (lead*rows).ceil()
+    w[0] += extra
+    w[1] += extra
+    w[2] += (lead*distant).ceil()
+    w[3] += (lead*valley).ceil()
+    w[4] += near*0.72
+    w[5] += near
+    w[6] += near*0.8
+    w[7] += near
+    w[8] += near*0.5
+    w[9] += far
+    w[10] += far*0.22
+    w[11] += near*0.75
+    w[12] += near
+    w[13] += near
+    w[15] *= 1.0+near/w[14]
+    w[14] += near
+    w[16] = lead
+    w[17] = near
+    w[18] = far
+    w[19] = (if cpu { 44.0 } else { 68.0 })+near*0.33
+    w[20] = (if cpu { 75.0 } else { 104.0 })+near*0.6
     0
 }
 
@@ -41,5 +104,32 @@ test "corridor covers every reveal at full speed and keeps hollow seams together
         assert w[9]+106.0+37.0*0.60 < w[3]*48.0+24.0
         assert w[11] < w[12] && w[12]+16.0 < w[13]
         assert w[14]+64.0 < w[2]*16.0
+    }
+}
+
+test "corridor separates speed demand from the visible ready distance" {
+    let base: [f64; 16] = [0.0; 16]
+    for k in 0..3 {
+        let w: [f64; 21] = [0.0; 21]
+        let t = k.to_i32()
+        assert corridor(mut base, t) == 0
+        assert lookahead(mut w, t, MIN_SPEED, 0.1, 0.0, 0.0) == 0
+        for i in 0..16 { assert w[i] == base[i] }
+        for i in 0..8 { assert lookahead(mut w, t, 22.5, 0.1, 0.0, 0.0) == 0 }
+        assert w[16] == 0.5 && w[0] > base[0] && w[2] > base[2]
+        assert w[5] == base[5] && w[9] == base[9]
+        let half = w[0]
+        for i in 0..50 { assert lookahead(mut w, t, TOP_SPEED, 0.1, 100.0, 144.0) == 0 }
+        assert w[16] == 1.0 && w[0] > half && w[5] > base[5] && w[9] > base[9]
+        assert w[5]+TOP_SPEED*0.48 < w[0]*16.0+8.0
+        assert w[7] <= (w[1]-2.0)*16.0-8.0 && w[13] < 540.0
+        assert w[9]+TOP_SPEED*0.60 < w[2]*16.0+8.0
+        assert w[9]+106.0+TOP_SPEED*0.60 < w[3]*48.0+24.0
+        assert w[19] < w[20] && w[20] < w[5]
+        let horizon = w[9]
+        assert lookahead(mut w, t, MIN_SPEED, 0.0, 100.0, 144.0) == 0
+        assert w[16] == 1.0 && w[9] == horizon
+        assert lookahead(mut w, t, MIN_SPEED, 0.1, 100.0, 144.0) == 0
+        assert w[16] < 1.0 && w[9] < horizon && w[9]+MIN_SPEED*0.1 > horizon
     }
 }

@@ -468,11 +468,11 @@ const UWild=(()=>{
     return sites;
   }
 
-  function fringe(key,yaw,reach,horizon,scale){
+  function fringe(key,yaw,reach){
     // Shorten the invisible tail for small leaves and submerged polyps.
     // Large outcrops still get a long approach against a clear skyline.
     const range=key==='swordFern'?67:key==='antler'?84:key==='tables'?Math.min(reach,154):reach*1.10+14;
-    return Math.min(horizon,range*scale*(.985+.045*S(yaw)));
+    return range*(.985+.045*S(yaw));
   }
 
   function draw(course,layer,background=true,through=Infinity){
@@ -484,7 +484,7 @@ const UWild=(()=>{
     const z=eye[2]-off[2],station=Math.floor(z/16),small=software||course.worldCoarse;
     // A cliff can be tens of metres ahead of the cell that owns its foot.
     // Keep an extra margin on both ends, including when flying backwards.
-    const view=UBRender.corridor(course);
+    const view=layer.view||UBRender.corridor(course);
     const horizon=course.flight?(software?170:small?308:368):view.modelEnd,span=Math.ceil(horizon/16)+3;
     const first=station-(course.flight?span:6),last=Math.min(through,station+span);
     // The old levels are independent sculptures. Switching one in close view
@@ -500,7 +500,8 @@ const UWild=(()=>{
         const distance=Math.sqrt(dx*dx+.64*dy*dy+dz*dz);
         // Stagger the outer fringe by each object's permanent yaw. The
         // furthest band fits entirely inside the prepared scenery window.
-        const limit=site.limit??=fringe(key,turn[1],reach,horizon,course.flight?1:view.modelScale);
+        const reachAtRest=site.limit??=fringe(key,turn[1],reach);
+        const limit=Math.min(horizon,reachAtRest*(course.flight?1:view.modelScale));
         if(distance>=limit)continue;
         const h=acquire(course,key,lod);
         let opts=site.instance;

@@ -4,7 +4,7 @@
 namespace underbough
 
 priv const VIEW_SIZE: u64 = 54
-priv const SUN_SPAN: f64 = 52.0
+priv const SUN_SPAN: f64 = 64.0
 priv const SUN_DEPTH: f64 = 176.0
 
 priv fn unit3(mut v: [f64], i: u64) {
@@ -34,8 +34,17 @@ priv fn shadow_grid(mut c: [f64], res: f64) {
     }
     let a: f64 = 0.0
     let b: f64 = 0.0
+    // On entry the centre slots hold the world-space ball and the first
+    // two frame slots hold the ride flag and eased speed. Read them before
+    // writing the projection. No previous frame axis can equal the flag.
+    let riding = c[36] == 1.0 && c[37].is_finite() &&
+        c[33].is_finite() && c[34].is_finite() && c[35].is_finite()
+    // Keep the entire ball inside the 0.31 * 64 m full-strength region.
+    // Moving the focus instead of scaling the map preserves texel spacing.
+    let ahead = if riding { 11.5 + 6.0*bound(c[37], 0.0, 1.0) } else { 15.0 }
     for i in 0..3 {
-        let v = c[i] + c[3+i]*15.0
+        let origin = if riding { c[33+i] } else { c[i] }
+        let v = origin + c[3+i]*ahead
         c[33+i] = v
         a += v*right[i]
         b += v*up[i]
@@ -245,5 +254,31 @@ test "render shadow fade follows the camera across texel boundaries" {
             assert (c[33]-c[52]*SUN_SPAN-x).abs() < 0.0000001
             assert (c[35]+c[53]*SUN_SPAN-x).abs() < 0.0000001
         }
+    }
+}
+
+test "render shadow lead follows the ball without moving the texel lattice" {
+    // A translated ball with a vertical sun makes both light-plane axes
+    // observable. Check the continuous focus and the snapped storage grid.
+    for i in 0..5 {
+        let c: [f64; 54] = [0.0; 54]
+        c[5] = 1.0
+        c[13] = 1.0
+        c[33] = -3.147
+        c[34] = -80.0
+        c[35] = 140.259
+        c[36] = 1.0
+        c[37] = 0.25*i.to_f64()
+        shadow_grid(mut c, 1024.0)
+        let ahead = c[35]+c[53]*SUN_SPAN-140.259
+        assert (ahead-(11.5+1.5*i.to_f64())).abs() < 0.0000001
+        assert ahead+1.0 < 0.31*SUN_SPAN
+        assert (c[33]-c[52]*SUN_SPAN+3.147).abs() < 0.0000001
+        assert c[34] == -80.0
+        let texel = c[35]*1024.0/SUN_SPAN
+        assert texel == texel.floor()
+        // A subsequent non-ride view must never inherit the old ball.
+        shadow_grid(mut c, 1024.0)
+        assert c[33] == 0.0 && c[35] == 15.0
     }
 }

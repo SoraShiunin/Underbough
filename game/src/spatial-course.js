@@ -25,7 +25,8 @@ class SpatialCourse {
     if(previous!==this.stockBall)this.device.dispose(previous);
   }
   newLayer(route,offset=[0,0,0]){
-    return {route,offset,cells:new Map(),details:new Map(),valley:new Map(),distant:new Map(),proxies:new Map(),groundShadows:new Map(),crowns:new Map(),basins:new Map(),basinMeshes:new Map(),detailFront:-Infinity,last:null,
+    return {route,offset,cells:new Map(),details:new Map(),valley:new Map(),distant:new Map(),proxies:new Map(),groundShadows:new Map(),crowns:new Map(),basins:new Map(),basinMeshes:new Map(),last:null,
+      detailFront:-Infinity,groundFront:-Infinity,farFront:-Infinity,valleyFront:-Infinity,
       rearCasters:new Map(),bioRev:route.biome?.rev??0,biomeCells:new Map(),biomeFar:new Map(),biomeVale:new Map(),biomeRepair:null};
   }
   releaseArch(layer){
@@ -123,12 +124,13 @@ class SpatialCourse {
   }
   invalidateChunk(layer,index,retain=false){
     if(layer.prepared?.i===index)this.discardPrepared(layer);
-    if(retain){
-      layer.rearCasters.set(index,{surface:layer.cells.get(index),detail:layer.details.get(index),coverage:1});
-    }else{
-      this.device.dispose(layer.cells.get(index));this.device.dispose(layer.details.get(index));
-      if(layer.crowns.delete(index))layer.shadeRevision=(layer.shadeRevision||0)+1;
-    }
+    // The fallback only samples the projected canopy and trunks. Retain
+    // their small descriptions through the same fade, never their meshes.
+    const cast=retain&&this.device.renderPass;
+    if(retain&&(cast||layer.crowns.has(index)))layer.rearCasters.set(index,{
+      surface:cast?layer.cells.get(index):null,detail:cast?layer.details.get(index):null,coverage:1});
+    if(!cast){this.device.dispose(layer.cells.get(index));this.device.dispose(layer.details.get(index));}
+    if(!retain&&layer.crowns.delete(index))layer.shadeRevision=(layer.shadeRevision||0)+1;
     layer.cells.delete(index);layer.details.delete(index);
     this.device.dispose(layer.groundShadows.get(index));layer.groundShadows.delete(index);
     layer.biomeCells.delete(index);
@@ -148,6 +150,9 @@ class SpatialCourse {
     this.prepareLower(drop);
     const old=this.layer;
     this.layer=this.lower;this.lower=null;
+    // Carry the current sunlight aim across the landing. The catch ramp
+    // keeps its own (initially short) scenery fades and resident meshes.
+    this.layer.view.lead=old.view?.lead??0;
     // A tall viewport can still see the arch on touchdown. Transfer only
     // the one or two wall-bearing buffers until the lens has passed them.
     const handles=[];
@@ -190,7 +195,7 @@ class SpatialCourse {
   }
   discardBiomeRepair(layer){
     if(!layer.biomeRepair)return;
-    for(const entry of layer.biomeRepair.ready)for(const h of entry.handles)this.device.dispose(h);
+    this.disposeLayer(layer.biomeRepair.next);
     layer.biomeRepair=null;
   }
   farBiomePair(i,route){
@@ -230,9 +235,8 @@ class SpatialCourse {
     if(job?.ready)for(const h of job.ready)this.device.dispose(h);
     layer[key]=null;
   }
-  // Keep exactly one unseen pair and one unseen ridge. Only the normal
-  // stream boundary makes them visible. A late frame finishes the pending
-  // iterator rather than starting the same mesh again.
+  // At most one unseen pair and one unseen ridge. A change of speed or a
+  // late frame can promote a job without restarting its mesh or fade.
   backdrop(layer,key,i,finish){
     let job=layer[key];
     if(job&&job.i!==i){this.discardBackdrop(layer,key);job=null;}
@@ -250,22 +254,68 @@ class SpatialCourse {
     job.ready.at(-1).readyClock=this.sceneClock??0;
     return job.ready;
   }
+  addSurface(layer,i){
+    const route=layer.route,surface=new UMesh(1024);
+    surface.small=this.device.mode==='software'||this.worldCoarse;
+    uTrailChunk(surface,i);
+    uPropsChunk(surface,i,route.seed,'contacts');
+    if(Number.isFinite(route.limit)&&Math.floor(route.limit/SCENE_CHUNK)===i)this.finishGate(surface,route.limit);
+    layer.cells.set(i,this.device.upload(surface));
+    if(route.biome)layer.biomeCells.set(i,this.biomeStamp(route,i));
+  }
+  addBackdrop(layer,i,vale){
+    if(vale){
+      layer.valley.set(i,this.backdrop(layer,'nextValley',i,true)[0]);
+      if(layer.route.biome)layer.biomeVale.set(i,this.biomeStamp(layer.route,i,VALLEY_SECTION));
+    }else{
+      const [surface,trees]=this.backdrop(layer,'nextFar',i,true);
+      layer.distant.set(i,surface);layer.proxies.set(i,trees);
+      if(layer.route.biome)layer.biomeFar.set(i,this.biomeStamp(layer.route,i));
+    }
+  }
   prepareAhead(layer,z,travel){
-    const cell=Math.floor(z/SCENE_CHUNK)+1,section=Math.floor(z/VALLEY_SECTION)+1;
-    const limit=layer.route.limit??Infinity,needValley=section*VALLEY_SECTION<=limit;
-    if(cell*SCENE_CHUNK>limit)return;
-    if(layer.prepared?.ready&&layer.nextFar?.ready&&(!needValley||layer.nextValley?.ready))return;
-    const view=UBRender.corridor(this),near=layer.detailFront+1;
-    // At 37 m/s a slow display can have fewer idle frames than there are
-    // slices. Allow a second slice only when the first took under 0.7 ms.
-    const deadline=travel>1.45&&typeof performance!=='undefined'?performance.now()+.7:0;
+    const cell=Math.floor(z/SCENE_CHUNK),section=Math.floor(z/VALLEY_SECTION);
+    const limit=layer.route.limit??Infinity,needValley=(section+1)*VALLEY_SECTION<=limit;
+    if((cell+1)*SCENE_CHUNK>limit)return;
+    const base=UBRender.corridor(this),v=layer.view||base;
+    const ground=cell+v.ground,near=cell+v.detail,far=cell+v.far,vale=section+v.valley;
+    const growing=layer.groundFront<ground||layer.detailFront<near||layer.farFront<far||
+      (needValley&&layer.valleyFront<vale);
+    if(!growing&&layer.prepared?.ready&&layer.nextFar?.ready&&(!needValley||layer.nextValley?.ready))return;
+    // Allow a second cheap slice on acceleration or a slow display. The
+    // first upload (possibly a terrain/tree pair) always ends the frame.
+    const fast=growing||travel>1.45;
+    const timed=fast&&typeof performance!=='undefined',deadline=timed?performance.now()+.7:0;
     withRoute(layer.route,()=>{
       for(let n=0;n<2;n++){
-        if(!layer.prepared?.ready&&layer.cells.has(near)&&!layer.details.has(near))this.prepareDetail(layer,near,false);
-        else if(!layer.nextFar?.ready)this.backdrop(layer,'nextFar',cell+view.far,false);
-        else if(needValley&&!layer.nextValley?.ready)this.backdrop(layer,'nextValley',section+view.valley,false);
-        else break;
-        if(!deadline||performance.now()>=deadline)break;
+        // The nearest deadline is the first point at which the ball would
+        // consume a minimum reserve. Prioritise that over optional distance.
+        const g=layer.groundFront<ground?layer.groundFront-base.ground:Infinity;
+        const d=(layer.detailFront<near||!layer.prepared?.ready)&&layer.cells.has(layer.detailFront+1)?
+          layer.detailFront-base.detail:Infinity;
+        const f=layer.farFront<far||!layer.nextFar?.ready?layer.farFront-base.far:Infinity;
+        const r=needValley&&(layer.valleyFront<vale||!layer.nextValley?.ready)?
+          (layer.valleyFront-base.valley+1)*VALLEY_SECTION/SCENE_CHUNK-1:Infinity;
+        const due=Math.min(g,d,f,r);
+        if(due===Infinity)break;
+        if(due===g){this.addSurface(layer,layer.groundFront+1);layer.groundFront++;break;}
+        if(due===d){
+          const i=layer.detailFront+1;
+          if(!layer.prepared?.ready)this.prepareDetail(layer,i,false);
+          if(layer.prepared?.ready){
+            if(i<=near){this.prepareDetail(layer,i,true);layer.detailFront=i;}
+            break;
+          }
+        }else{
+          const ridge=due===r,key=ridge?'nextValley':'nextFar',field=ridge?'valleyFront':'farFront';
+          const i=layer[field]+1;
+          if(!layer[key]?.ready)this.backdrop(layer,key,i,false);
+          if(layer[key]?.ready){
+            if(i<=(ridge?vale:far)){this.addBackdrop(layer,i,ridge);layer[field]=i;}
+            break;
+          }
+        }
+        if(!fast||(timed&&performance.now()>=deadline))break;
       }
     });
   }
@@ -275,42 +325,53 @@ class SpatialCourse {
     if(layer.bioRev!==plan.rev){
       this.discardPrepared(layer);this.discardBiomeRepair(layer);layer.bioRev=plan.rev;layer.last=null;
       this.discardBackdrop(layer,'nextFar');this.discardBackdrop(layer,'nextValley');
-      for(const i of layer.cells.keys()){
-        if(layer.biomeCells.get(i)!==this.biomeStamp(route,i))this.invalidateChunk(layer,i);
-      }
       const todo=[];
-      for(const [kind,items,last] of [['far',layer.distant,layer.biomeFar],['vale',layer.valley,layer.biomeVale]]){
-        for(const [i] of items){
+      for(const [kind,items,last] of [['near',layer.cells,layer.biomeCells],
+          ['far',layer.distant,layer.biomeFar],['vale',layer.valley,layer.biomeVale]]){
+        for(const i of items.keys()){
           const stamp=this.biomeStamp(route,i,kind==='vale'?VALLEY_SECTION:SCENE_CHUNK);
-          if(last.get(i)!==stamp)todo.push({kind,i,stamp});
+          if(last.get(i)!==stamp)todo.push({kind,i});
         }
       }
-      if(todo.length)layer.biomeRepair={todo,ready:[]};
+      if(todo.length)layer.biomeRepair={todo,next:this.newLayer(route,layer.offset)};
     }
     const p=layer.biomeRepair;if(!p)return false;
-    // Replace distant geometry atomically. No dark/empty band while a new
-    // forest's proxies are baking. Preload costs are spread across frames.
-    for(let n=0;n<3&&p.todo.length;n++){
-      const e=p.todo.shift(),has=(e.kind==='far'?layer.distant:layer.valley).has(e.i);
-      if(!has)continue;
-      e.handles=e.kind==='far'?this.farBiomePair(e.i,route):[this.uploadScenery(uValleySection(e.i,route.seed,this.device))];
-      p.ready.push(e);
+    // At speed even the high-detail ground may already cross an upcoming
+    // unlock. Keep the existing surface, trees and shadows in service until
+    // all changed rows agree on the new banks. Reuse normal cell builders.
+    const {todo,next}=p;
+    for(let n=0;n<2&&todo.length;n++){
+      const {kind,i}=todo.shift();
+      if(kind==='near'){
+        if(!layer.cells.has(i))continue;
+        this.addSurface(next,i);
+        if(layer.details.has(i))this.prepareDetail(next,i,true);
+        break;
+      }
+      if((kind==='far'?layer.distant:layer.valley).has(i))this.addBackdrop(next,i,kind==='vale');
     }
-    if(p.todo.length)return true;
-    for(const {kind,i,stamp,handles} of p.ready){
-      const map=kind==='far'?layer.distant:layer.valley,cached=kind==='far'?layer.biomeFar:layer.biomeVale;
-      if(!map.has(i)){for(const h of handles)this.device.dispose(h);continue;}
-      this.device.dispose(map.get(i));map.set(i,handles[0]);cached.set(i,stamp);
-      if(kind==='far'){this.device.dispose(layer.proxies.get(i));layer.proxies.set(i,handles[1]);}
-      // A replacement is already visible in its old cell; don't briefly
-      // erase its whole silhouette by starting the first-generation fade over.
-      const last=handles.at(-1);last.readyClock=(this.sceneClock??0)-1;
+    if(todo.length)return true;
+    // Exchange ownership so disposal handles both superseded meshes and
+    // replacements passed by the rider while the revision was cooking.
+    for(const keys of [['cells','biomeCells','basins','basinMeshes'],
+        ['details','crowns','groundShadows'],['proxies','distant','biomeFar'],['valley','biomeVale']]){
+      const group=keys[0];
+      for(const [i,h] of next[group]){
+        if(!layer[group].has(i))continue;
+        if(group!=='cells')h.readyClock=layer[group].get(i).readyClock;
+        for(const key of keys){
+          const a=layer[key],b=next[key],old=a.get(i);
+          if(b.has(i))a.set(i,b.get(i));else a.delete(i);
+          if(old!==undefined)b.set(i,old);else b.delete(i);
+        }
+      }
     }
-    p.ready.length=0;layer.biomeRepair=null;return false;
+    layer.shadeRevision=(layer.shadeRevision||0)+1;
+    this.discardBiomeRepair(layer);return false;
   }
   // Prepare the next scenery section in the gaps between terrain uploads.
   // The pending mesh is invisible: it joins the exact same cell, stamp and
-  // fade path as a synchronous build. No lookahead past one section.
+  // fade path as a synchronous build. Only one job per map is in flight.
   *detailSteps(route,i){
     // Painted contact patches are only for renderers without a light map.
     // Do not generate, upload or blend them under real shadow casters.
@@ -361,13 +422,13 @@ class SpatialCourse {
     }
     const {crowns,shade,detail}=job.ready;
     layer.prepared=null;
-    if(crowns.length||crowns.breakers){layer.crowns.set(i,crowns);layer.shadeRevision=(layer.shadeRevision||0)+1;}
+    if(crowns.length||crowns.wood?.length||crowns.wetFeet?.length||crowns.breakers){layer.crowns.set(i,crowns);layer.shadeRevision=(layer.shadeRevision||0)+1;}
     if(shade)layer.groundShadows.set(i,shade);
     detail.readyClock=this.sceneClock;
     layer.details.set(i,detail);
   }
   trimCells(layer,z,first,last,pending,changed){
-    const keepRear=this.device.renderPass&&layer===this.layer&&!pending&&!this.flight;
+    const keepRear=layer===this.layer&&!pending&&!this.flight;
     if(changed)for(const i of layer.cells.keys()){
       if(i<first||i>last)this.invalidateChunk(layer,i,
         keepRear&&i<first&&i>=first-REAR_CAST_CELLS&&layer.details.has(i));
@@ -387,14 +448,15 @@ class SpatialCourse {
   }
   streamAround(layer,z,pending=false,speed=0){
     const current=Math.floor(z/SCENE_CHUNK),first=Math.max(-1,current-1);
-    const software=this.device.mode==='software';
-    // Near terrain stays detailed beyond the highest visible tree LOD blend.
-    // Far cells are geometry, not an opacity mask, and cost half the terrain
-    // triangles per metre even before accounting for the low-poly trees.
-    const view=UBRender.corridor(this),last=current+view.ground,farLast=current+view.far;
-    const detailLast=layer.detailFront=Math.min(last,Math.max(layer.detailFront,current+view.detail));
-    const section=Math.floor(z/VALLEY_SECTION);
-    const token=[first,last,detailLast,section,pending,layer.route.biome?.rev??0].join(':');
+    // A row boundary can demand only the old minimum. Extra rows are
+    // promoted in quiet frames and keep their absolute index on braking.
+    const base=UBRender.corridor(this),section=Math.floor(z/VALLEY_SECTION);
+    const last=layer.groundFront=Math.max(layer.groundFront,current+base.ground);
+    const detailLast=layer.detailFront=Math.max(layer.detailFront,current+base.detail);
+    const farLast=layer.farFront=Math.max(layer.farFront,current+base.far);
+    const valleyLast=layer.valleyFront=Math.max(layer.valleyFront,section+base.valley);
+    UBRender.lookahead(layer,base,z,pending?0:speed,this.sceneClock??0);
+    const token=[current,section,pending,layer.route.biome?.rev??0].join(':');
     this.trimCells(layer,z,first,last,pending,layer.last!==token);
     if(layer.last===token)return;
     const route=layer.route;
@@ -409,21 +471,13 @@ class SpatialCourse {
       for(let i=first;i<=last;i++){
         if(layer.cells.has(i))continue;
         if(!terrainBudget--){unfinished=true;break;}
-        const surface=new UMesh(1024);
-        surface.small=software||this.worldCoarse;
-        uTrailChunk(surface,i);
-        uPropsChunk(surface,i,route.seed,'contacts');
-        if(Number.isFinite(route.limit)&&Math.floor(route.limit/SCENE_CHUNK)===i)this.finishGate(surface,route.limit);
-        layer.cells.set(i,this.device.upload(surface));
-        if(route.biome)layer.biomeCells.set(i,this.biomeStamp(route,i));wroteTerrain=true;
+        this.addSurface(layer,i);wroteTerrain=true;
       }
       let distantBudget=pending?5:3;
       for(let i=first;i<=farLast;i++){
         if(layer.distant.has(i))continue;
         if(!distantBudget--){unfinished=true;break;}
-        const [surface,trees]=this.backdrop(layer,'nextFar',i,true);
-        layer.distant.set(i,surface);layer.proxies.set(i,trees);
-        if(route.biome)layer.biomeFar.set(i,this.biomeStamp(route,i));
+        this.addBackdrop(layer,i,false);
       }
       for(const [i,h] of layer.distant)if(i<first||i>farLast){
         this.device.dispose(h);this.device.dispose(layer.proxies.get(i));
@@ -444,12 +498,11 @@ class SpatialCourse {
       }
       const valleyKeys=new Set();
       let farBudget=pending?2:1;
-      for(let k=section-1;k<=section+view.valley;k++){
+      for(let k=section-1;k<=valleyLast;k++){
         valleyKeys.add(k);
         if(!layer.valley.has(k)){
           if(farBudget<=0){unfinished=true;continue;}
-          layer.valley.set(k,this.backdrop(layer,'nextValley',k,true)[0]);
-          if(route.biome)layer.biomeVale.set(k,this.biomeStamp(route,k,VALLEY_SECTION));farBudget--;
+          this.addBackdrop(layer,k,true);farBudget--;
         }
       }
       for(const [key,h] of layer.valley){
@@ -694,14 +747,14 @@ class SpatialCourse {
   }
 
 
-  drawDetail(h,opts){
+  drawDetail(h,opts,view){
     if(!h?.count)return;
     const d=this.device;
     if(h.understory==null){d.draw(h,opts);return;}
     // A detail cell holds the large trees first, then its small plants. Split
     // the range only on the approach so the trees never share a grass fade.
     const delta=Math.abs(d.cam.eye[2]-opts.offset[2]-h.understoryZ);
-    const end=UBRender.corridor(this).cover;
+    const end=(view||UBRender.corridor(this)).cover;
     const amount=1-smooth(end*.67,end,delta);
     if(amount===1){d.draw(h,opts);return;}
     if(h.understory)d.draw(h,{...opts,count:h.understory});
@@ -716,14 +769,14 @@ class SpatialCourse {
     if(this.flight)return this.flight.renderLayer(layer,{background,through,opening});
     const d=this.device,cell=Math.floor(z/SCENE_CHUNK),first=Math.max(-1,cell-1),software=d.mode==='software';
     const offset=layer.offset,eye=d.cam.eye[2]-offset[2],opts={offset};
+    const view=layer.view||UBRender.corridor(this);
     if(background&&d.renderPass&&layer===this.layer)for(const {surface,detail,coverage} of layer.rearCasters.values()){
       const cast={offset,coverage,casterOnly:true,matched:true};
-      d.draw(surface,cast);
-      this.drawDetail(detail,cast);
+      if(surface)d.draw(surface,cast);
+      this.drawDetail(detail,cast,view);
     }
     const far=background?this.farThrough(layer,z):first-1;
     const solo=this.explore?.active,level=solo?this.fidelity??1:1;
-    const view=UBRender.corridor(this);
     const fringe=solo?Math.min(view.horizon,U_JOURNEY.render.farLimit)*(.49+.51*level):view.horizon;
     const fringeStart=fringe-view.fade;
     const complete=Math.min(through,this.readyThrough(layer,z));
@@ -763,18 +816,18 @@ class SpatialCourse {
       const high=i<=complete&&layer.details.get(i),low=background&&layer.proxies.get(i);
       if(!high&&!low)continue;
       const distance=(i+.5)*SCENE_CHUNK-eye;
-      // Travel through a fixed transition band in either direction. A section
-      // arriving early stays out of sight until its turn, even at a low speed.
+      // Extra sections stay out of sight until the continuous fade catches
+      // them. Near and distant trees share complementary coverage.
       const close=background?1-smooth(view.treesIn*(.64+.36*level),view.treesOut*(.72+.28*level),distance):1;
       const blend=high&&close>0?close*this.appearance(high,SCENERY_APPEAR):0;
       if(low&&blend<1){
         const distant=this.appearance(low,BACKGROUND_APPEAR)*(1-smooth(fringeStart,fringe,distance));
         weight(low,(blend-1)*distant*vista);
       }
-      if(blend*vista>0)this.drawDetail(high,blend*vista===1?opts:{offset,coverage:blend*vista});
+      if(blend*vista>0)this.drawDetail(high,blend*vista===1?opts:{offset,coverage:blend*vista},view);
       const shadow=!d.renderPass&&layer.groundShadows.get(i);
       if(shadow&&background&&blend>0){
-        const alpha=blend*(1-smooth(software?44:68,software?75:104,distance));
+        const alpha=blend*(1-smooth(view.shadeIn??(software?44:68),view.shadeOut??(software?75:104),distance));
         if(alpha>0)d.draw(shadow,{offset,shadow:true,opacity:(.38+.14*opening)*alpha*vista});
       }
     }
@@ -797,7 +850,7 @@ class SpatialCourse {
     const flight=this.flight;
     if(!flight&&drop)this.prepareLower(drop);
     else if(!flight){
-      this.updateCamera(s,dt);this.streamAround(layer,s.z,false,s.speed);
+      this.updateCamera(s,dt);this.streamAround(layer,s.z,false,menu?0:s.speed);
       if(preview)this.prepareLower(preview);else if(this.lower)this.discardLower();
     }
     const light=weather??trailAtmosphere(0,distance,layer.route.seed,false,menu,this.reducedMotion);
@@ -836,7 +889,7 @@ class SpatialCourse {
     const fx=flight?(flight.previewing?null:flight.course.explore?.fx):this.explore?.active?this.explore.fx:null;
     if(fx&&!menu)fx.shade(light,camera,!drop&&s.hop<.15);
     device.begin(w,h,{eye:camera.eye,target:camera.target,fov:camera.fov,bank:camera.bank,near:flight?.036:.09,seaGrade,
-      riding:!menu&&!flight&&dt>0,
+      ball:camera.ball,lead:!menu&&!flight?(layer.view?.lead??0):undefined,riding:!menu&&!flight&&dt>0,
       far:1140,rain:wet,time:this.reducedMotion?0:this.clock,sun:light.keyDir||this.sun,inside,opening:light.opening,clouds:light.clouds,grove,weather:light});
     if(menu&&device.cam){
       // Project the sphere's apparent centre, including the slight perspective

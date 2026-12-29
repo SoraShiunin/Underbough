@@ -155,8 +155,8 @@ class BiomePlan {
   schedule(at,primary){
     const mark=UBlood.e.ub_mark(at,BIOME_PREFETCH);
     const order=this.book.order(this.seed,primary),current=this.epochs[this.epoch(mark-.001)].order;
-    // Keep already-visible regions immutable, and discard only future recipes.
-    // 48 m alignment keeps valley cells whole; detail buffers are shorter than the prefetch horizon.
+    // 48 m alignment keeps valley cells whole. The renderer can already
+    // have detailed rows beyond the mark and replaces them together.
     this.epochs=this.epochs.filter(e=>e.start<mark);
     if(order.length!==1||current.length!==1||order[0]!==current[0])this.epochs.push({start:mark,order});
     this.samples.clear();this.rev++;return mark;
