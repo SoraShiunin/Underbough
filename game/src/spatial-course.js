@@ -3,7 +3,6 @@
 // Adjacent cells share their boundary samples. Distant detail changes use
 // complementary coverage and solid depth, well beyond the playable area.
 const SCENERY_APPEAR=.48, BACKGROUND_APPEAR=.60, TRAIL_BITS=64;
-const FAR_CELLS_AHEAD=33,VALLEY_SECTIONS_AHEAD=13;
 // Low, rearward sunlight can project a tree well past the end of its cell.
 // Keep four retired cells for light only, fading over the last two.
 const REAR_CAST_CELLS=4;
@@ -110,8 +109,10 @@ class SpatialCourse {
     return i-1;
   }
   canStart(z=0){
-    const detail=this.device.mode==='software'?7:9,at=Math.floor(z/SCENE_CHUNK),v=Math.floor(z/VALLEY_SECTION);
-    return this.readyThrough(this.layer,z)>=at+detail&&this.farThrough(this.layer,z)>=at+31&&this.layer.valley.has(v+10);
+    const view=UBRender.corridor(this),at=Math.floor(z/SCENE_CHUNK),v=Math.floor(z/VALLEY_SECTION);
+    // Allow only the last, still invisible row to finish after launching.
+    return this.readyThrough(this.layer,z)>=at+view.detail-1&&this.farThrough(this.layer,z)>=at+view.far-1&&
+      this.layer.cells.has(at+view.ground-1)&&this.layer.valley.has(v+view.valley-1);
   }
   discardLower(){this.disposeLayer(this.lower);this.lower=null;}
   releaseRearCaster(layer,i){
@@ -254,15 +255,15 @@ class SpatialCourse {
     const limit=layer.route.limit??Infinity,needValley=section*VALLEY_SECTION<=limit;
     if(cell*SCENE_CHUNK>limit)return;
     if(layer.prepared?.ready&&layer.nextFar?.ready&&(!needValley||layer.nextValley?.ready))return;
-    const near=layer.detailFront+1;
+    const view=UBRender.corridor(this),near=layer.detailFront+1;
     // At 37 m/s a slow display can have fewer idle frames than there are
     // slices. Allow a second slice only when the first took under 0.7 ms.
     const deadline=travel>1.45&&typeof performance!=='undefined'?performance.now()+.7:0;
     withRoute(layer.route,()=>{
       for(let n=0;n<2;n++){
         if(!layer.prepared?.ready&&layer.cells.has(near)&&!layer.details.has(near))this.prepareDetail(layer,near,false);
-        else if(!layer.nextFar?.ready)this.backdrop(layer,'nextFar',cell+FAR_CELLS_AHEAD,false);
-        else if(needValley&&!layer.nextValley?.ready)this.backdrop(layer,'nextValley',section+VALLEY_SECTIONS_AHEAD,false);
+        else if(!layer.nextFar?.ready)this.backdrop(layer,'nextFar',cell+view.far,false);
+        else if(needValley&&!layer.nextValley?.ready)this.backdrop(layer,'nextValley',section+view.valley,false);
         else break;
         if(!deadline||performance.now()>=deadline)break;
       }
@@ -390,9 +391,8 @@ class SpatialCourse {
     // Near terrain stays detailed beyond the highest visible tree LOD blend.
     // Far cells are geometry, not an opacity mask, and cost half the terrain
     // triangles per metre even before accounting for the low-poly trees.
-    const ahead=software?12:14,last=current+ahead;
-    const farLast=current+FAR_CELLS_AHEAD,detailAhead=software?8:10;
-    const detailLast=layer.detailFront=Math.min(last,Math.max(layer.detailFront,current+detailAhead));
+    const view=UBRender.corridor(this),last=current+view.ground,farLast=current+view.far;
+    const detailLast=layer.detailFront=Math.min(last,Math.max(layer.detailFront,current+view.detail));
     const section=Math.floor(z/VALLEY_SECTION);
     const token=[first,last,detailLast,section,pending,layer.route.biome?.rev??0].join(':');
     this.trimCells(layer,z,first,last,pending,layer.last!==token);
@@ -444,7 +444,7 @@ class SpatialCourse {
       }
       const valleyKeys=new Set();
       let farBudget=pending?2:1;
-      for(let k=section-1;k<=section+VALLEY_SECTIONS_AHEAD;k++){
+      for(let k=section-1;k<=section+view.valley;k++){
         valleyKeys.add(k);
         if(!layer.valley.has(k)){
           if(farBudget<=0){unfinished=true;continue;}
@@ -701,7 +701,7 @@ class SpatialCourse {
     // A detail cell holds the large trees first, then its small plants. Split
     // the range only on the approach so the trees never share a grass fade.
     const delta=Math.abs(d.cam.eye[2]-opts.offset[2]-h.understoryZ);
-    const end=d.mode==='software'?68:this.worldCoarse?92:118;
+    const end=UBRender.corridor(this).cover;
     const amount=1-smooth(end*.67,end,delta);
     if(amount===1){d.draw(h,opts);return;}
     if(h.understory)d.draw(h,{...opts,count:h.understory});
@@ -723,7 +723,9 @@ class SpatialCourse {
     }
     const far=background?this.farThrough(layer,z):first-1;
     const solo=this.explore?.active,level=solo?this.fidelity??1:1;
-    const fringe=solo?U_JOURNEY.render.farLimit*(.49+.51*level):516;
+    const view=UBRender.corridor(this);
+    const fringe=solo?Math.min(view.horizon,U_JOURNEY.render.farLimit)*(.49+.51*level):view.horizon;
+    const fringeStart=fringe-view.fade;
     const complete=Math.min(through,this.readyThrough(layer,z));
     // Preserve the contiguous near corridor on cold starts and frame stalls.
     // Once it is complete, the last terrain rows can lead the foliage queue.
@@ -742,7 +744,7 @@ class SpatialCourse {
         let after=i+1;
         while(after<end&&!uTrailSafeSeam(after))after++;
         const distance=(after-.5)*SCENE_CHUNK-eye;
-        const dense=background?1-smooth(software?113:146,software?165:200,distance):1;
+        const dense=background?1-smooth(view.groundIn,view.groundOut,distance):1;
         for(;i<after;i++){
           const low=layer.distant.get(i);
           if(low&&dense<1){
@@ -753,7 +755,7 @@ class SpatialCourse {
       }
       for(let i=end;i<=far;i++){
         const distance=(i+.5)*SCENE_CHUNK-eye;
-        weight(layer.distant.get(i),1-smooth(fringe-70,fringe,distance));
+        weight(layer.distant.get(i),1-smooth(fringeStart,fringe,distance));
       }
     });
     const limit=background?Math.max(far,complete):complete;
@@ -763,10 +765,10 @@ class SpatialCourse {
       const distance=(i+.5)*SCENE_CHUNK-eye;
       // Travel through a fixed transition band in either direction. A section
       // arriving early stays out of sight until its turn, even at a low speed.
-      const close=background?1-smooth((software?73:102)*(.64+.36*level),(software?117:151)*(.72+.28*level),distance):1;
+      const close=background?1-smooth(view.treesIn*(.64+.36*level),view.treesOut*(.72+.28*level),distance):1;
       const blend=high&&close>0?close*this.appearance(high,SCENERY_APPEAR):0;
       if(low&&blend<1){
-        const distant=this.appearance(low,BACKGROUND_APPEAR)*(1-smooth(fringe-70,fringe,distance));
+        const distant=this.appearance(low,BACKGROUND_APPEAR)*(1-smooth(fringeStart,fringe,distance));
         weight(low,(blend-1)*distant*vista);
       }
       if(blend*vista>0)this.drawDetail(high,blend*vista===1?opts:{offset,coverage:blend*vista});

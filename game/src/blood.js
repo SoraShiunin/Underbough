@@ -205,6 +205,21 @@ const UBRender=(()=>{
     return check(e.ub_packets(clips.p,clips.n,input.p,input.n,outIndex.p,outIndex.n,h.count,h.packetSize,
       (frame?1:0)|(m?2:0)|(h.box?4:0)));
   }
+  // Copy the policy out of Wasm once per backend. A retained typed view
+  // would be invalidated by memory growth while streaming the next layer.
+  const corridors=[];
+  function corridor(course){
+    const tier=course.device.mode==='software'?2:course.worldCoarse||UBlood.small?1:0;
+    if(corridors[tier])return corridors[tier];
+    const u=block(16);
+    try{
+      check(e.ub_corridor(u.p,u.n,tier));
+      const [detail,ground,far,valley,treesIn,treesOut,groundIn,groundOut,cover,
+        horizon,fade,siteIn,siteOut,siteAhead,modelEnd,modelScale]=u.view();
+      return corridors[tier]=Object.freeze({detail,ground,far,valley,treesIn,treesOut,
+        groundIn,groundOut,cover,horizon,fade,siteIn,siteOut,siteAhead,modelEnd,modelScale});
+    }finally{u.dispose()}
+  }
   // Crown groups are immutable once a scenery cell is promoted. Only the
   // rear fade changes. Weak keys release the axes with the cell.
   const crownAxes=new WeakMap(),crowns=new Stream(Float64Array),canopyPixels=new Stream(Uint8Array);
@@ -261,5 +276,5 @@ const UBRender=(()=>{
       return dest.bytes().slice();
     }finally{dest.dispose();f.dispose()}
   }
-  return {camera,transform,projectObject,project,bounds,pack,orb,packets,outIndex,canopy,radiance,noise,plan,batch,Stream};
+  return {camera,transform,projectObject,project,bounds,pack,orb,packets,outIndex,corridor,canopy,radiance,noise,plan,batch,Stream};
 })();

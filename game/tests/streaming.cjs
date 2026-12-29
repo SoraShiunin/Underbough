@@ -55,9 +55,10 @@ vm.runInContext(`
     check(!draws.includes(staged),'no partially generated cell may be drawn');
     for(let i=0;i<52;i++)course.streamAround(current,0,false,37);
     check(course.canStart(),'a complete visible corridor enables the run');
-    check(current.cells.size===(mode==='software'?14:16),'bounded high-detail terrain');
-    check(current.distant.size===35&&current.proxies.size===35,'coarse world extends 544m');
-    check(current.details.size===(mode==='software'?10:12),'bounded high detail window');
+    const [ground,detail,far,valley]=mode==='software'?[16,12,37,16]:[21,17,45,19];
+    check(current.cells.size===ground,'bounded high-detail terrain');
+    check(current.distant.size===far&&current.proxies.size===far,'distant ground and trees share a horizon');
+    check(current.details.size===detail,'bounded high detail window');
     const patch=current.details.get(2);
     current.details.delete(2);draws.length=0;
     course.drawLayer(current);
@@ -69,17 +70,17 @@ vm.runInContext(`
     for(let i=1;i<=3600;i++){
       const z=37*i/60,cell=Math.floor(z/16);
       course.streamAround(current,z,false,i%60<30?37:30);
-      for(let j=cell-1;j<=cell+32;j++)check(current.distant.has(j),'continuous coarse terrain at 37 m/s');
+      for(let j=cell-1;j<=cell+far-2;j++)check(current.distant.has(j),'continuous coarse terrain at 37 m/s');
       check(Math.min(...current.cells.keys())===cell-1,'retire all cells beyond the camera buffer');
       check(course.canStart(z),'high and low LODs stay contiguous at top speed');
-      check(current.cells.size<=16&&current.details.size<=12&&current.valley.size<=15&&current.distant.size<=35&&current.proxies.size<=35,'bounded active render maps');
+      check(current.cells.size<=ground&&current.details.size<=detail&&current.valley.size<=valley&&current.distant.size<=far&&current.proxies.size<=far,'bounded active render maps');
       check(Math.min(...current.distant.keys())===cell-1,'rear LOD disposal');
     }
     const drop={lower:makeRoute(2,1),below:[0,-10,0],velocity:[0,-12,28]};
     const upperHandles=new Set(living);
     for(let i=0;i<35;i++)course.prepareLower(drop);
     const lower=course.lower;
-    check(lower.cells.size===(mode==='software'?14:16)&&lower.details.size===(mode==='software'?10:12)&&lower.distant.size===35&&lower.valley.size===15,'prewarm near and far catch ramp views');
+    check(lower.cells.size===ground&&lower.details.size===detail&&lower.distant.size===far&&lower.valley.size===valley,'prewarm near and far catch ramp views');
     course.drawLayer(lower,{background:false,through:1});
     check(draws.includes(lower.cells.get(1))&&!draws.includes(lower.cells.get(2)),'mask downstream lower terrain while above the catch ramp');
     course.enterLower(drop,{z:12,x:1,impact:19},132);

@@ -1,0 +1,45 @@
+/// Forward cells are 16 m long. Valley sections are 48 m. The buffers
+/// stay full while braking so a change of speed cannot move a seam.
+namespace underbough
+
+/// 0..3 last resident rows, 4..8 detail and ground fades, 9..10 skyline,
+/// 11..15 landmarks and placed models. The host caches one row per tier.
+@budget(max_heap_allocs: 0)
+@export("ub_corridor")
+pub fn corridor(mut w: [f64], tier: i32) -> i32 {
+    if w.len() != 16 || tier < 0 || tier > 2 { return -1 }
+    let cpu = tier == 2
+    let small = tier == 1
+    w[0] = if cpu { 10.0 } else if small { 13.0 } else { 15.0 }
+    w[1] = w[0]+4.0
+    w[2] = if cpu { 35.0 } else if small { 39.0 } else { 43.0 }
+    w[3] = if cpu { 14.0 } else if small { 16.0 } else { 17.0 }
+    w[4] = if cpu { 86.0 } else if small { 118.0 } else { 132.0 }
+    w[5] = if cpu { 136.0 } else if small { 176.0 } else { 200.0 }
+    w[6] = if cpu { 128.0 } else if small { 164.0 } else { 182.0 }
+    w[7] = if cpu { 180.0 } else if small { 224.0 } else { 252.0 }
+    w[8] = if cpu { 78.0 } else if small { 110.0 } else { 144.0 }
+    w[9] = if cpu { 520.0 } else if small { 560.0 } else { 616.0 }
+    w[10] = if cpu { 84.0 } else if small { 92.0 } else { 100.0 }
+    w[11] = if cpu { 241.0 } else if small { 260.0 } else { 276.0 }
+    w[12] = if cpu { 324.0 } else if small { 356.0 } else { 380.0 }
+    w[13] = w[12]+68.0
+    w[14] = if cpu { 184.0 } else if small { 354.0 } else { 424.0 }
+    w[15] = if cpu { 1.08 } else if small { 1.14 } else { 1.18 }
+    0
+}
+
+test "corridor covers every reveal at full speed and keeps hollow seams together" {
+    let w: [f64; 16] = [0.0; 16]
+    for k in 0..3 {
+        assert corridor(mut w, k.to_i32()) == 0
+        // Row centres lead the front edge by half a cell at promotion.
+        // A fresh object can finish revealing before its distance blend.
+        assert w[4] < w[5] && w[5]+37.0*0.48 < w[0]*16.0+8.0
+        assert w[6] < w[7] && w[7] <= (w[1]-2.0)*16.0-8.0
+        assert w[9]+37.0*0.60 < w[2]*16.0+8.0
+        assert w[9]+106.0+37.0*0.60 < w[3]*48.0+24.0
+        assert w[11] < w[12] && w[12]+16.0 < w[13]
+        assert w[14]+64.0 < w[2]*16.0
+    }
+}

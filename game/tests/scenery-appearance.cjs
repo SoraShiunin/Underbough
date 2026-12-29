@@ -35,12 +35,23 @@ check.equal(get('coarse').length,0);check.equal(get('ridge').length,1);check.equ
 at(4.10);check.equal(detail.readyClock,3);check(!c.visualTransition,'no second reveal once mature');
 // Approach, turn around and reapproach an already loaded section without
 // touching its clock. Both directions must select the same sample weights.
-for(const dist of [95,117,73,95]){
-  c.device.cam.eye[2]=-8-dist;
-  at(4.10);
-  const close=1-smooth(73,117,dist);
-  const strength=id=>get(id).length?Math.abs(get(id)[0].coverage??1):0;
-  check.equal(strength('near'),close);check.equal(strength('coarse'),1-close);
+const strength=id=>get(id).length?Math.abs(get(id)[0].coverage??1):0;
+for(const [mode,coarse,start,end,horizon] of [
+  ['webgl2',false,132,200,616],['webgl2',true,118,176,560],['software',false,86,136,520]
+]){
+  c.device.mode=mode;c.worldCoarse=coarse;
+  const half=(start+end)/2;
+  for(const dist of [half,end,start,half]){
+    c.device.cam.eye[2]=-8-dist;
+    at(4.10);
+    const close=1-smooth(start,end,dist);
+    check.equal(strength('near'),close);check.equal(strength('coarse'),1-close);
+  }
+  c.device.cam.eye[2]=8-horizon;at(4.10);
+  check.equal(strength('distant'),0,'distant models start invisible');
+  c.device.cam.eye[2]+=36;at(4.10);
+  check(strength('distant')>0&&strength('distant')<1,'soft approach beyond the old skyline');
+  check.equal(strength('far-road'),strength('distant'),'coarse terrain and trees share a fade');
 }
 const plant={id:'plants',count:39,understory:21,understoryZ:0};
 c.device.cam.eye[2]=-56;draws.length=0;c.drawDetail(plant,{offset:layer.offset});

@@ -18,7 +18,15 @@ The camera can pass the end of one 16 m cell before it passes the cliff or arch 
 
 Redwood at the title has no progression plan. Its scenery stamp matches a single-biome Redwood ride so an identical forest is never drawn twice. The title and a freshly prepared ride settle the reveal clocks of their existing rows before presenting the first frame. Rows streamed during travel still use their own clocks.
 
-A placed sculpture uses a single resolution throughout the approach. For other scenery, `SpatialCourse.drawLayer` gradually exchanges the distant trees for detailed ones between 151 and 102 metres from the eye on WebGL. Ground cover has its own range, as do the contact shadows. In a fully prepared corridor the ground changes resolution between 200 and 146 metres. The cells around each hollow change together. Software rendering uses shorter ranges.
+A placed sculpture uses a single resolution throughout the approach. [Blood](engine/corridor.blood) keeps extra scenery ready beyond each fade. A 16 m cell boundary promotes one row. The next terrain and tree pair and the next 48 m valley section can already be in progress. Braking leaves the prepared rows in place.
+
+| Rendering path | Detailed scenery ready | Trail surface ready | Distant terrain and trees ready | Valley ready | Tree blend | Ground blend |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard WebGL | 240 m | 304 m | 688 m | 816 m | 200 to 132 m | 252 to 182 m |
+| Touch or constrained WebGL | 208 m | 272 m | 624 m | 768 m | 176 to 118 m | 224 to 164 m |
+| Software | 160 m | 224 m | 560 m | 672 m | 136 to 86 m | 180 to 128 m |
+
+The first four distances give the minimum prepared length ahead of the rider in a settled stream. Blend distances use the eye at full fidelity. The outer skyline fades over 100, 92 or 84 m respectively. The Workshop's `render.farLimit` controls the Endless horizon up to each device's cap. Adaptive rendering can shorten visible ranges without discarding prepared cells. Small plants and landmarks have separate fades. All cells around a hollow change ground resolution together.
 
 The sign of a draw's `coverage` selects which end of a deterministic per-pixel sequence to use. For two versions of the ground, weights `w` and `w-1` give every pixel to exactly one version. A separate silhouette first blends against the scene. After 82% strength, the renderer gradually gives its pixels opaque depth and blends only the remainder. The shadow pass receives the original weight once. The Blood WebGL2 depth passes skip texture and coverage tests for fully solid draws that have no cutouts. Both paths use the same vertex motion.
 

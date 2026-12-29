@@ -214,7 +214,8 @@ const USites=(()=>{
     if(!r.expedition)return;
     const cache=layer.landmarks??=new Map();
     const flight=course.flight,lo=Math.max(0,Math.floor((z-(flight?310:90))/ROUTE_SECTION));
-    const hi=Math.floor((z+378)/ROUTE_SECTION);
+    const ahead=flight?378:UBRender.corridor(course).siteAhead;
+    const hi=Math.floor((z+ahead)/ROUTE_SECTION);
     for(const [k,e] of cache)if(k<lo||k>hi){release(d,e);cache.delete(k)}
     withRoute(r,()=>{
       for(let k=lo;k<=hi;k++){
@@ -229,9 +230,10 @@ const USites=(()=>{
   }
   function draw(course,layer){
     const d=course.device,offset=layer.offset;
+    const view=UBRender.corridor(course);
     for(const {q,handle,veil} of layer.landmarks.values()){
       const dist=Math.abs(q.z+offset[2]-d.cam.eye[2]);
-      const a=1-smooth(241,324,dist);
+      const a=1-smooth(course.flight?241:view.siteIn,course.flight?324:view.siteOut,dist);
       if(a<=0)continue;
       d.draw(handle,{offset,coverage:a});
       if(veil&&dist<114)d.draw(veil,{offset,opacity:.43*(1-smooth(72,113,dist))});
