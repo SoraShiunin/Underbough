@@ -1,0 +1,224 @@
+/// Rider data is local to one layer. The expedition and competition rules
+/// share the same state layout but deliberately differ in precision and forces.
+namespace underbough
+
+priv const RIDER: u64 = 24
+priv const Z: u64 = 0
+priv const X: u64 = 1
+priv const SPEED: u64 = 2
+priv const HOP: u64 = 3
+priv const UP: u64 = 4
+priv const TIME: u64 = 5
+priv const COMPLETE: u64 = 6
+priv const LIMIT: u64 = 7
+priv const LEAVES: u64 = 8
+priv const ROLL: u64 = 9
+priv const VX: u64 = 10
+priv const DRAG: u64 = 11
+priv const SIGNALS: u64 = 12
+priv const SLIP: u64 = 13
+priv const CHOICE: u64 = 14
+priv const FORK: u64 = 15
+priv const SURGE: u64 = 16
+priv const AIR_TIME: u64 = 17
+priv const BOUNCE: u64 = 18
+priv const CLEAN: u64 = 19
+priv const EXPLORE: u64 = 20
+priv const IN_FLIGHT: u64 = 21
+priv const FLIGHT_DELTA: u64 = 22
+priv const REBOUND: u64 = 23
+
+priv fn signal(mut s: [f64], flag: i32) {
+    s[SIGNALS] = (s[SIGNALS].to_i32() | flag).to_f64()
+}
+
+priv fn finite(x: f64, fallback: f64) -> f64 {
+    if x.is_finite() { x } else { fallback }
+}
+
+priv fn narrow(x: f64) -> f64 {
+    x.to_f32().to_f64()
+}
+
+/// Start, restart or rebase a single rider after entering a hollow.
+/// Competition saves rely on f32 controls and f32 working velocities.
+@export("ub_start")
+pub fn start(mut s: [f64], explore: i32, z: f64, x: f64, vx: f64,
+             speed: f64, limit: f64, roll: f64) -> i32 {
+    if s.len() != RIDER || (explore != 0 && explore != 1) { return -1 }
+    for i in 0..RIDER { s[i] = 0.0 }
+    s[Z] = std.f64.max(0.0, finite(z, 0.0))
+    if limit.is_finite() && limit > s[Z] && explore == 0 { s[LIMIT] = limit }
+    s[FORK] = -1.0
+    s[EXPLORE] = explore.to_f64()
+    if explore == 1 {
+        s[X] = bound(finite(x, 0.0), -EDGE, EDGE)
+        s[VX] = finite(vx, 0.0)
+        s[SPEED] = bound(finite(speed, MIN_SPEED), MIN_SPEED, TOP_SPEED)
+        s[ROLL] = finite(roll, 0.0)
+    } else {
+        s[X] = narrow(bound(finite(narrow(x), 0.0), -EDGE, EDGE))
+        s[VX] = bound(finite(narrow(vx), 0.0), -8.0, 8.0)
+        s[SPEED] = bound(finite(narrow(speed), 17.0), MIN_SPEED, TOP_SPEED)
+        s[ROLL] = finite(narrow(roll), 0.0)
+    }
+    0
+}
+
+@export("ub_signals")
+pub fn drain(mut s: [f64]) -> i32 {
+    if s.len() != RIDER { return -1 }
+    let bits = s[SIGNALS].to_i32()
+    s[SIGNALS] = 0.0
+    bits
+}
+
+priv fn airborne(s: [f64]) -> bool {
+    s[HOP] > 0.0 || s[UP] > 0.0
+}
+
+priv fn lift(mut s: [f64], v: f64) {
+    s[UP] = v
+    s[BOUNCE] = 0.0
+    s[AIR_TIME] = 0.0
+}
+
+priv fn contact(mut s: [f64], kind: i32, spring: f64, dirt: f64, water: f64) {
+    if s[COMPLETE] != 0.0 || airborne(s) { return }
+    if s[EXPLORE] != 0.0 {
+        if kind == 1 { lift(mut s, (1.7 + s[SPEED] * 0.131) * spring) }
+        if kind == 3 {
+            s[LEAVES] += 1.0
+            s[DRAG] = std.f64.max(s[DRAG], 0.75 + dirt * 2.7)
+            s[SLIP] = std.f64.max(s[SLIP], 0.26)
+        }
+        if kind == 4 {
+            s[DRAG] = std.f64.max(s[DRAG], 0.4 + water * 0.74)
+            s[SLIP] = 0.93
+        }
+        if kind == 5 { s[DRAG] = std.f64.max(s[DRAG], 3.8) }
+    } else {
+        if kind == 1 {
+            let v: f32 = 1.7 + s[SPEED].to_f32() * 0.131
+            s[UP] = v.to_f64()
+        }
+        if kind == 3 {
+            s[LEAVES] += 1.0
+            s[DRAG] = std.f64.max(s[DRAG], narrow(0.65))
+        }
+        if kind == 4 { s[DRAG] = std.f64.max(s[DRAG], narrow(0.4)) }
+        if kind == 5 { s[DRAG] = std.f64.max(s[DRAG], 4.0) }
+    }
+}
+
+@export("ub_contact")
+pub fn hit(mut s: [f64], kind: i32, spring: f64, dirt: f64, water: f64) -> i32 {
+    if s.len() != RIDER || !spring.is_finite() || !dirt.is_finite() || !water.is_finite() { return -1 }
+    contact(mut s, kind, spring, dirt, water)
+    0
+}
+
+priv fn bounded32(x: f32, a: f32, b: f32) -> f32 {
+    std.f32.min(b, std.f32.max(a, x))
+}
+
+priv fn stick(v: f32) -> f32 {
+    if v.is_finite() { bounded32(v, -1.0, 1.0) } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn race_slice(mut s: [f64], dt: f32, steer: f32, gas: f32) {
+    let edge: f32 = 4.65
+    let x = s[X].to_f32()
+    let vx = s[VX].to_f32()
+    let speed = s[SPEED].to_f32()
+    let air = airborne(s)
+    let drag: f32 = if air { 0.0 } else { std.f32.max(x.abs() - 3.9, 0.0) * 2.2 }
+    let wanted: f32 = if gas >= 0.0 { 19.0 + 18.0 * gas } else { 19.0 + 11.0 * gas }
+    let goal = bounded32(wanted - drag - s[DRAG].to_f32(), 8.0, 37.0)
+    let change: f32 = if speed < goal { 8.5 } else { 14.0 }
+    speed += bounded32(goal - speed, -change * dt, change * dt)
+    s[SPEED] = speed.to_f64()
+    s[DRAG] = std.f32.max(0.0, s[DRAG].to_f32() - dt * 3.5).to_f64()
+    let response: f32 = if air { 4.0 } else { 8.0 }
+    let wanted_x = steer * (3.4 + speed * 0.075)
+    vx += (wanted_x - vx) * response * dt
+    x = bounded32(x + vx * dt, -edge, edge)
+    if (x == edge && vx > 0.0) || (x == -edge && vx < 0.0) { vx = 0.0 }
+    s[X] = x.to_f64()
+    s[VX] = vx.to_f64()
+    if air {
+        let height = s[HOP].to_f32() + (s[UP].to_f32() * dt - 6.9 * dt * dt)
+        s[HOP] = height.to_f64()
+        s[UP] = (s[UP].to_f32() - 13.8 * dt).to_f64()
+        if height <= 0.0 {
+            s[HOP] = 0.0
+            s[UP] = 0.0
+            signal(mut s, 1)
+        }
+    }
+    let travel = (speed * dt).to_f64()
+    let actual = if s[LIMIT] > 0.0 { std.f64.min(travel, s[LIMIT] - s[Z]) } else { travel }
+    s[TIME] = (s[TIME].to_f32() + dt * (actual / travel).to_f32()).to_f64()
+    s[Z] += actual
+    let angle = s[ROLL].to_f32() + speed * dt / 0.52
+    s[ROLL] = (angle % std.f32.TAU).to_f64()
+    if s[LIMIT] > 0.0 && s[Z] >= s[LIMIT] {
+        s[COMPLETE] = 1.0
+        signal(mut s, 2)
+    }
+}
+
+priv fn run_race(mut s: [f64], dt: f32, axis: f32, gas: f32) {
+    if !dt.is_finite() || dt <= 0.0 { return }
+    let left = std.f32.min(dt, 0.25)
+    let steer = stick(axis)
+    let throttle = stick(gas)
+    while left > 0.0 && s[COMPLETE] == 0.0 {
+        let slice = std.f32.min(left, 1.0 / 120.0)
+        race_slice(mut s, slice, steer, throttle)
+        left -= slice
+    }
+}
+
+@export("ub_race")
+pub fn race(mut s: [f64], dt: f32, axis: f32, gas: f32) -> i32 {
+    if s.len() != RIDER || s[EXPLORE] != 0.0 { return -1 }
+    run_race(mut s, dt, axis, gas)
+    0
+}
+
+@export("ub_steer")
+pub fn steering(x: f64, curve: f64, speed: f64, hop: f64) -> f64 {
+    let drift = if hop > 0.0 { 0.0 } else { bound(-curve * speed * speed * 0.010, -0.23, 0.23) }
+    bound(x + drift, -1.0, 1.0)
+}
+
+test "race reaches an exact endpoint once" {
+    let s: [f64; 24] = [0.0; 24]
+    assert start(mut s, 0, 0.0, 0.0, 0.0, 8.0, 1100.0, 0.0) == 0
+    for _ in 0..190 { run_race(mut s, 0.25, 0.0, 1.0) }
+    assert s[Z] == 1100.0 && s[COMPLETE] == 1.0
+    assert drain(mut s) == 2 && drain(mut s) == 0
+    let t = s[TIME]
+    run_race(mut s, 0.25, 1.0, 1.0)
+    assert t == s[TIME] && t > 30.0 && t < 33.0
+}
+
+test "race edges launch landing invalid input and reset" {
+    let s: [f64; 24] = [0.0; 24]
+    assert start(mut s, 0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0) == 0
+    run_race(mut s, std.f32.NAN, 1.0, 1.0)
+    assert s[Z] == 0.0
+    for _ in 0..10 { run_race(mut s, 0.25, 2.0, -2.0) }
+    assert s[X] == narrow(EDGE) && s[VX] == 0.0 && s[SPEED] == MIN_SPEED
+    contact(mut s, 1, 1.0, 0.0, 0.0)
+    contact(mut s, 3, 1.0, 0.0, 0.0)
+    assert s[LEAVES] == 0.0
+    for _ in 0..5 { run_race(mut s, 0.25, 0.0, -1.0) }
+    assert s[HOP] == 0.0 && drain(mut s) == 1
+    assert start(mut s, 0, 9.0, 1.3, -1.7, 22.0, 209.0, 0.4) == 0
+    assert s[Z] == 9.0 && s[TIME] == 0.0 && s[SPEED] == 22.0
+    let short: [f64; 2] = [0.0; 2]
+    assert race(mut short, 0.25, 0.0, 0.0) == -1
+}

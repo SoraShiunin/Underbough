@@ -1,0 +1,71 @@
+/* Journey controls live in the existing glass and field-guide surfaces. */
+#ride-reel{width:auto;padding-inline:14px;gap:7px;border-radius:28px;font-size:.95rem}
+#journey-notice{color:var(--warm);max-width:100%;text-wrap:balance}
+#journal-open{margin-left:auto;height:39px;font-size:.96rem;gap:.44em}
+#journal-open svg{width:1.16em;height:1.16em}
+#biome-dialog #dismiss-biomes{margin-left:0}
+:is(#ride-view,#fc-shot,#fc-place,#db-biome,#db-style){
+  border-radius:5px;border:1px solid var(--edge);background-color:#0f2422bd;
+  color:var(--paper);padding:7px 10px;max-width:100%;min-height:39px;font-size:.94rem
+}
+:is(#ride-view,#fc-shot,#fc-place,#db-biome,#db-style) option{background:var(--base);color:var(--text)}
+:is(#ride-view,#fc-shot,#fc-place,#db-biome,#db-style):focus-visible{outline:2px solid var(--warm);outline-offset:3px}
+#ride-view{max-width:47%;flex-shrink:0}
+#fc-places{display:grid;gap:6px;margin-bottom:12px}
+#fc-place{width:100%;padding-inline:6px}
+#fc-reel{display:flex;position:absolute;align-items:center;gap:7px;bottom:calc(var(--gb) + 60px);
+  left:50%;transform:translateX(-50%);padding:5px 8px;pointer-events:auto;
+  width:min(440px,93vw);touch-action:none}
+#fc-panel{z-index:3;overflow-y:auto;overscroll-behavior:contain}
+#fc-reel button{width:53px;height:36px;font-variant-numeric:tabular-nums;font-size:.9rem}
+#fc-shot{flex-shrink:0;min-height:36px;padding:4px 5px}
+#fc-seek{flex:1;min-width:42px;width:100%;accent-color:var(--gold);cursor:ew-resize;height:34px}
+#freecam[data-ready=false] #fc-reel{display:none}
+#db-materials{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  color:var(--warm);font-size:.92rem;margin:0 0 12px}
+#discovery-book{width:min(640px,95vw);max-height:91dvh}
+#discovery-book::backdrop{background:linear-gradient(125deg,#091c1afa,#0c211bfa 65%,#102318fa)}
+#db-scroll{padding:10px var(--gutter) 29px;overflow:auto;overscroll-behavior:contain;touch-action:pan-y}
+#discovery-book :is(p,ol,ul){margin:0;padding:0;list-style:none}
+.db-index,#discovery-book li,.db-find{display:flex;align-items:center;gap:14px}
+.db-index{justify-content:space-between;padding:8px 0 14px;flex-wrap:wrap}
+#db-biome{font:500 1.24rem var(--serif);color:var(--gold);background:transparent;
+  margin-left:-8px;padding:5px 9px 5px 4px;min-height:44px;border-color:transparent}
+#db-biome:hover{border-color:var(--edge)}
+#db-count,#db-hidden,#db-earn,#db-notes,#db-sky{font-size:.91rem;color:var(--soft)}
+#discovery-book #db-notes{margin-bottom:20px;max-width:55ch}
+#db-sites li{padding-block:11px;border-block-start:1px solid var(--edge);font-size:1.08rem}
+#discovery-book small{font-size:.83rem;color:var(--soft);font-variant-numeric:tabular-nums}
+#db-sites small:first-child{width:1.5em}
+#discovery-book li[data-seen=true] small{color:var(--gold)}
+#discovery-book li small:last-child{margin-left:auto;white-space:nowrap}
+#discovery-book li span{flex:1;line-height:1.15}
+#discovery-book h3{margin:0;color:var(--paper);font:500 1.24rem/1.26 var(--serif)}
+.db-find{padding-block:21px 10px;border-block-start:1px solid var(--edge)}
+#db-swatch{flex:0 0 48px;aspect-ratio:1;border-radius:50%;
+  background:radial-gradient(ellipse at 33% 21%,#fff9,#fff0 22%),
+    radial-gradient(ellipse at 44% 34%,#fff1 5%,#0001 44%,#0007 70%,#000b),
+    linear-gradient(155deg,var(--c0) 37%,var(--c2) 38% 41%,var(--c1) 42% 59%,var(--c2) 60% 62%,var(--c0) 63%);
+  box-shadow:inset 1px 2px 6px #fff3,0 7px 13px #0005}
+#discovery-book #db-sky{margin:6px 0 28px;color:var(--warm)}
+#db-badges{display:grid;grid-template-columns:repeat(2,1fr);column-gap:23px}
+#db-badges li{padding:14px 0;border-bottom:1px solid var(--edge);align-items:flex-start}
+#db-badges em{display:block;color:var(--soft);margin-top:5px;font:500 .84rem/1.2 var(--sans)}
+#discovery-book #db-hidden{margin-top:18px}
+@media(max-width:620px){
+  #ride-reel{gap:0;padding:0;width:42px;font-size:0}
+  #db-badges{grid-template-columns:1fr}
+  .db-index{gap:4px}
+  #db-biome{font-size:1.1rem}
+  #db-count{font-size:.82rem}
+  #db-sites li{gap:6px;font-size:1rem}
+  #journal-open{font-size:.92rem}
+  #journal-open svg{display:none}
+  #fc-reel{width:92vw;bottom:calc(var(--gb) + 59px)}
+  #freecam:has(#fc-reel:not([hidden])) :is(#fc-stick,#fc-vertical){bottom:calc(var(--gb) + 120px)}
+}
+@media(max-height:500px){
+  #fc-reel{width:min(344px,55vw);bottom:calc(var(--gb) + 48px)}
+  #fc-controls:has(#fc-panel:not([hidden])) #fc-reel{display:none}
+  #fc-reel input{height:27px}
+}

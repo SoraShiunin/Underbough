@@ -1,0 +1,70 @@
+/// Soft canopy occlusion on a 96 m world lattice. Prepare the ellipse
+/// once per tree, then project its centre for the current sun every frame.
+namespace underbough
+
+priv const CROWN_SCALE: f64 = 128.0 / 96.0
+
+/// Input stride is x, y, z, angle, width, height, depth, weight.
+/// Replace the four shape values with cosine, sine and the two radii.
+@budget(max_heap_allocs: 0)
+@export("ub_crown_axes")
+pub fn crown_axes(mut rows: [f64]) -> i32 {
+    if rows.len() % 8 != 0 { return -1 }
+    for n in 0..rows.len()/8 {
+        let i = n*8
+        let angle = rows[i+3]
+        let w = rows[i+4]
+        let h = rows[i+5]
+        let d = rows[i+6]
+        let base = std.f64.max(w*0.65, d*0.57)+h*0.38
+        rows[i+3] = angle.cos()
+        rows[i+4] = angle.sin()
+        rows[i+5] = std.f64.max(2.2, (w*0.97+h*0.27)*CROWN_SCALE)
+        rows[i+6] = std.f64.max(2.0, (base*0.70+h*0.16)*CROWN_SCALE)
+    }
+    0
+}
+
+/// The caller clears the byte surface to 255. Preserve draw order and
+/// round after each overlap so a cached cell and a new cell blend alike.
+@budget(max_heap_allocs: 0)
+@export("ub_canopy")
+pub fn project_crowns(rows: [f64], mut pixels: [u8], ox: f64, oy: f64, oz: f64,
+              sx: f64, sz: f64, tx: f64, tz: f64) -> i32 {
+    if rows.len() % 8 != 0 || pixels.len() != 16384 { return -1 }
+    for n in 0..rows.len()/8 {
+        let i = n*8
+        let weight = rows[i+7]
+        if !(weight > 0.0) { continue }
+        let y = rows[i+1]+oy
+        let x = (rows[i]+ox-sx*y-tx)*CROWN_SCALE-0.5
+        let z = (rows[i+2]+oz-sz*y-tz)*CROWN_SCALE-0.5
+        let major = rows[i+5]
+        let minor = rows[i+6]
+        let radius = std.f64.max(major, minor)
+        if !(x > -radius && z > -radius && x < 127.0+radius && z < 127.0+radius) { continue }
+        let left = std.f64.max(0.0, (x-radius).ceil()).to_u64()
+        let right = std.f64.min(128.0, (x+radius).floor()+1.0).to_u64()
+        let bottom = std.f64.max(0.0, (z-radius).ceil()).to_u64()
+        let top = std.f64.min(128.0, (z+radius).floor()+1.0).to_u64()
+        let c = rows[i+3]
+        let s = rows[i+4]
+        for j in bottom..top {
+            let dz = j.to_f64()-z
+            let row = j*128
+            for col in left..right {
+                let dx = col.to_f64()-x
+                let u = (c*dx+s*dz)/major
+                let v = (-s*dx+c*dz)/minor
+                let rr = u*u+v*v
+                if rr < 1.0 {
+                    let a = std.f64.min(1.0, (1.0-rr)*2.1)
+                    let shade = 0.51*std.f64.min(1.0, weight)*a*a*(3.0-2.0*a)
+                    let at = row+col
+                    pixels[at] = (pixels[at].to_f64()*(1.0-shade)+0.5).floor().to_u8()
+                }
+            }
+        }
+    }
+    0
+}

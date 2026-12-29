@@ -1,0 +1,12 @@
+/Underbough.html
+/Underbough - Source.zip
+/Underbough - Browser Build.zip
+
+# Local build cache and generated Worker upload files
+__pycache__/
+dist/.openai/
+dist/client/
+dist/server/
+/.checks/
+/engine/.blood/
+/dist/index.html

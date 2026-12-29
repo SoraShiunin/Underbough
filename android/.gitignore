@@ -1,0 +1,12 @@
+/scratch/
+/build/
+/private/
+*.p12
+*.jks
+*.keystore
+*.pfx
+*.pem
+*.key
+*.dpapi
+*.apk
+*.idsig

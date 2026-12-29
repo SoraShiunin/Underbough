@@ -1,0 +1,58 @@
+# Generated packages and local tool state
+/outputs/
+/game/dist/
+/game/engine/.blood/
+/android/build/
+/android/scratch/
+.checks/
+node_modules/
+__pycache__/
+*.py[cod]
+*.apk
+*.aab
+*.idsig
+*.log
+
+# Local deployment, databases and environment
+.openai/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+local.properties
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Signing material and developer secrets
+/android/private/
+secrets/
+credentials.json
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.dpapi
+*.key
+*.pem
+
+# Editor and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Optional recordings and materials belong to their creators. Keep local
+# sound packs, commissioned textures and audio exports out of commits.
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.aac
+/game/assets/hollow-passage/redwood-passage-bark.webp
+/game/assets/hollow-passage/redwood-wet-slate.webp

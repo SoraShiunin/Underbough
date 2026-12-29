@@ -1,0 +1,165 @@
+/// Save keys and JSON live in the host. A book has count, pinned landscape,
+/// auto flag, metres since save, then 17 distances and 17 enabled flags.
+/// Two browser tabs merge high water marks without mutating either ride.
+namespace underbough
+
+priv const BOOK: u64 = 38
+priv const METRES: u64 = 4
+priv const ENABLED: u64 = 21
+priv const GOAL: f64 = 1000.0
+
+priv fn enabled_count(b: [f64]) -> u64 {
+    let count: u64 = 0
+    for i in 0..REGIONS { if b[ENABLED + i] != 0.0 { count += 1 } }
+    count
+}
+
+priv fn available(b: [f64], id: f64) -> bool {
+    id >= 0.0 && id < REGIONS.to_f64() && id.floor() == id && b[ENABLED + id.to_u64()] != 0.0
+}
+
+priv fn first_enabled(b: [f64]) -> f64 {
+    for i in 0..REGIONS { if b[ENABLED + i] != 0.0 { return i.to_f64() } }
+    0.0
+}
+
+@export("ub_book")
+pub fn normalize(mut book: [f64]) -> i32 {
+    if book.len() != BOOK { return -1 }
+    book[0] = bound(finite(book[0], 1.0), 1.0, REGIONS.to_f64()).floor()
+    let count = book[0].to_u64()
+    for i in 0..REGIONS {
+        if i >= count {
+            book[ENABLED + i] = 0.0
+            book[METRES + i] = 0.0
+        } else if i + 1 < count {
+            book[METRES + i] = GOAL
+        } else {
+            let cap = if i == 10 || i == 12 || i + 1 == REGIONS { GOAL } else { GOAL - 0.00001 }
+            book[METRES + i] = bound(book[METRES + i], 0.0, cap)
+        }
+    }
+    if enabled_count(book) == 0 { book[ENABLED] = 1.0 }
+    if !available(book, book[1]) { book[1] = first_enabled(book) }
+    book[3] = 0.0
+    0
+}
+
+/// change = -2 mode, -1 autosave, otherwise index of a modified toggle.
+/// Merge into a scratch copy. Return the length of the compatible save schema.
+@export("ub_merge")
+pub fn merge_book(mut local: [f64], saved: [f64], change: i32) -> i32 {
+    if local.len() != BOOK || saved.len() != BOOK || !available(saved, saved[1]) { return -1 }
+    local[0] = std.f64.max(local[0], saved[0])
+    for i in 0..REGIONS {
+        local[METRES + i] = std.f64.max(local[METRES + i], saved[METRES + i])
+        if i.to_i32() != change && i.to_f64() < saved[0] { local[ENABLED + i] = saved[ENABLED + i] }
+    }
+    if enabled_count(local) == 0 { local[ENABLED + saved[1].to_u64()] = 1.0 }
+    if change != -2 || (local[2] == 0.0 && !available(local, local[1])) {
+        local[2] = saved[2]
+        local[1] = saved[1]
+    }
+    if !available(local, local[1]) { local[1] = first_enabled(local) }
+    if local[0] <= 11.0 { 11 } else if local[0] <= 13.0 { 13 } else { 17 }
+}
+
+/// 1 toggle, 2 pin, 3 automatic, 4 keep current. Return 0 for a refused edit.
+@export("ub_choose")
+pub fn choose(mut b: [f64], action: i32, id: f64) -> i32 {
+    if b.len() != BOOK { return -1 }
+    if action == 1 {
+        if !(id >= 0.0 && id < b[0] && id < REGIONS.to_f64() && id.floor() == id) { return 0 }
+        let k = ENABLED + id.to_u64()
+        if b[k] != 0.0 && enabled_count(b) == 1 { return 0 }
+        b[k] = 1.0 - b[k]
+        if !available(b, b[1]) { b[1] = first_enabled(b) }
+    } else if action == 2 || action == 4 {
+        if available(b, id) { b[1] = id } else if action == 2 { return 0 }
+        b[2] = 0.0
+    } else if action == 3 { b[2] = 1.0 } else { return -2 }
+    1
+}
+
+/// 0 ignored, 1 progressed, 2 autosave due, 3 unlocked. The host writes
+/// storage only when requested. A failed write does not clear pending credit.
+@export("ub_credit")
+pub fn credit(mut b: [f64], id: f64, distance: f64) -> i32 {
+    if b.len() != BOOK { return -1 }
+    if !distance.is_finite() || distance <= 0.0 || id != b[0] - 1.0 || !available(b, id) { return 0 }
+    let slot = METRES + id.to_u64()
+    b[slot] = std.f64.min(GOAL, b[slot] + distance)
+    b[3] += distance
+    if b[slot] >= GOAL - 1e-8 && b[0] < REGIONS.to_f64() {
+        b[slot] = GOAL
+        b[ENABLED + b[0].to_u64()] = 1.0
+        b[0] += 1.0
+        return 3
+    }
+    if b[3] >= 15.0 { 2 } else { 1 }
+}
+
+@export("ub_order")
+pub fn order(b: [f64], mut ids: [f64], seed: u32, primary: f64) -> i32 {
+    if b.len() != BOOK || ids.len() != REGIONS { return -1 }
+    if b[2] == 0.0 {
+        ids[0] = b[1]
+        return 1
+    }
+    let frontier = b[0] - 1.0
+    ids[0] = if available(b, primary) { primary } else if available(b, frontier) { frontier } else { first_enabled(b) }
+    let size: u64 = 1
+    for i in 0..REGIONS {
+        if i.to_f64() != ids[0] && b[ENABLED + i] != 0.0 {
+            ids[size] = i.to_f64()
+            size += 1
+        }
+    }
+    let rng = seed ^ 0x15fe673a
+    let i = size - 1
+    while i > 1 {
+        let j = 1 + (random(mut rng) * i.to_f64()).floor().to_u64()
+        let previous = ids[i]
+        ids[i] = ids[j]
+        ids[j] = previous
+        i -= 1
+    }
+    size.to_i32()
+}
+
+@export("ub_shared_order")
+pub fn shared_order(mut ids: [f64], seed: u32) -> i32 {
+    if ids.len() < 11 { return -1 }
+    ids[0] = 0.0
+    for i in 1..11 {
+        let key = salt(seed ^ i.to_u32(), 2654435761)
+        let j = i
+        while j > 1 && salt(seed ^ ids[j - 1].to_u32(), 2654435761) > key {
+            ids[j] = ids[j - 1]
+            j -= 1
+        }
+        ids[j] = i.to_f64()
+    }
+    11
+}
+
+test "book preserves the frontier, opt outs and stale tabs" {
+    let b: [f64; 38] = [0.0; 38]
+    b[2] = 1.0
+    assert normalize(mut b) == 0 && b[0] == 1.0
+    assert choose(mut b, 1, 0.0) == 0 && choose(mut b, 2, 1.0) == 0
+    assert credit(mut b, 0.0, 999.0) == 2
+    assert credit(mut b, 0.0, 1.0) == 3 && b[0] == 2.0
+    let ids: [f64; 17] = [0.0; 17]
+    assert order(b, mut ids, 12, -1.0) == 2 && ids[0] == 1.0
+    assert choose(mut b, 2, 1.0) == 1
+    assert choose(mut b, 1, 0.0) == 1
+    let stale: [f64; 38] = [0.0; 38]
+    assert normalize(mut stale) == 0
+    assert merge_book(mut stale, b, -1) == 11 && stale[1] == 1.0 && stale[ENABLED] == 0.0
+    for i in 1..16 { assert credit(mut b, i.to_f64(), 1000.0) == 3 }
+    assert b[0] == 17.0 && credit(mut b, 16.0, 1100.0) == 2
+    assert order(b, mut ids, 12, 14.0) == 1 && ids[0] == 1.0
+    assert choose(mut b, 3, 0.0) == 1
+    assert order(b, mut ids, 12, 14.0) == 16 && ids[0] == 14.0
+}

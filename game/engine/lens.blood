@@ -1,0 +1,164 @@
+/// Camera state and focus points are in the same world frame as the mesh.
+/// 0..3 smooth lens settings, 4..15 Follow, Low and First Person recipe,
+/// 16..29 weights and route samples, 30..53 world vectors, 54..55 tilt and lift.
+namespace underbough
+
+priv const LENS: u64 = 56
+
+@export("ub_lens")
+pub fn lens(mut m: [f64], mode: i32, reduced: i32, dt: f64, room: f64, speed: f64,
+            x: f64, vx: f64, bank: f64, fork: f64, side: f64, fov: f64) -> i32 {
+    if m.len() != LENS || !(dt >= 0.0 && dt <= 0.25) { return -1 }
+    let k = 1.0 - (-dt * 9.5).exp()
+    m[0] = mix(m[0], if mode == 1 { 1.0 } else { 0.0 }, k)
+    m[1] = mix(m[1], if mode == 2 { 1.0 } else { 0.0 }, k)
+    let low = m[0] * room
+    let first = m[1] * room
+    let v = smooth(12.0, 38.0, speed)
+    m[2] = mix(m[2], bound(-bank * 0.86 - 0.05 * vx, -1.0, 1.0) * m[4] * v, k * 0.68)
+    m[3] = mix(m[3], v * m[5], k * 0.52)
+    m[16] = room
+    m[17] = low
+    m[18] = first
+    m[19] = 1.0 - low - first
+    m[20] = if reduced != 0 { 0.0 } else { m[2] * room }
+    m[21] = fov + (room * (m[9] - 0.86) + (m[12] - m[9]) * low +
+        (m[15] - m[9]) * first + (if reduced != 0 { 0.0 } else { room * m[3] }))
+    m[22] = m[6] + v * 3.0
+    m[23] = x * (0.72 + 0.28 * fork)
+    m[24] = m[23] + bound(0.19 * vx, -0.71, 0.71)
+    m[25] = side + (x - side) * fork
+    m[26] = x * (0.84 + 0.16 * fork)
+    m[27] = if reduced != 0 { 0.45 } else { 0.76 }
+    0
+}
+
+@export("ub_pose")
+pub fn pose(mut m: [f64]) -> i32 {
+    if m.len() != LENS || !(m[22] > 0.0 && m[11] > 0.0) { return -1 }
+    let room = m[16]
+    for i in 0..3 {
+        let origin = m[30 + i]
+        let direction = m[33 + i] - origin
+        let offset = m[39 + i]
+        let delta = m[45 + i] + offset - origin
+        let base = room * (if i == 1 { std.f64.max(m[7] - 3.42, delta) } else { delta })
+        let eye = (origin + base) * m[19] + (m[48 + i] + offset) * m[17] + (m[51 + i] + offset) * m[18]
+        let ahead = (m[42 + i] + offset - eye) * 10.5 / m[22]
+        let angle = if i == 1 { (m[37] - 0.65 * m[55] - m[49] - offset) * 10.5 / m[11] + m[54] * 10.5 } else { ahead }
+        m[30 + i] = eye
+        m[33 + i] = eye + m[19] * mix(direction, ahead, room * (if i == 1 { 0.13 } else { 0.16 })) +
+            m[17] * angle + m[18] * ahead
+    }
+    if m[18] > 0.82 { 1 } else { 0 }
+}
+
+/// Browser hints are optional. A single modest desktop hint only affects
+/// starting resolution. Reserve the lighter render path for very small
+/// devices, two independent hints, or a coarse primary pointer.
+@export("ub_display_tier")
+pub fn display_tier(coarse: i32, cores: f64, memory: f64) -> i32 {
+    let few = cores > 0.0 && cores <= 4.0
+    let low = memory > 0.0 && memory <= 4.0
+    if (few && low) || (few && cores <= 2.0) || (low && memory <= 2.0) ||
+       (coarse != 0 && (few || low)) { return 2 }
+    if coarse != 0 || few || low { 1 } else { 0 }
+}
+
+/// Start within a 720p or 900p pixel budget. Small viewports retain
+/// full resolution and a fast device can recover the entire display.
+@export("ub_start_scale")
+pub fn start_scale(pixels: f64, tier: i32) -> f64 {
+    let target = if tier == 2 { 921600.0 } else { 1440000.0 }
+    if tier == 0 || !pixels.is_finite() || pixels <= target { return 1.0 }
+    std.f64.max(0.62, (target / pixels).sqrt())
+}
+
+/// Camera detail adapts only after sustained pressure. Values 0..2 are slow
+/// time, fast time and quality. Expedition also smooths mean ms and fidelity.
+@export("ub_budget")
+pub fn budget(mut b: [f64], mode: i32, elapsed: f64, dt: f64, adjusting: i32) -> i32 {
+    if b.len() != 5 || !elapsed.is_finite() || !(dt >= 0.0 && dt <= 0.25) { return -1 }
+    if mode == 0 || mode == 2 {
+        // Count consecutive pressure, never an isolated compile, resume
+        // or orientation hitch. A steady 30 Hz cadence remains healthy.
+        let modest = mode == 2
+        let tick = if modest { std.f64.min(dt, 0.060) } else { dt }
+        let missed = elapsed > (if modest { 0.0375 } else { 0.040 })
+        b[0] = if adjusting != 0 { 0.0 } else { std.f64.max(0.0, b[0] + (if missed { tick } else { -tick * 0.5 })) }
+        b[1] = if elapsed < 0.022 && adjusting == 0 { b[1] + tick } else { 0.0 }
+        if b[0] > (if modest { 0.42 } else { 0.68 }) && b[2] > 0.62 {
+            b[2] = std.f64.max(0.62, b[2] - 0.12)
+            b[0] = 0.0
+            b[1] = 0.0
+            return 1
+        }
+        if b[1] > 7.0 && b[2] < 1.0 {
+            b[2] = std.f64.min(1.0, b[2] + 0.08)
+            b[1] = 0.0
+            return 1
+        }
+    } else {
+        b[0] = std.f64.max(0.0, b[0] + (if elapsed > 0.044 { dt } else { -dt * 0.48 }))
+        b[1] = if elapsed < 0.024 { b[1] + dt } else { 0.0 }
+        if b[0] > 0.78 && b[2] > 0.62 {
+            b[2] = std.f64.max(0.62, b[2] - 0.1)
+            b[0] = 0.0
+            return 1
+        }
+        if b[1] > 5.0 && b[2] < 1.0 {
+            b[2] = std.f64.min(1.0, b[2] + 0.075)
+            b[1] = 0.0
+            return 1
+        }
+    }
+    0
+}
+
+@export("ub_fidelity")
+pub fn fidelity(mut b: [f64], elapsed: f64, dt: f64, slow: f64, target: f64, recovery: f64) -> i32 {
+    if b.len() != 5 { return -1 }
+    if !(dt > 0.0 && elapsed > 0.0 && elapsed <= 0.35) { return 0 }
+    let ms = elapsed * 1000.0
+    b[3] = if b[3] > 0.0 { mix(b[3], std.f64.min(ms, 112.0), std.f64.min(0.24, dt * 3.1)) } else { ms }
+    b[0] = std.f64.max(0.0, b[0] + (if b[3] > slow { dt } else { -dt * 0.74 }))
+    b[1] = if b[3] < target { b[1] + dt } else { 0.0 }
+    if b[0] > 1.17 {
+        b[2] = std.f64.max(0.56, b[2] - 0.16)
+        b[0] = 0.0
+    } else if b[1] > recovery {
+        b[2] = std.f64.min(1.0, b[2] + 0.11)
+        b[1] = 0.0
+    }
+    b[4] = mix(b[4], b[2], std.f64.min(0.1, dt * 1.12))
+    0
+}
+
+test "lens budgets respect settling and recover gradually" {
+    let b: [f64; 5] = [0.0, 0.0, 1.0, 0.0, 1.0]
+    for _ in 0..25 { assert budget(mut b, 0, 0.1, 0.1, 1) == 0 }
+    assert b[2] == 1.0
+    for _ in 0..10 { let _ = budget(mut b, 0, 0.1, 0.1, 0) }
+    assert b[2] == 0.88
+    for _ in 0..720 { let _ = budget(mut b, 0, 0.01, 0.01, 0) }
+    assert b[2] > 0.95 && b[2] < 0.97
+    assert fidelity(mut b, 0.45, 0.25, 38.0, 23.0, 5.0) == 0 && b[3] == 0.0
+}
+
+test "lens mobile startup, isolated stalls and stable thirty hertz" {
+    assert display_tier(0, 0.0, 0.0) == 0
+    assert display_tier(1, 8.0, 0.0) == 1
+    assert display_tier(0, 4.0, 4.0) == 2
+    assert start_scale(2073600.0, 0) == 1.0
+    assert start_scale(460800.0, 2) == 1.0
+    let scale = start_scale(2073600.0, 2)
+    assert scale > 0.6666 && scale < 0.6667
+    let b: [f64; 5] = [0.0, 0.0, 1.0, 0.0, 1.0]
+    for _ in 0..3 { assert budget(mut b, 2, 0.5, 0.25, 0) == 0 }
+    for _ in 0..60 { assert budget(mut b, 2, 0.0334, 0.0334, 0) == 0 }
+    assert b[0] == 0.0 && b[2] == 1.0
+    for _ in 0..12 { let _ = budget(mut b, 2, 0.039, 0.039, 0) }
+    assert b[2] == 0.88
+    for _ in 0..430 { let _ = budget(mut b, 2, 0.0166, 0.0166, 0) }
+    assert b[2] > 0.95 && b[2] < 0.97
+}

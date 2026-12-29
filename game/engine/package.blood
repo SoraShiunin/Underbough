@@ -1,0 +1,4 @@
+Package {
+    name: "underbough"
+    ffi: Ffi { symbols: ["ub_*"] }
+}

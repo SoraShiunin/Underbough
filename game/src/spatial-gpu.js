@@ -1,0 +1,666 @@
+// The render graph, geometry processing, camera, lighting and draw ranges
+// run in Blood. GLSL executes on the GPU. This adapter hands browser image
+// sources, compiled programs, resident meshes and timers to the device.
+globalThis.UBRenderPass=(()=>{
+  'use strict';
+  // Resolve a workshop colour once per landscape or edited swatch.
+  const ridgeColors=[];
+  function ridgeTint(id){
+    const hex=U_SCENES[id].ridgeTint;
+    if(ridgeColors[id]?.hex!==hex)ridgeColors[id]={hex,color:uPigment(hex)};
+    return ridgeColors[id].color;
+  }
+  const depthVertex=`
+  precision highp float;
+  in vec3 pos;
+  in vec2 uv;
+  in float material;
+  uniform bool instanced;
+  in mat3 iModel;
+  in vec3 iOffset;
+  uniform mat3 model,lightFrame;
+  uniform vec3 offset,lightCenter;
+  out vec2 tex;
+  out vec2 materialInfo;
+  ${globalThis.ubMaterialParts}
+  ${globalThis.ubLivingVerts||'vec3 livingPosition(vec3 p,inout vec3 n,float m,vec2 v,vec3 o){return p;}'}
+  void main(){
+    vec3 localNormal=vec3(0.,1.,0.);
+    vec3 anchor=instanced?iOffset:offset;
+    vec3 castPoint=livingPosition(pos,localNormal,material,uv,anchor);
+    vec3 q=lightFrame*(((instanced?iModel:model)*castPoint+anchor)-lightCenter);
+    gl_Position=vec4(q*2.,1.);
+    materialInfo=materialParts(material);tex=uv;
+    #ifdef UB_SPRAYS
+      if(material>=42.&&material<43.)tex*=vec2(.5,1./3.);
+    #endif
+  }`;
+  // Closed surfaces need no fragment work for a depth-only draw. Keep the
+  // same vertex program so the light and view still agree on moving geometry.
+  const solidDepth=`
+  precision highp float;
+  out vec4 pixel;
+  void main(){pixel=vec4(1.);}`;
+  const depthFragment=`
+  precision highp float;
+  in vec2 tex;
+  in vec2 materialInfo;
+  uniform sampler2D foliage,fallenLeaves;
+  ${globalThis.ubSceneCoverage}
+  out vec4 pixel;
+  void main(){
+    if(uncovered())discard;
+    float mat=mod(floor(materialInfo.x+.5),32.);
+    // Sand slopes receive the shadows of plants and rocks. Their own broad
+    // penumbra is resolved from the continuous terrain normals. A stretched
+    // triangle facing away from the key would otherwise shadow its whole cell.
+    if(mat==31.&&materialInfo.y<.157)discard;
+    if((mat>7.5&&mat<8.5)||(mat>11.5&&mat<12.5)||(mat>28.5&&mat<29.5))discard;
+    if(mat>9.5&&mat<11.5){
+      float a=mat<10.5?texture(foliage,tex).a:texture(fallenLeaves,tex).a;
+      if(a<.42)discard;
+    }
+    pixel=vec4(1.);
+  }`;
+  // Test visibility before the expensive wet, shaded and lit surface pass.
+  // Alpha-to-coverage and leaf silhouettes must agree in both passes.
+  const viewDepth=`
+  precision highp float;
+  in vec2 tc;
+  in vec2 materialInfo;
+  uniform sampler2D foliage,fallenLeaves;
+  uniform float opacity;
+  ${globalThis.ubSceneCoverage}
+  out vec4 pixel;
+  void main(){
+    if(uncovered())discard;
+    float mat=mod(floor(materialInfo.x+.5),32.);
+    float a=1.;
+    if(mat>9.5&&mat<11.5){
+      a=mat<10.5?texture(foliage,tc).a:texture(fallenLeaves,tc).a;
+      #ifdef LEAF_COVERAGE
+        a=smoothstep(.135,.62,a);
+        if(a<.01)discard;
+      #else
+        if(a<.36)discard;
+        a=1.;
+      #endif
+    }
+    pixel=vec4(0.,0.,0.,a*opacity);
+  }`;
+  // Reconstruct nearby surfaces from the resolved scene depth. Ambient
+  // occlusion is local to the same metre of track so an overlapping distant
+  // branch cannot darken the sky or leave a trail behind the moving ball.
+  // Threshold in scene colour before a separable blur on a sixth-resolution
+  // buffer. Only bright reflected light and emissive paint reach this pass.
+  const gleamFragment=`
+    precision highp float;
+    uniform sampler2D colorMap;
+    uniform vec2 spread;
+    uniform float extractLight;
+    in vec2 view;
+    out vec4 pixel;
+    vec3 bright(vec2 uv){
+      vec3 c=texture(colorMap,uv).rgb;
+      float peak=max(max(c.r,c.g),c.b);
+      float y=dot(c,vec3(.243,.671,.086));
+      return c*c*smoothstep(.57,.98,.61*peak+.39*y);
+    }
+    void main(){
+      vec2 uv=view*.5+.5;
+      if(extractLight>.5){
+        vec2 d=spread;
+        vec3 a=bright(uv+vec2(-d.x,d.y))+bright(uv+d);
+        vec3 b=bright(uv-d)+bright(uv+vec2(d.x,-d.y));
+        pixel=vec4((a+b+bright(uv))*.2,1.);
+      }else{
+        vec3 c=texture(colorMap,uv).rgb*.227027;
+        c+=(texture(colorMap,uv+1.384615*spread).rgb+texture(colorMap,uv-1.384615*spread).rgb)*.316216;
+        c+=(texture(colorMap,uv+3.230769*spread).rgb+texture(colorMap,uv-3.230769*spread).rgb)*.070270;
+        pixel=vec4(c,1.);
+      }
+    }`;
+  const finalFragment=`
+    precision highp float;
+    uniform sampler2D colorMap;
+    uniform highp sampler2D zMap;
+    uniform sampler2D gleamMap;
+    uniform vec4 finishArt;
+    uniform vec4 projection;
+    uniform vec2 stepUV;
+    uniform float sharpen;
+    in vec2 view;
+    out vec4 pixel;
+    vec3 surface(vec2 p){
+      float z=projection.w/(texture(zMap,p).r*2.-1.-projection.z);
+      return vec3((p*2.-1.)/projection.xy,1.)*z;
+    }
+    vec3 tangent(vec3 a,vec3 b){return abs(a.z)<abs(b.z)?a:b;}
+    float proximity(vec2 uv){
+      vec3 p=surface(uv);
+      if(p.z>32.)return 1.;
+      vec2 x=vec2(stepUV.x,0.),y=vec2(0.,stepUV.y);
+      vec3 dx=tangent(p-surface(uv-x),surface(uv+x)-p);
+      vec3 dy=tangent(p-surface(uv-y),surface(uv+y)-p);
+      vec3 raw=cross(dy,dx);
+      vec3 n=raw*inversesqrt(max(1.e-16,dot(raw,raw)));
+      float occlusion=0.;
+      vec2 reach=.5*projection.xy/p.z;
+      // Two interleaved rings, fixed in screen space to avoid temporal noise.
+      vec2 dir=vec2(.966,.259);
+      for(int i=0;i<12;i++){
+        float radius=(i%2==0)?.103:.33;
+        vec2 deltaUV=dir*min(reach*radius,stepUV*28.);
+        vec3 delta=surface(uv+deltaUV)-p;
+        float len=max(.001,length(delta));
+        float w=1.-smoothstep(.087,.64,len);
+        occlusion+=max(0.,dot(n,delta)/len-.10)*w;
+        dir=mat2(.8660254,.5,-.5,.8660254)*dir;
+      }
+      return 1.-min(.28,occlusion*.096)*(1.-smoothstep(16.,32.,p.z));
+    }
+    float light(vec3 c){return dot(c,vec3(.299,.587,.114));}
+    // Approximate a Catmull-Rom reconstruction in five filtered reads.
+    // Combine the positive centre taps, omit the four low-weight corners
+    // and normalize the kernel. Clamp overshoot at the edge of the ball.
+    vec3 reconstruct(vec2 uv){
+      vec2 f=fract(uv/stepUV-.5),r=1.-f;
+      vec2 a=.5*f*r*r,b=.5*r*f*f,core=1.+a+b;
+      vec2 second=f*(.5+f*(2.-1.5*f));
+      vec2 middle=uv+stepUV*(second/core-f);
+      vec2 start=uv-stepUV*(1.+f),end=uv+stepUV*(2.-f);
+      vec3 c=texture(colorMap,middle).rgb;
+      vec3 l=texture(colorMap,vec2(start.x,middle.y)).rgb;
+      vec3 h=texture(colorMap,vec2(end.x,middle.y)).rgb;
+      vec3 u=texture(colorMap,vec2(middle.x,start.y)).rgb;
+      vec3 v=texture(colorMap,vec2(middle.x,end.y)).rgb;
+      vec3 lift=core.y*(a.x*(c-l)+b.x*(c-h))+core.x*(a.y*(c-u)+b.y*(c-v));
+      lift/=1.-(a.x+b.x)*(a.y+b.y);
+      vec3 detail=c-.25*(l+h+u+v);
+      lift+=detail*sharpen*.43;
+      return c+clamp(lift,vec3(-.052),vec3(.052));
+    }
+    vec3 resolveEdges(vec2 uv){
+      vec3 center=texture(colorMap,uv).rgb;
+      vec2 d=stepUV*.85;
+      float nw=light(texture(colorMap,uv+vec2(-d.x,d.y)).rgb);
+      float ne=light(texture(colorMap,uv+d).rgb);
+      float sw=light(texture(colorMap,uv-d).rgb);
+      float se=light(texture(colorMap,uv+vec2(d.x,-d.y)).rgb);
+      float lo=min(min(nw,ne),min(sw,se)),hi=max(max(nw,ne),max(sw,se));
+      float range=hi-lo;
+      if(sharpen>0.&&range<.21){
+        // Keep the native edge filter along hard foreground silhouettes.
+        center=mix(reconstruct(uv),center,smoothstep(.04,.21,range));
+      }
+      if(range<max(.044,hi*.14)){
+        // Suppress isolated high-frequency mineral sparkles at a silhouette.
+        float peak=abs(light(center)-.25*(nw+ne+sw+se));
+        if(finishArt.x>.0&&peak>.31)return mix(center,texture(colorMap,uv+d*.55).rgb,.15);
+        return center;
+      }
+      // Follow the edge tangent. Limit the filter to two pixels and reject
+      // samples that cross the local contrast envelope (e.g. fine leaf tips).
+      vec2 direction=vec2(sw+se-nw-ne,nw+sw-ne-se);
+      vec2 tap=stepUV*clamp(direction/(min(abs(direction.x),abs(direction.y))+.038),-2.,2.);
+      vec3 a=.5*(texture(colorMap,uv+tap*.25).rgb+texture(colorMap,uv-tap*.25).rgb);
+      vec3 b=.5*a+.25*(texture(colorMap,uv+tap*.68).rgb+texture(colorMap,uv-tap*.68).rgb);
+      float l=light(b);
+      return mix(center,(l<lo||l>hi)?a:b,.63*smoothstep(.04,.18,range));
+    }
+    void main(){
+      vec2 uv=view*.5+.5;
+      vec3 color=resolveEdges(uv)*proximity(uv);
+      if(finishArt.x>0.){
+        vec3 halo=texture(gleamMap,uv).rgb;
+        color+=halo*(1.-color)*finishArt.x;
+        // A soft toe keeps the edge of the riding surface legible at night.
+        float luma=light(color);
+        float toe=(1.-smoothstep(.045,.35,luma))*finishArt.y;
+        float clear=(1.-finishArt.z)*(1.-finishArt.y);
+        // Preserve the diffuse toe and snow detail while separating
+        // neighbouring mid-tones. The shoulder rolls off at both ends.
+        color+=color*(1.-color)*(color-.43)*(.33*clear);
+        color=mix(color,vec3(luma),.037*finishArt.z-.041*clear);
+        color+=vec3(.007,.015,.022)*toe;
+        color*=1.-.045*smoothstep(.42,1.52,dot(view,view))*finishArt.w;
+      }
+      pixel=vec4(color,1.);
+    }`;
+  const uniforms=values=>Object.fromEntries(Object.entries(values).map(([k,value])=>[k,{value}]));
+  function update(u,data){for(const key in data)u[key].value=data[key]}
+  const vert=s=>s.replace(/attribute /g,'in ').replace(/varying /g,'out ');
+  const frag=s=>s.replace(/varying /g,'in ').replace(/texture2D\(/g,'texture(')
+    .replace('precision highp float;','precision highp float;\nout vec4 pixel;')
+    .replace(/gl_FragColor/g,'pixel');
+
+
+  class SceneScale {
+    constructor(gl){
+      this.gl=gl;this.ext=gl.getExtension('EXT_disjoint_timer_query_webgl2');
+      this.state=UBlood.block(10);this.reset();
+    }
+    reset(){
+      if(this.pending)this.gl.deleteQuery(this.pending);
+      this.pending=null;this.scale=1;this.wait=6;this.frames=0;
+      const s=this.state.view();s.fill(0);s[0]=1;
+    }
+    get settling(){return this.enabled&&(this.frames<40||this.wait>6)}
+    resize(w,h,riding){
+      const g=this.gl,ext=this.ext;
+      this.enabled=!!ext&&!!riding&&Math.min(w,h)>600;
+      if(!this.enabled){this.reset();return 1}
+      this.frames++;
+      let elapsed=0;
+      if(this.pending&&g.getQueryParameter(this.pending,g.QUERY_RESULT_AVAILABLE)){
+        elapsed=g.getParameter(ext.GPU_DISJOINT_EXT)?-1:g.getQueryParameter(this.pending,g.QUERY_RESULT)/1e6;
+        g.deleteQuery(this.pending);this.pending=null;
+      }
+      const s=this.state;
+      this.scale=UBlood.check(UBlood.e.ub_scale(s.p,s.n,Math.min(w,h),elapsed));
+      if(s.view()[3])this.wait=s.view()[3];
+      return this.scale;
+    }
+    begin(){
+      if(!this.enabled||--this.wait>0||this.pending)return false;
+      const g=this.gl,q=g.createQuery();
+      if(!q){this.ext=null;return false;}
+      g.beginQuery(this.ext.TIME_ELAPSED_EXT,q);
+      this.pending=q;this.wait=6;
+      return true;
+    }
+    end(){this.gl.endQuery(this.ext.TIME_ELAPSED_EXT)}
+    dispose(){this.reset();this.state.dispose()}
+  }
+
+  class RenderPass {
+    constructor(d,source){
+      this.gl=d.gl;this.canvas=d.canvas;
+      this.api=new UBGPU.Device(d.gl);
+      try{this.init(d,source)}
+      catch(err){this.dispose();throw err}
+    }
+    init(d,source){
+      const r=this.api;
+      this.serial=0;this.commands=[];this.casters=[];this.translucent=[];
+      this.clipped=[];this.clippedLight=[];this.clippedBlend=[];this.grouped=[];
+      this.ops=UBlood.block(4); // Eight 32-bit pass IDs
+      const small=this.small=UBlood.small;
+      const maps={},garden=d.textures.garden;
+      for(const [i,name] of ['wood','bark','floorMap','patina','foliage','canopyMap','fallenLeaves'].entries()){
+        maps[name]=r.texture(i===4&&garden?garden:d.textures[i],{repeat:true,mips:true,aniso:i===3||i===4&&garden?1:small?4:8});
+      }
+      const scans=Object.entries(d.textures.detail||{});
+      const surveyed=scans.length===5&&scans.every(([,im])=>im)&&r.textureSlots>=15;
+      if(surveyed)for(const [name,image] of scans)maps[name]=r.texture(image,{repeat:true,mips:true,aniso:small?2:4,flip:true});
+      maps.groveMap=r.texture(new Uint8Array(128*128*4).fill(255),{width:128,height:128});
+      if(r.textureSlots>=(surveyed?16:11))
+        maps.noiseAtlas=r.texture(UBRender.noise(d.cloudData),{width:256,height:256,repeat:true,mips:true});
+      this.cloud=r.texture(d.cloudData,{width:128,height:128,repeat:true});
+      this.maps=maps;
+      this.res=Math.min(r.maxTextureSize,small?1024:2048);
+      this.target=r.target('light');this.target.size(this.res,this.res);
+      const depth=this.target.depth;
+      this.lightSnap=new Float32Array(2);
+      this.frame=new Float32Array(9);this.center=[0,0,0];
+      const u=this.params=uniforms({...maps,reflectionSky:this.cloud,instanced:false,model:null,normalMat:null,offset:null,tint:null,eye:null,right:null,up:null,
+        forward:null,sun:null,projection:null,opacity:1,lodWeight:1,shadow:0,waterPatch:[0,0,0,0],time:0,inside:0,rain:0,
+        groundWet:0,opening:0,marine:null,ambientTone:null,keyTone:null,lightingPhase:null,desertLight:0,
+        keyLight:null,ambientLight:null,bedLight:null,fillLight:null,horizonLight:null,zenithLight:null,lampLight:null,
+        poolHorizon:null,poolZenith:null,groveTile:null,shadeFocus:null,floodTile:null,lightDepth:depth,lightFrame:this.frame,
+        lightCenter:this.center,lightSnap:this.lightSnap,shadowStep:0,shadowAspect:0,breeze:null,contactBall:null,trailInk:null,beading:0,ecology:null,climateA:null,climateB:null,realmLight:null,cloudDeck:null,
+        realmBed:null,realmEdge:null,realmFilm:null,realmAccent:null,realmHaze:null,realmFill:null,
+        bounceLow:new Float32Array(4),bounceHigh:new Float32Array(4),directColor:new Float32Array(4),
+        airColor:new Float32Array(4),rayColor:new Float32Array(4),glowPoint:null,glowTint:null});
+      const foliage=garden?{UB_SPRAYS:1}:{};
+      const coverage=r.samples>1;
+      const vs=vert(source.VERT),fs=frag(source.FRAG),screen=vert(source.SKYV);
+      const options={UB_QUALITY:1,...foliage,...(maps.noiseAtlas?{UB_NOISE_TILE:1}:{}),
+        ...(surveyed?{UB_SURVEY:1}:{}),...(coverage?{LEAF_COVERAGE:1}:{})};
+      const color=(key,extra)=>r.compile(key,vs,fs,{...options,...extra});
+      this.depthMat=r.compile('sun masks',depthVertex,depthFragment,foliage);
+      this.solidLight=r.compile('sun depth',depthVertex,solidDepth,foliage);
+      this.preZ=r.compile('view masks',vs,viewDepth,options);
+      this.solidView=r.compile('view depth',vs,solidDepth,options);
+      this.panMaterial=()=>color('salt crust',{UB_PAN:1,UB_NO_ROCK:1,UB_NO_REEF:1,UB_NO_ECOLOGY:1,UB_HOME:16});
+      if(d.textures.ranges)this.horizon=r.texture(d.textures.ranges);
+      this.skyU=uniforms({eventSky:null,salar:null,horizonMap:this.horizon||this.cloud,rangeRows:null,foothills:null,skyWeather:null,skyArt:null,skyBeam:null,skyRanges:null,skyGrade:0,cloudDeck:null,right:null,up:null,forward:null,sun:null,moon:null,sunTint:null,horizon:null,zenith:null,mist:null,
+        cloudBase:null,cloudRim:null,marine:null,marineEye:null,lens:null,rain:0,inside:0,time:0,opening:0,clouds:0,night:0,solar:0,lunar:0,cloudMap:this.cloud});
+      u.horizonMap=this.skyU.horizonMap;u.salar=this.skyU.salar;
+      this.sky=r.compile('sky',screen,frag(source.SKYF));
+      if(!small&&coverage&&r.maxSamples>=2){
+        this.scaleControl=new SceneScale(this.gl);
+        this.beauty=r.target('scene',Math.min(4,r.maxSamples));
+        this.gleam=[r.target('bloom'),r.target('bloom')];
+        this.gleamU=uniforms({colorMap:null,spread:[0,0],extractLight:0});
+        this.blur=r.compile('bloom',screen,gleamFragment);
+        this.postU=uniforms({colorMap:null,zMap:null,projection:null,stepUV:null,sharpen:0,gleamMap:null,finishArt:[0,0,0,0]});
+        this.post=r.compile('resolve',screen,finalFragment);
+      }
+      // Share a single shader program between blended, ordinary and
+      // depth-equal draws. Only GL state differs for these variants.
+      this.general=()=>this.opaque??=color('all biomes');
+      const valid=id=>Number.isInteger(id)&&id>=0&&id<17;
+      const preset=id=>{
+        const flags={UB_HOME:id};
+        let omit=0;
+        if(id<14){flags.UB_NO_DESERT=1;omit|=1<<31}
+        if(id!==13){flags.UB_NO_REEF=1;omit|=7<<27}
+        if(id===0||id>=14){flags.UB_NO_ECOLOGY=1;omit|=4095<<13}
+        if(id===0)flags.UB_NO_ROCK=1;
+        const set={home:id,omit,local:color('biome '+id,flags),ground:null,scenery:null};
+        if(id!==16){
+          set.scenery=color('foliage '+id,{...flags,UB_SCENERY:1,UB_NO_ECOLOGY:1,UB_NO_DESERT:1});
+          set.ground=color('terrain '+id,{...flags,UB_GROUND:1,...(id?{UB_EARTH:1}:{})});
+        }
+        return set;
+      };
+      this.zeroPool=[0,0,0,0];
+      const id=d.initialBiome;
+      if(valid(id)){
+        this.regions=new Map([[id,preset(id)]]);
+        Object.assign(this,this.regions.get(id));
+        this.warmRegions=()=>{
+          this.warmRegions=null;
+          this.preparingRegions=r.ready([this.general()]).then(()=>{this.preparingRegions=null});
+        };
+        this.prepareRegion=next=>{
+          if(!valid(next)||this.regions.has(next)||this.loading||this.failedRegion===next)return;
+          this.warmRegions?.();
+          if(this.preparingRegions)return;
+          for(const [key,set] of this.regions)if(key!==this.home){
+            this.releaseRegion(set);this.regions.delete(key);
+          }
+          const set=preset(next);
+          this.loading=r.ready([set.local,set.scenery,set.ground]).then(ok=>{
+            this.loading=null;
+            if(ok&&!this.retired)this.regions.set(next,set);
+            else{this.failedRegion=next;this.releaseRegion(set)}
+          });
+        };
+      }
+      if(id===16)this.pan=this.panMaterial();
+      r.targetPass(null);
+      this.programsReady=r.ready([this.local||this.general(),this.scenery,this.ground,this.sky,this.depthMat,this.solidLight,
+        this.preZ,this.solidView,this.pan,this.blur,this.post]);
+    }
+    releaseRegion(set){for(const key of ['local','scenery','ground'])set[key]?.dispose()}
+    upload(h){
+      h.geometry=new UBGPU.Geometry(h);
+      if(h.panCount&&!this.pan)this.pan=this.panMaterial();
+      if(h.materials&this.omit)this.warmRegions?.();
+    }
+    begin(w,h,c,grove,riding){
+      if(this.canvas.width!==w)this.canvas.width=w;
+      if(this.canvas.height!==h)this.canvas.height=h;
+      this.serial++;this.view=c;
+      this.usePost=!!this.beauty&&w*h<=3200000;
+      const scale=this.scaleControl?.resize(w,h,this.usePost&&riding)??1;
+      if(this.usePost){
+        try{
+          const width=Math.round(w*scale),height=Math.round(h*scale);
+          this.beauty.size(width,height);
+          for(const target of this.gleam)target.size(Math.ceil(width/6),Math.ceil(height/6));
+          update(this.postU,{colorMap:this.beauty.color,zMap:this.beauty.depth,gleamMap:this.gleam[0].color,
+            sharpen:1.35*(1-scale),stepUV:[1/width,1/height]});
+        }catch(error){
+          console.warn('Underbough: using direct antialiasing',error);
+          this.usePost=false;this.beauty.dispose();this.beauty=null;
+          for(const target of this.gleam)target.dispose();
+        }
+      }
+      this.commands.length=this.translucent.length=this.casters.length=0;
+      const u=this.params,l=c.weather;
+      if(grove!==this.grove){
+        this.grove=grove;
+        if(grove)this.api.updateTexture(this.maps.groveMap,128,grove.packed);
+      }
+      const art=l.world,neutral=[0,0,0];
+      if(this.regions&&art){
+        if(art.a===art.b&&this.home!==art.a&&this.regions.has(art.a))Object.assign(this,this.regions.get(art.a));
+        if(art.b!==this.home)this.prepareRegion(art.b);
+      }
+      this.panView=art?.a===16&&art.b===16&&!art.canopy&&c.marine[0]===0;
+      this.atHome=!!this.local&&(!art||(art.a===this.home&&art.b===this.home))&&(this.home===13||c.marine[0]===0);
+      const climates=art?[art.mist,art.storm,art.dust,art.frost]:[0,0,0,0];
+      if(this.usePost){
+        const power=art?.shimmer??0;
+        this.postU.finishArt.value=art?[.081+.136*power+.043*c.marine[0]+l.night*.049,
+          l.night,art.storm,.52+l.night*.48]:[0,0,0,0];
+      }
+      const deck=art?.deck??[0,0,1,0];
+      const drift=(l.cloudTime??c.time)*(art ? .72+.48*art.wind : 1);
+      const cloudDeck=[deck[0]+drift*.00088,deck[1]-drift*.00054,deck[2],deck[3]];
+      update(u,{cloudDeck,contactBall:l.contact??[0,0,0,0],trailInk:l.ink??[0,0,0,0],beading:l.beading??0,breeze:[art?.wind??0,art&&!l.reduced?1:0],
+        ecology:art?[art.a,art.b,art.t,1]:[0,0,0,0],
+        climateA:art?[art.direct,art.softness,art.canopy,art.wind]:[1,0,0,0],
+        climateB:climates,realmLight:[art?.gloss??0,art?.shimmer??0,c.clouds,this.small?1:0],
+        glowPoint:art?.lamp?.position??this.zeroPool,glowTint:art?.lamp?.color??neutral,
+        realmBed:art?.bed??neutral,realmEdge:art?.edge??neutral,realmFilm:art?.film??neutral,
+        realmAccent:art?.accent??neutral,realmHaze:art?.haze??neutral,realmFill:art?.fill??neutral});
+      update(u,{eye:c.eye,right:c.right,up:c.up,forward:c.f,sun:c.sun,marine:c.marine,
+        projection:c.gpuView.slice(45,49),opening:c.opening,rain:c.rain,
+        time:c.time,inside:c.inside,groundWet:c.ground,ambientTone:l.ambient,keyTone:l.key,
+        lightingPhase:[l.light,l.night],desertLight:Math.min(1,Math.max(0,l.aridity||0)),
+        poolHorizon:l.horizon,poolZenith:l.zenith,shadeFocus:grove?.focus??this.zeroPool,
+        floodTile:grove?.floodTile??this.zeroPool,groveTile:[grove?.x||0,grove?.z||0,1/96,grove?1:0]});
+      UBRender.radiance(u);
+      const relief=art?U_SCENES[art.a].height*(1-art.t)+U_SCENES[art.b].height*art.t:0;
+      const coast=id=>id===9||id===12?1:0;
+      const peaks=id=>id===3?.95:id===7?1:0;
+      const skyRanges=art?[relief,coast(art.a)*(1-art.t)+coast(art.b)*art.t,peaks(art.a)*(1-art.t)+peaks(art.b)*art.t,l.aridity||0]:this.zeroPool;
+      const trail=c.grove?.route,skyGrade=trail?trail.pitch+trail.step/trail.period:.27;
+      const salt=art&&this.horizon?+(art.a===16)*(1-art.t)+(art.b===16?art.t:0):0;
+      const salar=[skyGrade,relief,salt,l.solar];
+      this.skyU.salar.value=salar;
+      const rows=art&&this.horizon?[U_SCENES[art.a].horizon,U_SCENES[art.b].horizon,art.t,1]:this.zeroPool;
+      const foothills=art?UBForm.mix(ridgeTint(art.a),ridgeTint(art.b),art.t):[1,1,1];
+      foothills.push(art?bm(U_SCENES[art.a].ridgeDetail,U_SCENES[art.b].ridgeDetail,art.t):0);
+      update(this.skyU,{eventSky:l.eventSky??[0,0,0,0],cloudDeck,skyWeather:climates,skyRanges,rangeRows:rows,foothills,skyGrade,skyArt:[art?.wind??1,art?.shimmer??0,art?.canopy??0,art?1:0],skyBeam:c.sun,
+        right:c.right,up:c.up,forward:c.f,sun:c.skySun,marine:c.marine,marineEye:c.eye,
+        moon:l.moon,sunTint:l.sunTint,horizon:l.horizon,zenith:l.zenith,mist:l.mist,cloudBase:l.cloudBase,cloudRim:l.cloudRim,
+        night:l.night,solar:l.solar,lunar:l.lunar,lens:[c.fx,c.fy],rain:c.rain,inside:c.inside,time:l.cloudTime??c.time,opening:c.opening,clouds:c.clouds});
+      const data=c.gpuView;
+      for(let i=0;i<3;i++)this.center[i]=data[i+33];
+      for(let i=0;i<9;i++)this.frame[i]=data[i+36];
+      u.shadowStep.value=data[49];u.shadowAspect.value=data[50];
+      this.lightSnap[0]=data[52];this.lightSnap[1]=data[53];
+    }
+    submit(h,t,z,visible){
+      const entry={h,t,z};
+      if(visible&&(h.materials&this.omit))this.atHome=false;
+      if(visible)(t.transparent?this.translucent:this.commands).push(entry);
+      if(t.noCaster||t.shadow||t.pool||t.alpha<.995||t.radius>115)return;
+      if(t.cast===false||t.cast===undefined&&!this.canShade(t))return;
+      if(t.sphere){
+        // Cast the ball once, with its real radius and centre. Pigment seams,
+        // glaze chips and rotating paint do not change a sphere's silhouette.
+        const shell=this.ballDepth??=this.makeBallDepth(t.sphere);
+        this.casters.push({h,z,geometry:shell.geometry,t:{...t,m:shell.model,count:shell.count}});
+      }else this.casters.push(entry);
+    }
+    makeBallDepth(radius){
+      const mesh=UBRender.orb(radius);
+      return {geometry:new UBGPU.Geometry(mesh),count:mesh.count,model:[1,0,0,0,1,0,0,0,1]};
+    }
+    canShade(t){
+      return !!(UBRender.projectObject(this.view,t,2,true)&2);
+    }
+    indexView(source,indices){return new UBGPU.Geometry(null,source,indices)}
+    // A forest cell spans both banks. Cull each small, wind-padded box
+    // against this frame's view before either colour or depth is submitted.
+    // Concatenate surviving index runs in source order. The prefix table
+    // maps both ends of a partial ground-cover draw across the removed runs.
+    clip(list,out,light=false){
+      out.length=0;
+      for(const entry of list){
+        const {h,t}=entry;
+        // Custom silhouettes and partial packet views have their own
+        // triangle order. Their indices must never be treated as packets.
+        if(!h.groups||!(t.stationary||t.fixed)||entry.geometry||(!light&&t.nearest>110)){out.push(entry);continue;}
+        const state=h.geometry.userData;
+        let batch;
+        if(t.fixed){
+          // A single plant mesh has many placements. Keep the fully visible
+          // ones in the original instance batch. Reserve separate index
+          // views only for placements with substantial off-screen geometry.
+          const pool=state.clusters??=[];
+          if(pool.frame!==this.serial){pool.frame=this.serial;pool.used=0;}
+          if(pool.used>=16){out.push(entry);continue;}
+          batch=pool[pool.used]??={ends:new Uint16Array(h.groups.length/6+1)};
+          this.visibility(batch,h,t.offset,light,t.m);
+          if(batch.total===h.count){out.push(entry);continue;}
+          if(batch.total)pool.used++;
+        }else{
+          batch=state[light?'lightPackets':'packets']??={ends:new Uint16Array(h.groups.length/6+1)};
+          if(batch.frame!==this.serial){
+            batch.frame=this.serial;batch.offset=t.offset;
+            this.visibility(batch,h,t.offset,light);
+          }
+          if(batch.total===h.count||batch.offset!==t.offset){out.push(entry);continue;}
+        }
+        const {ends,total,geometry}=batch,size=h.packetSize;
+        const rebase=i=>{
+          if(!total||i>=h.count)return total;
+          const k=Math.floor(i/size);
+          return Math.min(ends[k]+i-k*size,ends[k+1]);
+        };
+        const from=rebase(t.from),count=rebase(t.from+t.count)-from;
+        if(!light)this.hidden+=t.count-count;
+        if(count)out.push({h,t:{...t,from,count},z:entry.z,geometry});
+      }
+      return out;
+    }
+    visibility(batch,h,offset,light,model=null){
+      const c=this.view,eye=light?this.params.lightCenter.value:c.eye;
+      const frame=light?this.params.lightFrame.value:null;
+      const ends=batch.ends,size=h.packetSize;
+      const total=batch.total=UBRender.packets(h,offset,eye,c,frame,model,ends);
+      if(!total||total===h.count)return;
+      const next=UBRender.outIndex.view();
+      let changed=!batch.geometry;
+      for(let j=1;j<ends.length;j++)if(ends[j]!==next[j]){changed=true;break}
+      if(!changed)return;
+      ends.set(next);
+      if(!batch.geometry)batch.geometry=this.indexView(h.geometry,new Uint16Array(h.count));
+      const array=batch.geometry.index;
+      for(let k=0;k<ends.length-1;k++){
+        if(ends[k+1]===ends[k])continue;
+        let first=k;
+        while(k+2<ends.length&&ends[k+2]!==ends[k+1])k++;
+        const start=first*size,end=Math.min(h.count,(k+1)*size);
+        if(h.index)array.set(h.index.subarray(start,end),ends[first]);
+        else for(let j=start,i=ends[first];j<end;j++)array[i++]=j;
+      }
+      batch.geometry.dirty=total;
+    }
+    group(list,light){
+      const ready=this.grouped,table=UBRender.batch.reserve(list.length*8);
+      ready.length=0;
+      const a=table.view(),token={};
+      for(let i=0;i<list.length;i++){
+        const {h,t,geometry}=list[i],k=i*4;
+        a[k]=0;
+        if(!t.fixed||t.coverage!==1||t.mask!==1||t.transparent||t.opacity!==1||t.from||t.count!==h.count||geometry)continue;
+        const state=h.geometry.userData;
+        if(state.token!==token){state.token=token;state.key=i+1}
+        a[k]=state.key;a[k+1]=+(t.nearest<62&&t.radius<185);
+      }
+      const n=UBlood.check(UBlood.e.ub_batches(table.p,table.n,+light));
+      for(let i=0;i<list.length;i++){
+        const count=a[i*4+2];
+        if(!count)continue;
+        const entry=list[i];
+        if(count===1){ready.push(entry);continue}
+        const source=entry.h.geometry,side=a[i*4+1];
+        const bins=source.userData.batches??=[];
+        const group=bins[side]??=new UBGPU.Geometry(null,source,source.index,true);
+        const last=group.last??=[],data=group.instances;
+        for(let j=0,k=i;j<count;j++,k=a[k*4+3]-1){
+          const t=list[k].t;
+          if(last[j]===t)continue;
+          last[j]=t;
+          const at=j*24;
+          data.set(t.m,at);data.set(t.n,at+9);data.set(t.offset,at+18);data.set(t.tint,at+21);
+          group.dirty=count*24;
+        }
+        last.length=count;group.instanceCount=count;
+        ready.push({h:entry.h,t:entry.t,geometry:group});
+      }
+      if(ready.length!==n)throw Error('Incomplete instance stream');
+      return ready;
+    }
+    renderList(list,sky){
+      if(sky)this.hidden=0;
+      const solid=this.group(this.clip(list,sky?this.clipped:this.clippedLight,!sky),!sky);
+      const end=solid.length;
+      if(sky)for(const e of this.clip(this.translucent,this.clippedBlend))solid.push(e);
+      const n=solid.length,queue=UBRender.plan.reserve(26*n+4),data=queue.view();
+      for(let i=0,p=0;i<n;i++,p+=12){
+        const {h,t,z,geometry}=solid[i];
+        data[p]=(h.solidView?1:0)|(h.solidLight?2:0)|(h.timber?4:0)|(h.scenery?8:0)|(geometry?16:0);
+        data[p+1]=t.nearest;data[p+2]=t.radius;data[p+3]=t.coverage;data[p+4]=t.mask;
+        data[p+5]=t.from;data[p+6]=t.count;data[p+7]=h.count;data[p+8]=h.panCount;
+        data[p+9]=h.landCount;data[p+10]=h.leafCount;data[p+11]=z||0;
+      }
+      const mode=sky?1|(this.usePost||this.small?2:0)|(this.panView?4:0)|(this.atHome?8:0)|
+        (this.ground?16:0)|(this.home===0?32:0):0;
+      const count=UBlood.check(UBlood.e.ub_draws(queue.p,queue.n,end,mode));
+      const paint=sky?(this.atHome?this.local:this.general()):null;
+      const programs=[this.depthMat,this.solidLight,this.solidView,this.preZ,paint,paint,
+        this.scenery,this.scenery,this.ground,this.pan,paint];
+      let draws=0;
+      for(let i=0,p=n*12;i<count;i++,p+=4){
+        const id=data[p+1];
+        if(id===11){this.api.screen(this.sky,this.skyU,11);continue}
+        const entry=solid[data[p]];
+        if(id<2||id>3)draws++;
+        this.api.issue(programs[id],this.params,id,entry.geometry||entry.h.geometry,entry.t,data[p+2],data[p+3]);
+      }
+      return draws;
+    }
+    finish(stats){
+      const timed=this.scaleControl?.begin();
+      try{this.renderFrame(stats)}
+      finally{if(timed)this.scaleControl.end()}
+    }
+    renderFrame(stats){
+      const r=this.api,post=+!!this.usePost,ops=this.ops;
+      const n=UBlood.check(UBlood.e.ub_graph(ops.p,8,post,+(post&&this.postU.finishArt.value[0]>0)));
+      // Copy the pass IDs before executing commands. A mesh queue
+      // allocation during a draw can grow the heap and invalidate its view.
+      const graph=this.graph??=new Int32Array(8);
+      graph.set(new Int32Array(UBlood.e.memory.buffer,ops.p,n));
+      let shadows=0;
+      for(let i=0;i<n;i++){
+        const op=graph[i];
+        switch(op){
+          case 4:r.targetPass(this.target,1);shadows=this.renderList(this.casters,false);break;
+          case 5:
+            r.targetPass(post?this.beauty:null,2);
+            stats.draws=this.renderList(this.commands,true);break;
+          case 6:this.beauty.resolve();break;
+          case 7:case 8:case 9:{
+            const [a,b]=this.gleam,src=op===7?this.beauty:op===8?a:b;
+            const spread=op===7?[1.57/src.width,1.57/src.height]:op===8?[1/src.width,0]:[0,1/src.height];
+            update(this.gleamU,{colorMap:src.color,spread,extractLight:+(op===7)});
+            r.targetPass(op===8?b:a);r.screen(this.blur,this.gleamU);break;
+          }
+          case 10:
+            this.postU.projection.value=this.params.projection.value;
+            r.targetPass(null);r.screen(this.post,this.postU);break;
+          default:throw Error('Invalid Blood render pass');
+        }
+      }
+      stats.contactOcclusion=!!post;
+      stats.visibleTriangles=stats.triangles-this.hidden/3;
+      stats.shadowDraws=shadows;stats.shadowSize=this.res;stats.shadowReused=false;
+    }
+    dispose(){
+      if(this.retired)return;
+      this.retired=true;this.scaleControl?.dispose();this.ops?.dispose();
+      this.ballDepth?.geometry.dispose();this.api.dispose();this.regions?.clear();
+    }
+  }
+  return RenderPass;
+})();

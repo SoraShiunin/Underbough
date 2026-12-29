@@ -1,0 +1,122 @@
+/// Shaft movement stays in world space until the lower tread catches the ball.
+/// Layout 0..2 position, 3..5 velocity, 6..8 throat centre, 9..10 basis,
+/// 11..12 axes, 13 target, 14..16 lower origin, 17 age, 18 roll, 19 bounces,
+/// 20 last chip time, 21..23 chip impulse and normal, 24..27 landing data.
+namespace underbough
+
+priv const SHAFT: u64 = 28
+priv const RADIUS: f64 = 0.66
+priv const WALL_DEPTH: f64 = 5.45
+
+priv fn norm(x: f64, z: f64) -> f64 {
+    let m = std.f64.max(x.abs(), z.abs())
+    if m == 0.0 { return 0.0 }
+    let a = x / m
+    let b = z / m
+    (a * a + b * b).sqrt() * m
+}
+
+@export("ub_drop")
+pub fn drop_in(mut d: [f64], speed: f64, lateral: f64) -> i32 {
+    if d.len() != SHAFT || !speed.is_finite() || !lateral.is_finite() { return -1 }
+    d[3] = (d[10] * speed + d[9] * lateral) * 0.58
+    d[4] = -0.65
+    d[5] = (d[9] * speed - d[10] * lateral) * 0.58
+    d[13] = speed
+    d[14] = d[6]
+    d[15] = d[7] - RADIUS - 9.6
+    d[16] = d[8] - 8.0
+    d[17] = 0.0
+    d[19] = 0.0
+    d[20] = -1.0
+    0
+}
+
+priv fn wall_response(mut d: [f64], depth: f64) {
+    let skin = RADIUS * smooth(0.0, 0.15, d[17])
+    let taper = 1.013 - 0.20 * bound(depth / WALL_DEPTH, 0.0, 1.0)
+    let rx = std.f64.max(0.65, d[11] * taper - skin)
+    let rz = std.f64.max(1.05, d[12] * taper - skin)
+    let c = d[9]
+    let n = d[10]
+    let x = (d[0] - d[6]) * c - (d[2] - d[8]) * n
+    let z = (d[0] - d[6]) * n + (d[2] - d[8]) * c
+    let length = norm(x / rx, z / rz)
+    if length <= 1.0 { return }
+    let bx = x / length
+    let bz = z / length
+    d[0] = d[6] + bx * c + bz * n
+    d[2] = d[8] - bx * n + bz * c
+    let nx = bx / (rx * rx)
+    let nz = bz / (rz * rz)
+    let scale = norm(nx, nz)
+    let wx = (nx * c + nz * n) / scale
+    let wz = (-nx * n + nz * c) / scale
+    let normal = d[3] * wx + d[5] * wz
+    if normal <= 0.05 { return }
+    d[3] -= 1.12 * normal * wx
+    d[5] -= 1.12 * normal * wz
+    d[19] += 1.0
+    if normal > 2.6 && d[17] > d[20] + 0.14 {
+        d[20] = d[17]
+        d[21] = normal
+        d[22] = wx
+        d[23] = wz
+    }
+}
+
+@export("ub_fall")
+pub fn fall(mut d: [f64], dt: f64, steer: f64, gas: f64) -> i32 {
+    if d.len() != SHAFT || !(dt > 0.0 && dt <= 0.25) || !steer.is_finite() || !gas.is_finite() { return -1 }
+    d[17] += dt
+    d[21] = 0.0
+    let depth = d[7] - d[1]
+    let inside = depth < WALL_DEPTH + RADIUS * 0.6
+    let catch_up = if inside { 7.0 } else { 54.0 + 22.0 * gas }
+    let goal = bound(d[13] + gas * 6.0, MIN_SPEED, TOP_SPEED)
+    if !inside && d[5] < 0.0 { d[5] = 0.0 }
+    d[3] += (steer * (if inside { 4.7 } else { 7.6 }) - d[3]) * std.f64.min(1.0, dt * 4.9)
+    d[4] -= 17.8 * dt
+    d[5] += bound(goal - d[5], -catch_up * dt, catch_up * dt)
+    for i in 0..3 { d[i] += d[i + 3] * dt }
+    if inside {
+        wall_response(mut d, depth)
+    } else {
+        let lane = d[0] - d[14]
+        if lane.abs() > EDGE {
+            d[0] = d[14] + sign(lane) * EDGE
+            if sign(lane) == sign(d[3]) { d[3] *= -0.18 }
+        }
+    }
+    d[18] = (d[18] + norm(d[3], d[5]) * dt / 0.52) % TAU
+    d[24] = d[2] - d[16]
+    d[25] = d[0] - d[14]
+    0
+}
+
+@export("ub_catch")
+pub fn land(mut d: [f64], tread_height: f64) -> i32 {
+    if d.len() != SHAFT || !tread_height.is_finite() { return -1 }
+    if d[1] > tread_height { return 0 }
+    d[1] = tread_height
+    d[24] = std.f64.max(0.0, d[24])
+    d[26] = bound(d[5], MIN_SPEED, TOP_SPEED)
+    d[27] = -d[4]
+    1
+}
+
+test "shaft bounces, respects the catch ramp and preserves steering" {
+    let d: [f64; 28] = [0.0; 28]
+    d[9] = 1.0
+    d[11] = 1.6
+    d[12] = 3.2
+    assert drop_in(mut d, 30.0, 0.5) == 0
+    let hit = false
+    for _ in 0..220 {
+        let y = d[1]
+        assert fall(mut d, 1.0 / 120.0, -1.0, 1.0) == 0 && d[1] < y
+        if land(mut d, -9.6) == 1 { hit = true; break }
+    }
+    assert hit && d[19] > 0.0 && d[25].abs() <= EDGE
+    assert d[26] >= 8.0 && d[26] <= 37.0 && d[27] > 16.0
+}

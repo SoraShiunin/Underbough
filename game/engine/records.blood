@@ -1,0 +1,60 @@
+/// Public course identifiers and checksums for accidental save corruption.
+/// These two ASCII formats deliberately retain their original FNV-1a values.
+namespace underbough
+
+@export("ub_stamp")
+pub fn stamp(text: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..text.len() { h = salt(h ^ text[i].to_u32(), 16777619) }
+    h
+}
+
+@export("ub_rank")
+pub fn rank(trial: i32, da: f64, ta: f64, db: f64, tb: f64) -> i32 {
+    if trial == 0 && da != db { return if da > db { -1 } else { 1 } }
+    if ta < tb { -1 } else if ta > tb { 1 } else { 0 }
+}
+
+@export("ub_valid_score")
+pub fn valid_score(distance: f64, time: f64) -> i32 {
+    if distance.is_finite() && time.is_finite() && distance > 0.0 && time > 0.0 { 1 } else { 0 }
+}
+
+@export("ub_sector")
+pub fn sector(mut result: [f64], end: f64, last: f64, best: f64, old: f64) -> i32 {
+    if result.len() != 3 || !end.is_finite() || !last.is_finite() { return -1 }
+    result[0] = (end * 100.0 + 0.5).floor() - (last * 100.0 + 0.5).floor()
+    result[1] = (best * 100.0 + 0.5).floor() - (old * 100.0 + 0.5).floor()
+    result[2] = result[0] - result[1]
+    0
+}
+
+@export("ub_guide")
+pub fn guide(mut result: [f64], z: f64, x: f64, speed: f64, oz: f64, ox: f64,
+             radius: f64, length: f64, shown: i32) -> i32 {
+    if result.len() != 4 { return -1 }
+    if oz <= z { return 0 }
+    let entry = oz - length * 0.97 - z
+    if entry > bound(speed * 2.2, 22.0, 88.0) && shown == 0 { return 0 }
+    result[0] = if ox < -0.75 { 0.0 } else if ox > 0.75 { 2.0 } else { 1.0 }
+    result[1] = lane_percent(x)
+    result[2] = lane_percent(ox - radius * 0.97)
+    result[3] = lane_percent(ox + radius * 0.97)
+    1
+}
+
+priv fn lane_percent(x: f64) -> f64 {
+    (100.0 * bound((x + EDGE) / 9.3, 0.0, 1.0) + 0.5).floor()
+}
+
+test "records rank by trial time or endless distance with stable ties" {
+    let text: [u8; 3] = [97, 98, 99]
+    assert stamp(text) == 440920331
+    assert rank(0, 10.0, 30.0, 9.0, 20.0) == -1
+    assert rank(1, 10.0, 30.0, 9.0, 20.0) == 1
+    assert rank(0, 10.0, 30.0, 10.0, 30.0) == 0
+    assert valid_score(std.f64.INFINITY, 2.0) == 0
+    let row: [f64; 3] = [0.0; 3]
+    assert sector(mut row, 12.849, 7.732, 12.849, 7.824) == 0
+    assert row[0] == 512.0 && row[1] == 503.0 && row[2] == 9.0
+}

@@ -1,0 +1,132 @@
+/// Mix direct, bounced and atmospheric light once per view. Inputs are
+/// the live biome/weather samples. The shader receives linear radiance.
+namespace underbough
+
+priv fn art_weight(a: [f64], id: f64) -> f64 {
+    let a0 = if a[0] == id { 1.0 } else { 0.0 }
+    let b0 = if a[1] == id { 1.0 } else { 0.0 }
+    a[3] * mix(a0,b0,a[2])
+}
+
+@export("ub_radiance")
+pub fn radiance(mut a: [f64]) -> i32 {
+    if a.len() != 90 { return -1 }
+    let day = a[4]
+    let night = a[5]
+    let old = art_weight(a,0.0)
+    let shore = art_weight(a,5.0)+art_weight(a,9.0)+art_weight(a,11.0)+art_weight(a,12.0)
+    let direct = a[6]
+    let canopy = a[8]
+    let wet = a[14]
+    let inside = a[17]
+    let arid = a[18]
+    let clear = (1.0-0.78*a[19])*(1.0-0.77*inside)
+    let growth = old*clear*(1.0-night)
+    let key = if a[3] != 0.0 { (1.22+0.1*canopy)*(0.43+0.57*direct) } else { 1.0 }
+    let sun = mix(0.56+0.44*a[20],1.0,arid)*clear*day*key
+    let density = a[10]*(1.0-inside*0.9)
+    let daylight = clear*day*(1.0-night)
+    let beams = density*direct*(1.0+daylight*(old*0.61+2.81*canopy))*(0.334+0.28*wet)*(1.0-0.68*night)
+    let noon: [f64;3] = [1.09,1.008,0.871]
+    let dusk: [f64;3] = [0.70,0.89,1.08]
+    let redwood: [f64;3] = [1.15,1.06,0.96]
+    let soil: [f64;3] = [0.26,0.22,0.168]
+    let sand: [f64;3] = [0.50,0.316,0.171]
+    let sky: [f64;3] = [0.49,0.57,0.67]
+    let dry: [f64;3] = [0.595,0.642,0.71]
+    let bounce: [f64;3] = [0.196,0.186,0.166]
+    let fill: [f64;3] = [0.405,0.445,0.501]
+    let tone: [f64;3] = [0.83,0.91,1.03]
+    let glow: [f64;3] = [1.18,1.08,0.94]
+    let sea: [f64;3] = [0.11,0.62,0.75]
+    for i in 0..21 { a[49+i] = std.f64.max(0.0,a[28+i]).pow(2.2) }
+    for i in 0..3 {
+        let tint = mix(noon[i],dusk[i],night)
+        a[78+i] = a[49+i]*tint*mix(1.0,redwood[i],growth)*sun
+        let ground = mix(soil[i],sand[i],arid)
+        let cloud = mix(sky[i],dry[i],arid)
+        let ambient = a[52+i]*(1.0-0.38*inside)
+        if a[3] != 0.0 {
+            let accent = a[22+i]*a[21]*(0.051+0.16*night)
+            ground = mix(ground,a[55+i]*0.39+bounce[i],0.53)+accent
+            cloud = mix(cloud,a[58+i]*0.28+fill[i],0.53)+accent
+            ambient *= tone[i]*(1.0+0.083*canopy*day)
+        }
+        a[70+i] = ground*ambient
+        a[74+i] = cloud*ambient
+        a[82+i] = a[25+i]*(0.32+0.68*day)
+        a[86+i] = mix(a[28+i]*a[82+i]*glow[i],sea[i]*a[16],wet)*beams
+    }
+    a[73] = a[3]*night*(1.0-inside)*(1.0-0.49*wet)
+    a[77] = growth
+    a[81] = old*day*clear
+    a[85] = ((0.031+0.064*shore+0.19*a[12]*a[11]+0.084*canopy)*density+old*0.057*day)*(1.0-wet)
+    a[89] = 0.12+0.29*canopy+0.45*wet
+    0
+}
+
+priv fn terrain_octave(tex: [u8], u: f64, v: f64, cells: i32, ch: u64) -> f64 {
+    let x = u*cells.to_f64()
+    let y = v*cells.to_f64()
+    let i = x.floor().to_i32()
+    let j = y.floor().to_i32()
+    let mask = cells-1
+    let a = ((j & mask).to_u64()<<10)+ch
+    let b = (((j+1) & mask).to_u64()<<10)+ch
+    let l = (i & mask).to_u64()<<2
+    let r = ((i+1) & mask).to_u64()<<2
+    let s = smooth(0.0,1.0,x-i.to_f64())
+    let t = smooth(0.0,1.0,y-j.to_f64())
+    let low = tex[a+l].to_f64()*(1.0-s)+tex[a+r].to_f64()*s
+    let high = tex[b+l].to_f64()*(1.0-s)+tex[b+r].to_f64()*s
+    (low*(1.0-t)+high*t)/127.5-1.0
+}
+
+priv fn unorm(x: f64) -> u8 {
+    bound((x+0.5).floor(),0.0,255.0).to_u8()
+}
+
+/// Red/green deterministic noise, blue mineral grain and alpha ridges.
+/// Repeating the 128-square field across the full tile keeps its seams shut.
+@export("ub_watershed")
+pub fn watershed(mut tex: [u8], field: [u8]) -> i32 {
+    if tex.len() != 262144 || field.len() != 65536 { return -1 }
+    let rng: u32 = 0x9aca73b4
+    for i in 0..65536 {
+        rng ^= rng<<13
+        rng ^= rng>>17
+        rng ^= rng<<5
+        tex[4*i] = (rng>>24).to_u8()
+        tex[4*i+1] = ((rng>>16)&255).to_u8()
+    }
+    for y in 0..128 {
+        let line = y.to_f64()
+        let w = smooth(0.0,0.053*128.0,std.f64.min(line+0.5,127.5-line))
+        for x in 0..128 {
+            let j = (y*128+x)*4
+            let i = (y*256+x)*4+2
+            let r = field[j].to_f64()
+            let b = mix(r,field[j+2].to_f64(),w)
+            let tone = unorm(127.5+0.72*(b-127.5)+0.49*(r-127.5)+0.39*(field[j+1].to_f64()-135.15))
+            tex[i] = tone
+            tex[i+512] = tone
+            tex[i+131072] = tone
+            tex[i+131584] = tone
+        }
+    }
+    for j in 0..256 {
+        for i in 0..256 {
+            let x = (i.to_f64()+0.5)/256.0
+            let y = (j.to_f64()+0.5)/256.0
+            let u = x+0.073*terrain_octave(tex,x,y,4,0)+0.017*terrain_octave(tex,x,y,16,1)
+            let v = y+0.071*terrain_octave(tex,x,y,4,1)+0.016*terrain_octave(tex,x,y,16,0)
+            let fault = terrain_octave(tex,u,v,8,1)
+            let main = 1.0-(fault+0.24*terrain_octave(tex,u,v,16,0)).abs()
+            let cut = 1.0-terrain_octave(tex,u-0.021*fault,v,32,1).abs()
+            let shard = 1.0-terrain_octave(tex,u,v,64,0).abs()
+            let height = 0.55*main*main+(0.11+0.19*main)*cut+0.115*shard+0.035*terrain_octave(tex,x,y,128,1)
+            tex[(j*256+i)*4+3] = unorm(255.0*height)
+        }
+    }
+    0
+}

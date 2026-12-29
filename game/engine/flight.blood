@@ -1,0 +1,146 @@
+/// Freecam has a state block separate from every rider. The host samples
+/// actual mesh heights between projections onto the 40 m spherical cap.
+namespace underbough
+
+priv const CAMERA: u64 = 16
+priv const TETHER: f64 = 40.0
+
+priv fn norm3(x: f64, y: f64, z: f64) -> f64 {
+    let m = std.f64.max(x.abs(), std.f64.max(y.abs(), z.abs()))
+    if m == 0.0 { return 0.0 }
+    let a = x / m
+    let b = y / m
+    let c = z / m
+    (a * a + b * b + c * c).sqrt() * m
+}
+
+priv fn constrain(mut c: [f64]) {
+    let delta: [f64; 3] = [0.0; 3]
+    for i in 0..3 { delta[i] = c[i] - c[i + 6] }
+    let d = norm3(delta[0], delta[1], delta[2])
+    if d > TETHER {
+        let radial: f64 = 0.0
+        for i in 0..3 { radial += delta[i] * c[i + 3] / d }
+        for i in 0..3 {
+            c[i] = c[i + 6] + delta[i] * TETHER / d
+            c[i + 3] -= std.f64.max(0.0, radial) * delta[i] / d
+        }
+    }
+    c[9] = std.f64.min(TETHER, d)
+}
+
+@export("ub_limit")
+pub fn limit_flight(mut c: [f64]) -> i32 {
+    if c.len() != CAMERA { return -1 }
+    constrain(mut c)
+    0
+}
+
+@export("ub_skim")
+pub fn skim(mut c: [f64], ground: f64) -> i32 {
+    if c.len() != CAMERA || !ground.is_finite() { return -1 }
+    if c[1] < ground {
+        c[1] = ground
+        c[4] = std.f64.max(0.0, c[4])
+    }
+    let x = c[0] - c[6]
+    let y = c[1] - c[7]
+    let z = c[2] - c[8]
+    let d = norm3(x, y, z)
+    if d <= TETHER + 0.000001 {
+        c[9] = std.f64.min(TETHER, d)
+        return 1
+    }
+    let d2 = x * x + z * z
+    let scale = (std.f64.max(0.0, 1600.0 - y * y) / (if d2 > 0.0 { d2 } else { 1.0 })).sqrt()
+    c[0] = c[6] + x * scale
+    c[2] = c[8] + z * scale
+    0
+}
+
+@export("ub_fly")
+pub fn fly(mut c: [f64], dt: f64, fov: f64, horizontal: f64, vertical: f64,
+           along: f64, across: f64, lift_axis: f64, speed: f64, reduced: i32) -> i32 {
+    if c.len() != CAMERA || !(dt >= 0.0 && dt <= 0.25) || !fov.is_finite() || !speed.is_finite() { return -1 }
+    if !(horizontal + vertical + along + across + lift_axis).is_finite() { return -2 }
+    let rate = fov / 60.0 * 1.57 * dt
+    c[10] += horizontal * rate
+    c[11] = bound(c[11] + vertical * rate, -1.567, 1.567)
+    let sx = c[10].sin()
+    let cz = c[10].cos()
+    let cp = c[11].cos()
+    c[12] = sx * cp
+    c[13] = c[11].sin()
+    c[14] = cz * cp
+    let dir: [f64; 3] = [c[12] * along + cz * across, c[13] * along + lift_axis, c[14] * along - sx * across]
+    let gain = speed / std.f64.max(1.0, norm3(dir[0], dir[1], dir[2]))
+    let t = if reduced != 0 { 1.0 } else { 1.0 - (-dt * 12.0).exp() }
+    let out: f64 = 0.0
+    for i in 0..3 {
+        c[3 + i] += (dir[i] * gain - c[3 + i]) * t
+        if c[3 + i].abs() < 0.0005 { c[3 + i] = 0.0 }
+        out += c[3 + i] * (c[i] - c[i + 6])
+    }
+    let radius = std.f64.max(0.001, c[9])
+    out /= radius
+    c[15] = out
+    let brake = std.f64.max(0.0, out) * smooth(37.8, TETHER, c[9]) * 0.90
+    for i in 0..3 { c[i] += dt * (c[3 + i] - brake * (c[i] - c[6]) / radius) }
+    constrain(mut c)
+    0
+}
+
+/// A bounded replay uses two 24-value tape frames. Blending roll through 2π
+/// prevents backward spins when the ball crosses its zero angle.
+@export("ub_reel")
+pub fn replay_frame(mut frame: [f64], time: f64) -> i32 {
+    if frame.len() != 48 || !time.is_finite() || !(frame[24] > frame[0]) { return -1 }
+    let t = bound((time - frame[0]) / (frame[24] - frame[0]), 0.0, 1.0)
+    for i in 0..24 {
+        if i == 5 {
+            frame[i] += ((frame[i + 24] - frame[i] + TAU) % TAU) * t
+        } else if i != 21 {
+            frame[i] = mix(frame[i], frame[i + 24], t)
+        }
+    }
+    0
+}
+
+@export("ub_orbit")
+pub fn orbit(mut frame: [f64], p: f64, arc: f64, distance: f64, fork: f64, aspect: f64) -> i32 {
+    if frame.len() != 48 || !(p >= 0.0 && p <= 1.0) { return -1 }
+    let heading = frame[7]
+    let angle = std.f64.PI * p
+    let dir = heading + angle.cos() * arc
+    let radius = distance * (1.0 - 0.32 * angle.sin())
+    frame[13] = frame[10] - dir.sin() * radius * (1.0 - 0.89 * fork)
+    frame[15] = frame[12] - dir.cos() * radius
+    frame[14] = frame[11] + 1.15 + 0.94 * (1.0 + (TAU * p).cos())
+    frame[16] = frame[10] + heading.sin() * 0.83
+    frame[17] = frame[11] + 0.31
+    frame[18] = frame[12] + heading.cos() * 0.83
+    frame[8] = 1.02 + 0.21 * std.f64.max(0.0, 1.0 - aspect)
+    frame[19] = 0.0
+    0
+}
+
+test "flight slides on the cap and cannot sink into the mesh" {
+    let c: [f64; 16] = [0.0; 16]
+    for _ in 0..500 {
+        assert fly(mut c, 0.04, 55.0, 0.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1) == 0
+        assert c[9] <= 40.0
+    }
+    assert c[2] >= 39.9
+    assert skim(mut c, 24.0) == 0
+    assert skim(mut c, 24.0) == 1
+    assert c[1] == 24.0 && (c[2] - 32.0).abs() < 0.000001
+}
+
+test "reel interpolates through zero without reversing" {
+    let a: [f64; 48] = [0.0; 48]
+    a[5] = 6.2
+    a[24] = 1.0
+    a[29] = 0.2
+    assert replay_frame(mut a, 0.5) == 0 && a[5] > 6.2
+    assert orbit(mut a, 0.5, 1.2, 6.0, 0.0, 0.75) == 0 && a[8] > 1.02
+}

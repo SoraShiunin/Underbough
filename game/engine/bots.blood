@@ -1,0 +1,152 @@
+/// Independent competitors see the route and their own state only. The same
+/// 120 Hz race integrator, acceleration and contact responses serve every rider.
+namespace underbough
+
+priv const BRAIN: u64 = 13
+priv const PACE: u64 = 0
+priv const OFFSET: u64 = 1
+priv const BURST: u64 = 2
+priv const BIAS: u64 = 3
+priv const SKILL: u64 = 4
+priv const CARE: u64 = 5
+priv const STEER: u64 = 6
+priv const GAS: u64 = 7
+priv const AVOID: u64 = 8
+priv const SIDE: u64 = 9
+priv const LANE: u64 = 10
+priv const LAST_HIT: u64 = 11
+priv const SPAWN: u64 = 12
+
+@export("ub_bot")
+pub fn competitor(mut b: [f64], seed: u32, index: u32, count: u32, pace: f64) -> i32 {
+    if b.len() != BRAIN || count == 0 || count > 6 || index >= count || !pace.is_finite() { return -1 }
+    let rng = seed ^ salt(index + 1, 0x6a09e667) ^ 0xbb67ae85
+    let width = count.to_f64() - 1.0
+    let relative = index.to_f64() - width * 0.5
+    b[PACE] = bound(pace - relative * 1.8 + (random(mut rng) - 0.5) * 1.46, 17.0, 36.6)
+    b[OFFSET] = random(mut rng) * TAU
+    b[BURST] = random(mut rng) * TAU
+    b[BIAS] = (random(mut rng) - 0.5) * 1.55
+    b[SKILL] = 0.73 + random(mut rng) * 0.36
+    b[CARE] = 0.68 + random(mut rng) * 0.65
+    b[STEER] = 0.0
+    b[GAS] = 0.0
+    b[AVOID] = -1.0
+    b[LAST_HIT] = -1.0
+    b[SPAWN] = relative * std.f64.min(1.05, 4.4 / std.f64.max(1.0, width))
+    0
+}
+
+priv fn lane_cost(x: f64, goal: f64, target: f64) -> f64 {
+    (x - target).abs() + 0.28 * (goal - target).abs() + 0.24 * target.abs()
+}
+
+priv fn dodge(mut b: [f64], w: [f64], k: u64, x: f64, goal: f64) {
+    if b[AVOID] == w[k + 1] { return }
+    let left = w[k + 3] - w[k + 4] - 0.94
+    let right = w[k + 3] + w[k + 4] + 0.94
+    let take_left = right > 4.02 || (left >= -4.02 && lane_cost(x, goal, left) <= lane_cost(x, goal, right))
+    b[AVOID] = w[k + 1]
+    b[SIDE] = if take_left { -1.0 } else { 1.0 }
+    b[LANE] = bound(if take_left { left } else { right }, -4.02, 4.02)
+}
+
+priv fn observe(mut b: [f64], s: [f64], w: [f64], count: u64, curve: f64, ahead: f64) {
+    let z = s[Z]
+    let x = if z == 0.0 { b[SPAWN] } else { s[X] }
+    let speed = s[SPEED]
+    let roam = (z * 0.041 + b[OFFSET]).sin() * 0.62 + (z * 0.027 + b[BURST]).sin() * 0.38
+    let goal = bound(b[BIAS] + roam * 1.12 + ahead * 13.0, -2.35, 2.35)
+    let target = b[PACE] + (z * 0.018 + b[BURST]).sin() * 1.2 + (z * 0.056 + b[OFFSET]).sin() * 0.73 -
+        std.f64.min(3.1, ahead.abs() * 45.0 * b[CARE])
+    let look = bound(speed * 1.76 + 7.0, 53.0, 73.0)
+    let mouth = WINDOW
+    let branch_at = WINDOW
+    for i in 0..count {
+        let k = i * STRIDE
+        let dz = w[k + 2] - z
+        if dz > look { break }
+        let kind = w[k].to_i32()
+        if kind == MOUTH && mouth == WINDOW && w[k + 2] + w[k + 5] + 4.0 >= z { mouth = k }
+        if kind == BRANCH && branch_at == WINDOW && dz > 4.0 && dz < 24.0 { branch_at = k }
+    }
+    if branch_at != WINDOW && b[CARE] > 1.0 {
+        let bx = w[branch_at + 3]
+        let radius = w[branch_at + 4]
+        if (goal - bx).abs() < radius + 0.28 {
+            goal = bound(bx + (if goal < bx { -1.0 } else { 1.0 }) * (radius + 0.45), -3.65, 3.65)
+        }
+    }
+    if mouth != WINDOW {
+        dodge(mut b, w, mouth, x, goal)
+        let length = w[mouth + 5]
+        let pos = w[mouth + 2]
+        let response = smooth(0.0, 21.0, look - (pos - z))
+        let release = 1.0 - smooth(0.0, 4.0, z - pos - length - 1.0)
+        goal += (b[LANE] - goal) * response * release
+        let clearance = (x - w[mouth + 3]) * b[SIDE] - w[mouth + 4]
+        let gap = pos - length - z
+        if gap > 0.0 && gap < 30.0 && clearance < 0.42 {
+            let eta = (0.52 - clearance) / (3.4 + speed * 0.075) + 0.32
+            target = std.f64.min(target, std.f64.max(10.0, gap / eta))
+        }
+    } else { b[AVOID] = -1.0 }
+    let drift = if s[HOP] > 0.0 { 0.0 } else { bound(-curve * speed * speed * 0.010, -0.23, 0.23) }
+    b[STEER] = bound((goal - x) * b[SKILL] - s[VX] * 0.115 + drift, -1.0, 1.0)
+    target = bound(target, 8.0, 36.65)
+    b[GAS] = bound((target - 19.0) / (if target >= 19.0 { 18.0 } else { 11.0 }), -1.0, 1.0)
+}
+
+@export("ub_drive")
+pub fn drive(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide: i32,
+             curve: f64, ahead: f64) -> i32 {
+    if s.len() != RIDER || b.len() != BRAIN || w.len() != WINDOW || count.to_u64() > CONTACTS { return -1 }
+    if !curve.is_finite() || !ahead.is_finite() || s[EXPLORE] != 0.0 { return -2 }
+    if s[COMPLETE] != 0.0 { return 1 }
+    if decide != 0 { observe(mut b, s, w, count.to_u64(), curve, ahead) }
+    let z = s[Z]
+    let x = if z == 0.0 { b[SPAWN] } else { s[X] }
+    let hop = s[HOP]
+    run_race(mut s, 1.0 / 120.0, b[STEER].to_f32(), b[GAS].to_f32())
+    if s[COMPLETE] != 0.0 { return 1 }
+    if hop > 0.0 || s[HOP] > 0.0 { return 0 }
+    let cursor: u64 = 0
+    while cursor < count.to_u64() {
+        let hit_row = first_hit(mut w, count.to_u64(), cursor, b[LAST_HIT], true, z, x, s[Z], s[X], false)
+        if hit_row == 0 { break }
+        cursor = hit_row.to_u64()
+        let k = (cursor - 1) * STRIDE
+        b[LAST_HIT] = w[k + 1]
+        contact(mut s, w[k].to_i32(), 1.0, 0.0, 0.0)
+    }
+    0
+}
+
+@export("ub_bot_ticks")
+pub fn bot_ticks(mut elapsed: [f64], dt: f64) -> i32 {
+    if elapsed.len() != 1 || !(elapsed[0] >= 0.0 && elapsed[0] < 0.009) { return -1 }
+    if !dt.is_finite() || dt <= 0.0 { return 0 }
+    let slice: f64 = 1.0 / 120.0
+    elapsed[0] += std.f64.min(dt, 5.0)
+    let ticks = ((elapsed[0] + 1e-10) / slice).floor()
+    elapsed[0] = std.f64.max(0.0, elapsed[0] - ticks * slice)
+    ticks.to_i32()
+}
+
+test "competitors avoid a mouth without reading a human" {
+    let brain: [f64; 13] = [0.0; 13]
+    let list: [f64; 121] = [0.0; 121]
+    let rider: [f64; 24] = [0.0; 24]
+    put_piece(mut list, 0, 70.0, MOUTH, 0.0, 2.0, 3.0)
+    assert competitor(mut brain, 1111, 0, 1, 29.0) == 0
+    assert start(mut rider, 0, 0.0, 0.0, 0.0, 8.0, 120.0, 0.0) == 0
+    for i in 0..900 {
+        let rc = drive(mut rider, mut brain, mut list, 1, if i % 4 == 0 { 1 } else { 0 }, 0.0, 0.0)
+        assert rc >= 0 && rider[SPEED] <= TOP_SPEED
+        if (rider[Z] - 70.0).abs() < 1.0 { assert rider[X].abs() > 2.0 }
+    }
+    assert rider[Z] == 120.0
+    let time: [f64; 1] = [0.0]
+    assert bot_ticks(mut time, 30.0) == 600
+    assert bot_ticks(mut time, 1.0 / 60.0) == 2
+}

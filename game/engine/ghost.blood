@@ -1,0 +1,174 @@
+/// Six little-endian bytes per 16 Hz sample. Unsigned distance in 2 cm
+/// units, signed lateral in 1/1024 m, lift in 1/64 m and a layer index.
+/// The marker 255 keeps playback from interpolating across a shaft.
+namespace underbough
+
+priv const HZ: f64 = 16.0
+priv const FRAMES: u64 = 2881
+priv const GAP: u8 = 255
+
+priv fn put_frame(mut data: [u8], p: u64, d: f64, x: f64, hop: f64, layer: u32) -> bool {
+    if p + 6 > data.len() || layer > 255 || !(d >= 0.0 && d <= 1310.0 && x.abs() <= 4.66 && hop >= 0.0 && hop <= 3.0) {
+        return false
+    }
+    let distance = (d * 50.0 + 0.5).floor().to_u32()
+    let lane = (x * 1024.0 + 0.5).floor()
+    let side = (if lane < 0.0 { lane + 65536.0 } else { lane }).to_u32()
+    data[p] = (distance & 255).to_u8()
+    data[p + 1] = (distance >> 8).to_u8()
+    data[p + 2] = (side & 255).to_u8()
+    data[p + 3] = (side >> 8).to_u8()
+    data[p + 4] = (hop * 64.0 + 0.5).floor().to_u8()
+    data[p + 5] = layer.to_u8()
+    true
+}
+
+@export("ub_frame")
+pub fn sample_frame(mut data: [u8], d: f64, x: f64, hop: f64, layer: u32) -> i32 {
+    if put_frame(mut data, 0, d, x, hop, layer) { 1 } else { 0 }
+}
+
+/// Emit just the new samples, including every crossed sample on a slow frame.
+@export("ub_record")
+pub fn record(mut data: [u8], first: u32, layer: u32, t0: f64, t1: f64, d0: f64, d1: f64,
+              x0: f64, x1: f64, h0: f64, h1: f64) -> i32 {
+    if !t1.is_finite() || t1 < 0.0 || first.to_u64() > FRAMES { return -1 }
+    let n: u64 = 0
+    while (first.to_u64() + n).to_f64() / HZ <= t1 {
+        if first.to_u64() + n >= FRAMES { return -1 }
+        let time = (first.to_u64() + n).to_f64() / HZ
+        let t = bound((time - t0) / std.f64.max(1e-10, t1 - t0), 0.0, 1.0)
+        if !put_frame(mut data, n * 6, mix(d0, d1, t), mix(x0, x1, t), mix(h0, h1, t), layer) { return -1 }
+        n += 1
+    }
+    n.to_i32()
+}
+
+priv fn unsigned16(data: [u8], p: u64) -> f64 {
+    data[p].to_f64() + data[p + 1].to_f64() * 256.0
+}
+
+priv fn signed16(data: [u8], p: u64) -> f64 {
+    let v = unsigned16(data, p)
+    if v >= 32768.0 { v - 65536.0 } else { v }
+}
+
+@export("ub_trace")
+pub fn validate_trace(data: [u8], mut fade: [u8], layers: [f64], limit: f64) -> i32 {
+    let count = fade.len()
+    if count < 2 || count > FRAMES || data.len() != count * 6 || layers.len() == 0 || layers.len() > 16 { return 0 }
+    let last: f64 = 0.0
+    let depth: u64 = 0
+    let falling = false
+    let frames: u8 = 0
+    for i in 0..count {
+        let p = i * 6
+        let d = unsigned16(data, p)
+        let lane = data[p + 5]
+        if d < last || d > limit * 50.0 || signed16(data, p + 2).abs() > 4772.0 || data[p + 4] > 192 { return 0 }
+        if i == 0 && (d != 0.0 || lane != 0) { return 0 }
+        if lane == GAP {
+            falling = true
+            frames = 0
+        } else {
+            if falling { depth += 1 }
+            if lane.to_u64() != depth || depth >= layers.len() || d / 50.0 < layers[depth] - 0.02 { return 0 }
+            falling = false
+            if frames < 4 { frames += 1 }
+        }
+        fade[i] = frames
+        last = d
+    }
+    if falling || depth + 1 != layers.len() || last != limit * 50.0 { return 0 }
+    frames = 0
+    let i = count
+    while i > 0 {
+        i -= 1
+        frames += 1
+        if fade[i] < frames { frames = fade[i] }
+        fade[i] = frames
+    }
+    1
+}
+
+/// Approach the visible tread using the nearest airborne samples. Clamp the
+/// extrapolation so a ghost never jumps higher than the original segment.
+priv fn interpolate_height(data: [u8], p: u64, t: f64, depth: u32) -> f64 {
+    let lift0 = data[p + 4].to_f64()
+    let lift1 = data[p + 10].to_f64()
+    let h = mix(lift0, lift1, t)
+    if (lift0 == 0.0) == (lift1 == 0.0) { return h / 64.0 }
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    let c: f64 = 0.0
+    let f = t
+    if lift0 > 0.0 {
+        if p < 12 || data[p - 7].to_u32() != depth { return h / 64.0 }
+        a = lift0
+        b = data[p - 2].to_f64()
+        c = data[p - 8].to_f64()
+    } else {
+        if p + 23 >= data.len() || data[p + 23].to_u32() != depth { return h / 64.0 }
+        a = lift1
+        b = data[p + 16].to_f64()
+        c = data[p + 22].to_f64()
+        f = 1.0 - t
+    }
+    if b > 0.0 && c > 0.0 {
+        let arc = a - (b - a) * f - (2.0 * b - a - c) * f * (1.0 + f) * 0.5
+        h = bound(arc, 0.0, h)
+    }
+    h / 64.0
+}
+
+/// Pose fields are absolute distance, overlap, x, z, hop, opacity and roll.
+/// Distance advances even when the ghost is invisible on another trail.
+@export("ub_ghost")
+pub fn playback(data: [u8], fade: [u8], mut pose: [f64], now: f64, duration: f64,
+                depth: u32, offset: f64, show: i32, px: f64, pz: f64, height: f64) -> i32 {
+    let count = fade.len()
+    if pose.len() != 7 || count < 2 || count > FRAMES || data.len() != count * 6 { return -1 }
+    if !now.is_finite() || !(duration > 0.0 && duration <= 180.0) || (duration * HZ).ceil() + 1.0 != count.to_f64() { return -1 }
+    let t0 = bound(now, 0.0, duration)
+    let i = std.f64.min((count - 2).to_f64(), (t0 * HZ).floor()).to_u64()
+    let p = i * 6
+    let t = if i + 2 == count { (t0 - i.to_f64() / HZ) / (duration - i.to_f64() / HZ) } else { t0 * HZ - i.to_f64() }
+    pose[0] = mix(unsigned16(data, p), unsigned16(data, p + 6), t) / 50.0
+    pose[1] = 0.0
+    if show == 0 || t0 >= duration || data[p + 5].to_u32() != depth || data[p + 11].to_u32() != depth { return 0 }
+    let z = pose[0] - offset
+    let gap = z - pz
+    if gap <= -1.6 || gap >= 68.0 { return 0 }
+    let x = mix(signed16(data, p + 2), signed16(data, p + 8), t) / 1024.0
+    let hop = interpolate_height(data, p, t, depth)
+    let dx = x - px
+    let dh = hop - height
+    let separation = (gap * gap + dx * dx + dh * dh).sqrt()
+    if separation < 0.90 { pose[1] = 1.0 }
+    let alpha = 0.53 * smooth(0.90, 2.1, separation) * smooth(-1.6, 0.6, gap) * (1.0 - smooth(44.0, 68.0, gap)) *
+        mix(fade[i].to_f64(), fade[i + 1].to_f64(), t) / 4.0 * smooth(0.0, 0.24, duration - t0)
+    if alpha < 0.012 { return 0 }
+    pose[2] = x
+    pose[3] = z
+    pose[4] = hop
+    pose[5] = alpha
+    pose[6] = pose[0] / 0.52
+    1
+}
+
+test "ghost wire format, truncation, signed steering and playback" {
+    let data: [u8; 18] = [0; 18]
+    let fade: [u8; 3] = [0; 3]
+    let lengths: [f64; 1] = [0.0]
+    assert record(mut data, 0, 0, 0.0, 0.125, 0.0, 10.0, -2.0, -1.0, 0.0, 0.5) == 3
+    assert signed16(data, 2) == -2048.0 && unsigned16(data, 6) == 250.0
+    assert validate_trace(data, mut fade, lengths, 10.0) == 1
+    assert fade[1] == 2 && fade[2] == 1
+    let result: [f64; 7] = [0.0; 7]
+    assert playback(data, fade, mut result, 0.0625, 0.125, 0, 0.0, 1, 0.0, 0.0, 0.0) == 1
+    assert result[2] == -1.5 && result[3] == 5.0 && result[4] == 0.25
+    data[17] = 255
+    assert validate_trace(data, mut fade, lengths, 10.0) == 0
+    assert record(mut data, 0, 0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0) < 0
+    assert record(mut data, 2881, 0, 0.0, 181.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0) < 0
+}

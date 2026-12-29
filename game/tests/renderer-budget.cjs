@@ -1,0 +1,301 @@
+// Offline renderer-only checks. No ride, browser, profile or network.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const context=require('./blood-host.cjs').context({console,performance,AbortController});
+for(const f of ['webgl','spatial-world-shaders','spatial-light','spatial-gpu','spatial-renderer']){
+  let source=fs.readFileSync(path.resolve(__dirname,'../src',f+'.js'),'utf8');
+  // Expose the private scale policy in this VM only.
+  if(f==='spatial-gpu')source=source.replace('return RenderPass;','globalThis.SceneScale=SceneScale;return RenderPass;');
+  vm.runInContext(source,context,{filename:f});
+}
+const {UBRenderPass,UMesh,UDevice}=context;
+const runtime=vm.runInContext('UBlood',context);
+const pass=Object.assign(Object.create(UBRenderPass.prototype),{
+  serial:1,grouped:[],hidden:0,
+  view:{eye:[0,0,0],f:[0,0,1],planes:[[1,0,1],[-1,0,1],[0,1,1],[0,-1,1]],near:.05}
+});
+const d=Object.assign(Object.create(UDevice.prototype),{gl:{},renderPass:pass,handles:new Set(),stats:{}});
+const mesh=new UMesh(),offset=[0,0,0];
+for(let j=0;j<60;j++){
+  const x=j%3===0?32:j%3===1?0:-32;
+  for(let i=0;i<24;i++)mesh.tri([x,0,8],[x+1,0,8],[x,1,8],i===0?10:1);
+}
+const h=d.upload(mesh,true);
+assert.equal(h.packetSize,72);
+const source=h.index??Array.from({length:h.count},(_,i)=>i);
+function fragments(from,count,eyeX){
+  pass.serial++;pass.view.eye[0]=eyeX;pass.hidden=0;
+  const t={stationary:true,from,count,offset,nearest:8};
+  const seen=pass.clip([{h,t,z:8}],[]);
+  const actual=seen.flatMap(e=>Array.from((e.geometry?.index??source).slice(e.t.from,e.t.from+e.t.count)));
+  const expected=[];
+  for(let i=from;i<from+count;i++){
+    const x=[32,0,-32][Math.floor(i/72)%3];
+    if(Math.abs(x-eyeX)<8)expected.push(source[i]);
+  }
+  assert.deepEqual(actual,expected);
+  assert.equal(pass.hidden,count-expected.length);
+  assert.equal(t.count,count);
+}
+for(const eye of [0,32,-32,0,97,0]){
+  fragments(0,h.count,eye);
+  fragments(81,2007,eye);
+  fragments(1023,h.count-1023,eye);
+}
+
+// The compressed stream must round-trip on both context restore paths.
+// Check every source vertex, including index seams and high emissive paint.
+{
+  const paint=new UMesh(),shade=[.337,1.31,2.857];
+  for(let i=0;i<120;i++)paint.tri([1,0,0,.718,1.42,.357,-.728,.11],
+    [1,2,3,.134,2],[0,2,3,.103,3],.371,shade);
+  const src=new Float32Array(paint.vertices),r=d.upload(paint),idx=r.index;
+  assert(idx&&r.shade.BYTES_PER_ELEMENT===2);
+  const shape=r.data,tones=r.shade;
+  assert(shape.byteLength+tones.byteLength+idx.byteLength<src.byteLength);
+  const old=Object.assign(Object.create(UDevice.prototype),{gl:{
+    createBuffer(){return {}},bindBuffer(){},bufferData(){}
+  }});
+  r.geometry.dispose();
+  old._send(r);
+  assert(!r.shade&&r.index===idx);
+  for(let i=0;i<r.count;i++)for(let j=0;j<12;j++){
+    const v=r.data[idx[i]*12+j],orig=src[i*12+j];
+    if(j>=3&&j<9)assert(Math.abs(orig-v)<=.5/(j<6?16384:4096));
+    else assert(Object.is(v,orig));
+  }
+  r.buffer=r.indexBuffer=null;
+  d._send(r);
+  assert.deepEqual(r.data,shape);assert.deepEqual(r.shade,tones);assert.equal(r.index,idx);
+  d.dispose(r);assert(!r.data&&!r.shade&&!r.index);
+  const bright=new UMesh().tri([1,0,0],[0,1,1],[0,2,1],7,[10.125,.34,.23]);
+  const lamp=d.upload(bright);
+  assert.equal(lamp.shade.BYTES_PER_ELEMENT,4);assert.equal(lamp.shade[3]/4096,10.125);
+  d.dispose(lamp);
+}
+
+// Test a non-uniformly scaled, rotated model with several placements in
+// the same frame and a light projection facing a different part of it.
+{
+  const g=d.upload(mesh,'instance');
+  pass.serial++;pass.view.eye=[0,0,0];
+  const turn=[0,2,0,-1,0,0,0,0,1];
+  const place=y=>({h:g,t:{fixed:true,from:0,count:g.count,offset:[0,y,0],m:turn,nearest:8}});
+  const commands=[place(-64),place(0),place(64),place(200)];
+  const camera=pass.clip(commands,[]);
+  assert.equal(camera.length,3);
+  assert.equal(new Set(camera.map(e=>e.geometry)).size,3);
+  const starts=e=>Array.from(e.geometry.index.slice(0,e.t.count)).map(i=>g.data[i*6]);
+  for(let i=0;i<3;i++){
+    assert.equal(camera[i].t.count,g.count/3);
+    assert(starts(camera[i]).every(x=>Math.abs(x-(1-i)*32)<=1));
+  }
+  pass.params={lightCenter:{value:[0,64,8]},lightFrame:{value:[.02,0,0,0,.02,0,0,0,.006]}};
+  const light=pass.clip([commands[1]],[],true);
+  assert.equal(light.length,1);assert(starts(light[0]).every(x=>x>=32));
+  assert(starts(camera[1]).every(x=>x<=1));
+  assert.equal(pass.clip([{...commands[1],geometry:g.geometry}],[],true)[0].t.count,g.count);
+  const old=g.geometry.userData.clusters[0].geometry;
+  pass.serial++;assert.equal(pass.clip(commands,[])[0].geometry,old);
+  const views=new Set([...camera,...light].map(entry=>entry.geometry));
+  assert.equal(views.size,4);d.dispose(g);
+  assert([...views].every(v=>v.disposed&&!v.shape));
+}
+
+const model=new UMesh();
+for(const code of [1,3.35,7.92,10,27+32,29,6]){
+  model.tri([0,0,0],[1,0,0],[0,1,0],code);
+}
+const m=d.upload(model);
+function fixed(i){
+  const matrix=[1+i,0,0,0,1,0,0,0,1];
+  return {h:m,t:{fixed:true,coverage:1,mask:1,opacity:1,from:0,count:m.count,nearest:3,m:matrix,
+    n:[1/(i+1),0,0,0,1,0,0,0,1],offset:[i,2,3],tint:[.1,.2,.3]}};
+}
+const full=Array.from({length:69},(_,i)=>fixed(i)),faded=fixed(70),partial=fixed(75);
+faded.t.coverage=.51;partial.t.count-=3;
+const commands=[...full,faded,partial],groups=pass.group(commands,false);
+assert.equal(groups.length,8);
+assert.equal(groups[0].geometry.instanceCount,64);
+assert.equal(groups[0].geometry.shape,m.geometry.shape);
+assert.equal(groups[0].geometry.instances[23*24+18],23);
+assert.equal(groups[0].geometry.instances[23*24+9],Math.fround(1/24));
+assert.equal(groups.at(-2),faded);assert.equal(groups.at(-1),partial);
+assert.equal(commands.length,71);
+const first=groups[0].geometry;
+assert.notEqual(first,pass.group(commands,true)[0].geometry);
+assert.equal(first,pass.group(commands,false)[0].geometry);
+// A caster can sit outside the camera and still darken the trail. Keep
+// anything whose shadow can cross the viewing volume, including low light.
+const blocker={center:[18,0,7],box:[.2,.3,.2],radius:.5};
+for(const sun of [[1,0,0],[.8,.6,0],[0,1,0],[-1,0,0]]){
+  pass.view.sun=sun;
+  assert.equal(pass.canShade(blocker),sun[0]>0);
+}
+pass.view.sun=[0,1,0];
+assert.ok(pass.canShade({center:[0,26,8],radius:1}));
+assert.equal(pass.canShade({center:[0,-26,8],radius:1}),false);
+// Vary the sun and a known point in the frustum, then place an
+// occluder between the two. Conservative rejection must never drop it.
+for(let i=0;i<600;i++){
+  const y=.04+.95*(i%101)/100,r=Math.sqrt(1-y*y),z=5+i%35;
+  const sun=[r*Math.cos(i),y,r*Math.sin(i)],reach=i%120;
+  const point=[z*.99*Math.sin(i*17),z*.99*Math.cos(i*13),z];
+  pass.view.sun=sun;
+  assert.ok(pass.canShade({center:point.map((x,j)=>x+reach*sun[j]),radius:.02}));
+}
+
+// The light sees a single round silhouette. Decorative paint must only
+// appear in the visible pass, even when a spinning ball changes its skin.
+{
+  const lamp=Object.assign(Object.create(UBRenderPass.prototype),{
+    commands:[],casters:[],translucent:[],center:[0,0,8],
+    frame:[1/52,0,0,0,1/52,0,0,0,-1/176],view:{...pass.view,eye:[0,0,0],sun:[0,1,0]}
+  });
+  const spin={sphere:.66,alpha:1,center:[0,0,8],offset:[0,0,8],radius:.67,count:26274,from:0};
+  lamp.submit(h,spin,8,true);
+  assert.equal(lamp.commands.length,1);
+  assert.equal(lamp.commands[0].t,spin);
+  assert.equal(lamp.casters.length,1);
+  const cast=lamp.casters.pop();
+  assert.equal(cast.t.offset,spin.offset);
+  assert.equal(cast.t.count,cast.geometry.index.length);
+  assert.ok(cast.t.count<=3*1600);
+  assert.equal(spin.count,26274);
+  const p=cast.geometry.shape;
+  for(let i=0;i<p.length;i+=6)assert.ok(Math.abs(Math.hypot(p[i],p[i+1],p[i+2])-.66)<1e-6);
+  lamp.submit(h,{...spin,alpha:.6,transparent:true},8,true);
+  assert.equal(lamp.casters.length,0,'transparent rivals and ghosts do not cast');
+  lamp.submit(h,{...spin,count:24000},8,true);
+  assert.equal(lamp.casters.pop().geometry,cast.geometry,'different finishes reuse one light mesh');
+}
+
+// A moving camera must draw the whole sun volume once before colour, at
+// both resolutions. Include a dense stationary crown and moving leaves.
+const shadow=Object.create(UBRenderPass.prototype),log=[],info={};
+const crown=fixed(0),tree=fixed(1),wind=fixed(2);
+crown.h={count:crown.t.count,leafCount:8000};
+wind.t.coverage=.8;
+Object.assign(shadow,{
+  params:{projection:{value:[1,1,1,1]}},target:{},casters:[crown,tree,wind],
+  ops:runtime.block(4),postU:{finishArt:{value:[0]},projection:{}},
+  api:{targetPass(target,clear){if(clear===1){assert.equal(target,shadow.target);log.push('clear')}},
+    screen(){}},
+  beauty:{resolve(){}},gleam:[{},{}],gleamU:{colorMap:{},spread:{},extractLight:{}},
+  renderList(list,scene){
+    if(scene){log.push('eye');return 0}
+    assert.equal(list,this.casters);log.push('sun');return list.length;
+  }
+});
+for(const post of [true,false]){
+  shadow.small=!post;shadow.res=post?2048:1024;shadow.usePost=post;
+  for(const z of [0,.45,.98,1.52,2.1,15.9,16.3,36.8]){
+    shadow.center=[0,0,z];log.length=0;
+    shadow.renderFrame(info);
+    assert.deepEqual(log,['clear','sun','eye']);
+    assert.equal(info.shadowReused,false);
+    assert.equal(info.shadowDraws,3);
+  }
+}
+shadow.ops.dispose();
+
+// Retained geometry can straddle the camera after a bend. It belongs in
+// the sun pass only, including during its final partial-coverage fade.
+{
+  d.cam=vm.runInContext('UBRender.camera(640,360,{eye:[0,0,0],target:[0,0,1],sun:[0,1,0]},2048)',context);
+  Object.assign(pass,{view:d.cam,commands:[],casters:[],translucent:[]});
+  d.draw(m,{offset:[0,0,7],coverage:.65,casterOnly:true,matched:true});
+  assert.equal(pass.casters.length,1);assert.equal(pass.casters[0].t.coverage,.65);
+  assert.equal(pass.commands.length+pass.translucent.length,0);
+  d.draw(m,{offset:[0,0,7]});
+  assert.equal(pass.commands.length+pass.translucent.length,1);
+}
+
+// A slow or disjoint GPU query must never block the render loop. Drive
+// the same controller with a clocked fake query instead of a real context.
+function scaleTest(){
+  const ext={TIME_ELAPSED_EXT:30,GPU_DISJOINT_EXT:31};
+  let active=null,issued=0,deleted=0,reading=0,disjoint=false;
+  const g={
+    QUERY_RESULT_AVAILABLE:1,QUERY_RESULT:2,
+    getExtension(name){assert.equal(name,'EXT_disjoint_timer_query_webgl2');return ext},
+    createQuery(){issued++;return {ready:false}},
+    beginQuery(type,q){assert.equal(type,30);assert.equal(active,null);active=q},
+    endQuery(type){assert.equal(type,30);assert.ok(active);active=null},
+    deleteQuery(q){assert.ok(!q.deleted);q.deleted=true;deleted++},
+    getQueryParameter(q,k){
+      if(k===1)return q.ready;
+      assert.equal(k,2);assert.ok(q.ready&&!disjoint);reading++;return q.ns;
+    },
+    getParameter(k){assert.equal(k,31);return disjoint}
+  };
+  const scale=new context.SceneScale(g);
+  function frame(height=720){
+    scale.resize(1280,height,true);
+    if(scale.begin())scale.end();
+  }
+  function finish(cost,cut=false,h=720){
+    for(let i=0;!scale.pending&&i<50;i++)frame(h);
+    assert.ok(scale.pending);
+    Object.assign(scale.pending,{ready:true,ns:cost*1e6});
+    disjoint=cut;frame(h);disjoint=false;
+  }
+  for(let i=0;i<60;i++)frame();
+  assert.equal(issued,1);assert.equal(reading,0);assert.equal(scale.scale,1);
+  finish(82,true);assert.equal(reading,0);
+  // One long frame in an otherwise healthy sequence should be ignored.
+  for(const ms of [74,15,14,15,12])finish(ms);
+  assert.equal(scale.scale,1);
+  for(const ms of [28,30,28,30,33])finish(ms);
+  assert.equal(scale.scale,.75);
+  for(let i=0;i<14;i++)finish(9);
+  assert.equal(scale.scale,.75);
+  finish(10);assert.equal(scale.scale,.8125);
+  for(let i=0;i<50;i++)frame();
+  assert.ok(scale.pending);
+  assert.equal(scale.resize(1280,720,false),1);
+  assert.equal(issued,deleted);
+  for(let i=0;i<5;i++)finish(100,false,640);
+  assert.equal(scale.scale,540/640);
+  for(let i=0;i<100;i++)frame(590);
+  assert.equal(scale.scale,1);
+  assert.equal(scale.enabled,false);
+  assert.equal(issued,deleted);
+  const none=new context.SceneScale({getExtension:()=>null});
+  assert.equal(none.resize(1920,1080,true),1);
+  assert.equal(none.begin(),false);
+}
+scaleTest();
+// The software renderer works in reciprocal depth. Check fully hidden
+// fragments, ties, the far plane, clipped triangles and subpixel geometry.
+const raster=Object.assign(Object.create(UDevice.prototype),{
+  cam:{fx:1,fy:1,far:16,near:.125,weather:{ambient:[1,1,1],light:1,night:0},opening:1,rain:0,inside:0},
+  cpuTex:[,,,,,[{data:new Uint8Array(4)}]],scanline:{},
+  bufferWidth:8,bufferHeight:8,depth:new Float32Array(64),pixel:new Uint32Array(64)
+});
+function vertex(x,y,z){return [x*z,y*z,z,220,180,90,0,0,0,0,0,0,0,0,0]}
+const points=z=>[vertex(-1,1,z),vertex(1,1,z),vertex(-1,-1,z)];
+raster.depth.fill(.5);
+assert.equal(raster._visibleSpan(...points(3)),false);
+assert.equal(raster._visibleSpan(...points(2)),true);
+raster.depth.fill(0);
+assert.equal(raster._visibleSpan(...points(17)),false);
+assert.equal(raster._visibleSpan(...points(3)),true);
+assert.equal(raster._visibleSpan(vertex(.1,.1,2),vertex(.1,.102,2),vertex(.2,.1,2)),false);
+raster.depth.fill(1);
+raster.depth[41]=0;
+assert.ok(raster._visibleSpan(...points(2)));
+assert.equal(raster.scanline.top,5);
+const state={opacity:1,mask:1};
+raster._raster(...points(2),3,state,true);
+assert.equal(raster.pixel[41],(0xff000000|(90<<16)|(180<<8)|220)>>>0);
+assert.equal(raster.depth[41],.5);
+assert.equal(raster.pixel.filter(v=>v!==0).length,1);
+// A polygon created by near-plane clipping has no saved scanline.
+raster.depth.fill(0);raster.pixel.fill(0);
+raster._raster(...points(4),3,state);
+assert.equal(raster.depth[0],.25);
+assert.equal(raster.scanline.top,0);
+const retired=[first,h.geometry.userData.packets.geometry];
+d.dispose(h);d.dispose(m);
+assert(retired.every(g=>g.disposed));assert.equal(d.handles.size,0);
+console.log('Renderer ranges, packet culling, offscreen shadows, current-frame lighting, GPU timing, software depth, instance transforms, fade exclusions and buffer disposal passed.');

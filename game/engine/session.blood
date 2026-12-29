@@ -1,0 +1,111 @@
+/// Single-writer session lifecycle. Browser actions are requests. Permission
+/// to advance a ride, save a solo result or enter Freecam is decided here.
+namespace underbough
+
+priv const SESSION: u64 = 7
+priv const LOADING: i32 = 0
+priv const TITLE: i32 = 1
+priv const WARMING: i32 = 2
+priv const PLAYING: i32 = 3
+priv const PAUSED: i32 = 4
+priv const FINISHED: i32 = 5
+priv const FREECAM: i32 = 6
+
+/// State fields: mode, return mode, timed, competition, pause on warm,
+/// edition, and whether solo time-trial recording is enabled.
+/// Commands: home 1, start 2, prepared 3, pause 4, resume 5, finish 6,
+/// fly 7, leave fly 8 and visibility loss while warming 9.
+@export("ub_command")
+pub fn command(mut s: [f64], action: i32, timed: i32, competition: i32, hidden: i32,
+               edition: i32, record_edition: i32, retry: i32) -> i32 {
+    if s.len() != SESSION { return -1 }
+    let mode = s[0].to_i32()
+    if action == 1 && mode != FREECAM {
+        for i in 0..SESSION { s[i] = 0.0 }
+        s[0] = TITLE.to_f64()
+    } else if action == 2 && mode != LOADING && mode != WARMING && mode != FREECAM {
+        if competition < 0 || competition > 2 || timed < 0 || timed > 1 { return -2 }
+        let version = if competition != 0 { 3 } else if record_edition != 0 { record_edition }
+            else if timed != 0 && retry != 0 { edition } else { 3 }
+        if version < 1 || version > 3 { return -2 }
+        s[0] = WARMING.to_f64()
+        s[2] = timed.to_f64()
+        s[3] = competition.to_f64()
+        s[4] = if hidden != 0 && competition != 2 { 1.0 } else { 0.0 }
+        s[5] = version.to_f64()
+        s[6] = if timed != 0 && competition == 0 { 1.0 } else { 0.0 }
+    } else if action == 3 && mode == WARMING {
+        s[0] = PLAYING.to_f64()
+        if hidden != 0 && s[3] != 2.0 { s[4] = 1.0 }
+    } else if action == 4 && mode == PLAYING && s[3] != 2.0 {
+        s[0] = PAUSED.to_f64()
+        s[4] = 0.0
+    } else if action == 5 && mode == PAUSED {
+        s[0] = PLAYING.to_f64()
+    } else if action == 6 && mode == PLAYING && (s[2] != 0.0 || s[3] != 0.0) {
+        s[0] = FINISHED.to_f64()
+    } else if action == 7 && (mode == TITLE || mode == PAUSED) && s[2] == 0.0 && s[3] == 0.0 {
+        s[1] = s[0]
+        s[0] = FREECAM.to_f64()
+    } else if action == 8 && mode == FREECAM {
+        s[0] = s[1]
+        s[1] = 0.0
+    } else if action == 9 && mode == WARMING && s[3] != 2.0 {
+        s[4] = 1.0
+    } else { return 0 }
+    1
+}
+
+/// Preserve the original scheduler's fractional final slice. Producing the
+/// complete time plan in one call keeps the browser in charge of just one RAF.
+@export("ub_slices")
+pub fn slices(s: [f64], mut steps: [f64], dt: f64) -> i32 {
+    if s.len() != SESSION || steps.len() != 30 { return -1 }
+    if s[0] != PLAYING.to_f64() || !dt.is_finite() { return 0 }
+    let left = std.f64.min(dt, 0.25)
+    let n: u64 = 0
+    while left > 1e-7 && n < 30 {
+        let slice = std.f64.min(left, 1.0 / 120.0)
+        steps[n] = slice
+        n += 1
+        left -= slice
+    }
+    n.to_i32()
+}
+
+test "session restricts flight to the trailhead or paused solo Endless" {
+    let a: [f64; 7] = [0.0; 7]
+    let step: [f64; 30] = [0.0; 30]
+    assert command(mut a, 2, 0, 0, 0, 0, 0, 0) == 0
+    assert command(mut a, 1, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 7, 0, 0, 0, 0, 0, 0) == 1 && a[0] == 6.0
+    assert command(mut a, 8, 0, 0, 0, 0, 0, 0) == 1 && a[0] == 1.0
+    assert command(mut a, 2, 0, 0, 0, 0, 0, 0) == 1 && a[6] == 0.0
+    assert command(mut a, 9, 0, 0, 0, 0, 0, 0) == 1 && a[4] == 1.0
+    assert command(mut a, 3, 0, 0, 0, 0, 0, 0) == 1
+    assert slices(a, mut step, 0.25) == 30
+    assert slices(a, mut step, 1.0 / 60.0) == 2
+    assert command(mut a, 7, 0, 0, 0, 0, 0, 0) == 0
+    assert command(mut a, 4, 0, 0, 0, 0, 0, 0) == 1 && a[4] == 0.0
+    assert command(mut a, 7, 0, 0, 0, 0, 0, 0) == 1
+    assert slices(a, mut step, 0.25) == 0
+    assert command(mut a, 8, 0, 0, 0, 0, 0, 0) == 1 && a[0] == 4.0
+    assert command(mut a, 5, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 6, 0, 0, 0, 0, 0, 0) == 0
+}
+
+test "session protects records in shared games and legacy retries" {
+    let a: [f64; 7] = [0.0; 7]
+    assert command(mut a, 1, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 2, 1, 0, 0, 3, 1, 0) == 1 && a[5] == 1.0 && a[6] == 1.0
+    assert command(mut a, 3, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 4, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 7, 0, 0, 0, 0, 0, 0) == 0
+    assert command(mut a, 2, 1, 0, 0, 1, 0, 1) == 1 && a[5] == 1.0
+    assert command(mut a, 1, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 2, 1, 2, 1, 1, 1, 0) == 1 && a[5] == 3.0 && a[6] == 0.0
+    assert command(mut a, 3, 0, 0, 1, 0, 0, 0) == 1 && a[4] == 0.0
+    assert command(mut a, 4, 0, 0, 0, 0, 0, 0) == 0
+    assert command(mut a, 6, 0, 0, 0, 0, 0, 0) == 1
+    assert command(mut a, 6, 0, 0, 0, 0, 0, 0) == 0
+}

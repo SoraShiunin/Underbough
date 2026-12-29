@@ -1,0 +1,150 @@
+/// Editions 1 and 2 can still be selected by saved trial records. They use
+/// the original aperture stream. Edition 3 thins the hollows without shifting
+/// the draws that position any other obstacle.
+namespace underbough
+
+priv const SECTION: f64 = 180.0
+priv const BRANCH: i32 = 1
+priv const MOUTH: i32 = 2
+priv const LEAF: i32 = 3
+priv const PUDDLE: i32 = 4
+priv const STRIDE: u64 = 6
+
+priv fn word(x: f64) -> u32 {
+    (x % 4294967296.0).to_u32()
+}
+
+priv fn obstacle(mut r: u32) -> i32 {
+    let v = (random(mut r) * 3.0).to_i32()
+    if v == 0 { LEAF } else if v == 1 { BRANCH } else { PUDDLE }
+}
+
+priv fn put_piece(mut list: [f64], slot: u64, z: f64, kind: i32, x: f64, radius: f64, length: f64) {
+    let i = STRIDE * slot
+    list[i] = kind.to_f64()
+    list[i + 1] = slot.to_f64()
+    list[i + 2] = z
+    list[i + 3] = x
+    list[i + 4] = radius
+    list[i + 5] = length
+}
+
+priv fn lower_tutorial(mut out: [f64], mut rng: u32) {
+    let side = flip(mut rng)
+    let layout = (random(mut rng) * 4.0).to_i32()
+    let first = if layout == 0 { LEAF } else if layout == 2 { BRANCH } else { PUDDLE }
+    let second = if layout == 0 { PUDDLE } else if layout == 1 { BRANCH } else { LEAF }
+    let z0 = pick(mut rng, 40.0, 54.0)
+    let x0 = side * pick(mut rng, 1.0, 2.8)
+    put_piece(mut out, 0, z0, first, x0, pick(mut rng, 1.10, 1.66), 0.0)
+    let z1 = pick(mut rng, 68.0, 88.0)
+    let x1 = -side * pick(mut rng, 1.45, 3.0)
+    put_piece(mut out, 1, z1, second, x1, pick(mut rng, 1.05, 1.60), 0.0)
+    let x2 = if layout == 3 { pick(mut rng, -0.55, 0.55) } else { side * pick(mut rng, 2.42, 2.72) }
+    let z2 = pick(mut rng, 108.0, 140.0)
+    let radius = pick(mut rng, 1.80, 2.04)
+    put_piece(mut out, 2, z2, MOUTH, x2, radius, pick(mut rng, 2.92, 3.30))
+    let tail = obstacle(mut rng)
+    let z3 = pick(mut rng, 155.0, 169.0)
+    let x3 = pick(mut rng, -2.8, 2.8)
+    put_piece(mut out, 3, z3, tail, x3, pick(mut rng, 1.18, 1.85), 0.0)
+}
+
+priv fn legacy(mut out: [f64], seed: u32, depth: u32, edition: i32, n: f64) {
+    let rng = seed ^ salt(word(n + 1.0), 1580030173)
+    let base = SECTION * n
+    if n == 0.0 && depth > 0 && edition >= 2 {
+        lower_tutorial(mut out, mut rng)
+        return
+    }
+    if n == 0.0 {
+        let z0 = pick(mut rng, 27.0, 39.0)
+        let x0 = pick(mut rng, -3.2, -1.7)
+        put_piece(mut out, 0, z0, LEAF, x0, pick(mut rng, 1.35, 1.8), 0.0)
+        let z1 = pick(mut rng, 51.0, 72.0)
+        let x1 = pick(mut rng, 2.5, 3.2)
+        put_piece(mut out, 1, z1, BRANCH, x1, pick(mut rng, 0.9, 1.25), 0.0)
+    } else {
+        for i in 0..2 {
+            let kind = obstacle(mut rng)
+            let z = base + pick(mut rng, 17.0 + i.to_f64() * 37.0, 35.0 + i.to_f64() * 37.0)
+            let x = pick(mut rng, -2.8, 2.8)
+            put_piece(mut out, i, z, kind, x, pick(mut rng, 1.15, 1.9), 0.0)
+        }
+    }
+    if n == 0.0 || random(mut rng) < 0.76 {
+        let z = base + pick(mut rng, 98.0, 132.0)
+        let x = if n == 0.0 { pick(mut rng, -0.30, 0.30) } else { pick(mut rng, -2.08, 2.08) }
+        let radius = pick(mut rng, 1.88, 2.22)
+        put_piece(mut out, 2, z, MOUTH, x, radius, pick(mut rng, 2.9, 3.35))
+    }
+    let tail = obstacle(mut rng)
+    let z3 = base + pick(mut rng, 151.0, 168.0)
+    let x3 = pick(mut rng, -2.8, 2.8)
+    put_piece(mut out, 3, z3, tail, x3, pick(mut rng, 1.18, 1.92), 0.0)
+}
+
+priv fn rare(mut out: [f64], seed: u32, depth: u32, n: f64, limit: f64) -> bool {
+    let phase = seed ^ 0x56b98a15
+    let first: f64 = if depth == 0 { 1.0 } else if random(mut phase) < 0.24 { 5.0 } else { 3.0 }
+    if n < first { return false }
+    let band = ((n - first) / 4.0).floor()
+    let rng = seed ^ salt(word(band + 1.0), 0x4695b631)
+    let late = random(mut rng) < 0.24
+    let offset: f64 = if band > 0.0 && late { 1.0 } else { 0.0 }
+    if n != first + band * 4.0 + offset { return false }
+    let z = n * SECTION + pick(mut rng, 41.0, 63.0)
+    if z >= limit - 55.0 { return false }
+    let side = flip(mut rng)
+    let x = side * pick(mut rng, 2.46, 2.66)
+    let radius = pick(mut rng, 1.54, 1.71)
+    put_piece(mut out, 2, z, MOUTH, x, radius, pick(mut rng, 2.9, 3.35))
+    true
+}
+
+/// One caller-owned buffer of four records. Each record is
+/// kind, slot, z, x, radius, length. Flavor 0 selects the saved edition,
+/// 1 asks for the unfiltered legacy generation, 2 just the rare aperture.
+@export("ub_hazards")
+pub fn hazards(mut out: [f64], seed: u32, depth: u32, edition: i32, n: f64,
+               limit: f64, flavor: i32) -> i32 {
+    if out.len() != 24 || !n.is_finite() || n > 281474976710655.0 || limit.is_nan() { return -1 }
+    if n < 0.0 { return 0 }
+    let work: [f64; 24] = [0.0; 24]
+    if flavor != 2 { legacy(mut work, seed, depth, edition, n) }
+    let mouth: f64 = -1.0
+    if (edition >= 3 && flavor == 0) || flavor == 2 {
+        work[12] = 0.0
+        if rare(mut work, seed, depth, n, limit) { mouth = work[14] }
+    }
+    let count: u64 = 0
+    for i in 0..4 {
+        let k = i * STRIDE
+        let kind = work[k].to_i32()
+        if kind == 0 { continue }
+        let z = work[k + 2]
+        let pad: f64 = if kind == MOUTH { 55.0 } else { 8.0 }
+        if z >= limit - pad || (mouth >= 0.0 && kind != MOUTH && (mouth - z).abs() <= 45.0) { continue }
+        let pos = count * STRIDE
+        while pos > 0 && out[pos - STRIDE + 2] > z {
+            for j in 0..STRIDE { out[pos + j] = out[pos - STRIDE + j] }
+            pos -= STRIDE
+        }
+        for j in 0..STRIDE { out[pos + j] = work[k + j] }
+        count += 1
+    }
+    count.to_i32()
+}
+
+test "course editions retain old openings and thin the current route" {
+    let a: [f64; 24] = [0.0; 24]
+    assert hazards(mut a, 17, 0, 1, 0.0, 1100.0, 0) == 4 && a[12] == 2.0
+    assert hazards(mut a, 17, 0, 3, 0.0, 1100.0, 0) == 3 && a[12] != 2.0
+    assert hazards(mut a, 17, 0, 3, 1.0, 1100.0, 2) == 1 && a[0] == 2.0
+    assert hazards(mut a, 17, 0, 3, 1.0, 250.0, 2) == 0
+    for n in 0..400 {
+        let size = hazards(mut a, 37, 1, 3, n.to_f64(), std.f64.INFINITY, 0)
+        assert size >= 1 && size <= 4
+        for i in 1..size.to_u64() { assert a[i * STRIDE + 2] > a[(i - 1) * STRIDE + 2] }
+    }
+}

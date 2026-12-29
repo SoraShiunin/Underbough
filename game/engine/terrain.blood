@@ -1,0 +1,134 @@
+/// Continuous landscape in route metres. Independent decorative streams
+/// cannot consume a hazard draw. The same profile serves props, tread
+/// vertices, Freecam floor samples and the rider's follow camera.
+namespace underbough
+
+@overflow(wrap)
+@export("ub_decor")
+pub fn decor(s: u32) -> u32 { s * 1664525 + 1013904223 }
+
+@export("ub_warp")
+pub fn route_warp(z: f64, theta: f64, amount: f64, axis: i32) -> f64 {
+    if axis == 0 { amount*(1.76*(z*0.038+theta).sin()+0.91*(z*0.081-theta*0.53).sin()) }
+    else { amount*(0.49*(z*0.056+theta).sin()+0.22*(z*0.132-theta*0.81).sin()) }
+}
+
+@export("ub_ridge")
+pub fn ridge(z: f64, x: f64, theta: f64, strength: f64, shape: f64, depth: f64) -> f64 {
+    let shelf = std.f64.max(0.0,0.57+0.31*(z*0.057+theta+x*0.09).sin()+
+        0.31*(z*0.021+x*0.25-theta*1.72).sin())
+    smooth(5.35,9.5,x.abs())*(depth*2.35+strength*(shelf+shape*shelf*shelf))+
+        smooth(19.0,53.0,x.abs())*strength*(1.0+0.67*(z*0.047+x*0.081+sign(x)*theta).sin())
+}
+
+@export("ub_profile")
+pub fn route_profile(r: [f64], z: f64, warp: f64, axis: i32) -> f64 {
+    if r.len() != 15 { return 0.0 }
+    let lower = r[14] != 0.0
+    if axis == 0 {
+        let v = -r[9]
+        for j in 0..3 {
+            let k = j*3
+            v += r[k]*(z*r[k+1]+r[k+2]).sin()
+        }
+        let t = if lower { smooth(31.0,90.0,z) } else { smooth(0.0,36.0,z) }
+        return (v+warp)*t
+    }
+    let phase = z+r[13]
+    let cycle = (phase/r[11]).floor()
+    let shelf = cycle+smooth(24.0,56.0,phase-cycle*r[11])
+    let h = -r[10]*z + 0.23*(0.047*z+0.34).sin()-r[12]*shelf+warp
+    if lower { h*smooth(31.0,90.0,z) } else { h }
+}
+
+@export("ub_creek")
+pub fn creek(z: f64) -> f64 {
+    std.f64.max(smooth(-12.0,10.0,z)*(1.0-smooth(78.0,106.0,z)),
+                smooth(334.0,361.0,z)*(1.0-smooth(426.0,458.0,z)))
+}
+
+priv fn inside_bank(z: f64, opening: f64) -> f64 {
+    9.10+1.34*(z*0.082+0.8).sin()+0.68*(z*0.035-0.3).cos()-1.48*opening+
+        0.22*(z*0.43+0.9).sin()+0.12*(z*0.79).cos()
+}
+
+priv fn channel_width(z: f64, opening: f64, water: f64) -> f64 {
+    3.45+0.73*(z*0.087).sin()+opening*(1.72+0.65*(z*0.119-0.7).sin())+water
+}
+
+@export("ub_banks")
+pub fn creek_banks(mut edges: [f64], z: f64, water: f64) -> i32 {
+    if edges.len() != 2 { return -1 }
+    let opening = creek(z)
+    edges[0] = inside_bank(z,opening)
+    edges[1] = edges[0]+channel_width(z,opening,water)
+    0
+}
+
+@export("ub_terrain")
+pub fn terrain(z: f64, x: f64, water: f64, relief: f64) -> f64 {
+    let d = x.abs()
+    let shoulder = -0.72+0.24*(z*0.17+0.61*x).sin()
+    let upland = -1.75+0.48*(z*0.042+x*0.25).sin()
+    if x <= 0.0 { return mix(shoulder,upland,smooth(5.35,15.0,d))+relief }
+    let opening = creek(z)
+    let a = inside_bank(z,opening)
+    let b = a+channel_width(z,opening,water)
+    let bed = -2.91+2.10*opening+0.11*(z*0.095).cos()
+    if d < a { return mix(shoulder,bed,smooth(5.25,a,d))+relief*(1.0-smooth(a-3.0,a,d)) }
+    if d <= b { return bed }
+    let bank = std.f64.max(upland,bed+0.82+0.31*(z*0.13).sin())
+    bed+(bank-bed+relief)*smooth(b,b+2.8,d)
+}
+
+@export("ub_litter")
+pub fn litter(z: f64) -> f64 {
+    let first = smooth(2.0,12.0,z)*(1.0-smooth(36.0,51.0,z))
+    let rain = smooth(343.0,359.0,z)*(1.0-smooth(390.0,404.0,z))
+    let ferns = smooth(743.0,752.0,z)*(1.0-smooth(767.0,778.0,z))
+    std.f64.max(first,std.f64.max(rain*0.78,ferns*0.82))*
+        (3.65+0.54*(z*0.163+0.6).sin()+0.28*(z*0.341).cos())
+}
+
+@export("ub_grain")
+pub fn trail_grain(z: f64, x: f64) -> f64 {
+    0.52*(z*0.189+x*0.73).sin()+0.29*(z*0.773-x*0.31+0.7).sin()+0.19*(z*1.41+x*2.7+0.3).sin()
+}
+
+@export("ub_tread")
+pub fn tread(z: f64, x: f64, rise: f64) -> f64 {
+    let roll = std.f64.min(1.09,x.abs()/4.85)
+    rise-(0.16+0.06*(z*0.105+0.38*x).sin())*roll*roll-0.12*roll*roll*roll*roll+
+        (0.029*trail_grain(z,x)+0.018*(0.28*z-1.6*x).sin())*roll
+}
+
+@export("ub_verge")
+pub fn verge(z: f64, side: f64) -> f64 {
+    4.77+0.23*trail_grain(z*0.73,7.3*side)+0.17*(z*0.195+side*2.7).sin()
+}
+
+@export("ub_wear")
+pub fn trail_wear(z: f64, x: f64) -> f64 {
+    let drift = z*0.093+(z*0.072).sin()*1.84
+    0.49*(drift+x*0.96).sin()*(z*0.337+x*0.57).sin()+
+        0.31*(z*0.153-x*1.17+0.8).sin()*(0.454*z+0.71*x).cos()+0.20*(0.53*z+x*2.08).sin()
+}
+
+@export("ub_habitat")
+pub fn trail_habitat(z: f64, side: f64) -> f64 {
+    smooth(-0.24,0.53,0.59*(z*0.189+side*0.92).sin()+0.40*(z*0.42-side*0.57).sin()+
+        0.21*(z*0.79+side*2.85).sin())
+}
+
+test "render terrain joins the trail with a level lower entry" {
+    let profile: [f64; 15] = [0.0; 15]
+    profile[10] = 0.25
+    profile[11] = 100.0
+    profile[14] = 1.0
+    assert route_profile(profile,30.0,0.6,1) == 0.0
+    assert route_profile(profile,95.0,0.0,1) < -23.0
+    assert tread(47.0,0.0,0.2) == 0.2
+    let edges: [f64; 2] = [0.0; 2]
+    assert creek_banks(mut edges,20.0,0.0) == 0 && edges[0] < edges[1]
+    assert terrain(20.0,edges[0],0.0,0.0) == terrain(20.0,edges[1],0.0,0.0)
+}

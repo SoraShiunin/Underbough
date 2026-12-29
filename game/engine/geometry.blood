@@ -1,0 +1,31 @@
+/// Shared units are metres, seconds and radians. Forward is increasing z.
+namespace underbough
+
+priv const TAU: f64 = 6.283185307179586
+priv const EDGE: f64 = 4.65
+priv const MIN_SPEED: f64 = 8.0
+priv const TOP_SPEED: f64 = 37.0
+
+priv fn bound(x: f64, lo: f64, hi: f64) -> f64 {
+    std.f64.min(hi, std.f64.max(lo, x))
+}
+
+priv fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
+    let a = bound((x - lo) / (hi - lo), 0.0, 1.0)
+    a * a * (3.0 - 2.0 * a)
+}
+
+priv fn mix(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+priv fn sign(x: f64) -> f64 {
+    if x < 0.0 { -1.0 } else if x > 0.0 { 1.0 } else { 0.0 }
+}
+
+test "smooth endpoints and direction" {
+    assert smooth(0.0, 2.0, -1.0) == 0.0
+    assert smooth(0.0, 2.0, 1.0) == 0.5
+    assert smooth(0.0, 2.0, 4.0) == 1.0
+    assert sign(-3.0) == -1.0 && mix(5.0, 1.0, 0.75) == 2.0
+}

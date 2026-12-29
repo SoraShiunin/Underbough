@@ -1,0 +1,183 @@
+/// Solo ride rules. Workshop recipes carry 12 course values followed by
+/// 17 rows of grip/current/drag/spring/gravity/bounce/dirt/water/launch/
+/// landmark frequency/fork frequency/banking, matching journey-road.js.
+namespace underbough
+
+priv const REGIONS: u64 = 17
+priv const RECIPE: u64 = 216
+priv const WIDTH: u64 = 0
+priv const GAIN: u64 = 1
+priv const LENGTH: u64 = 2
+priv const GRIP: u64 = 0
+priv const CURRENT: u64 = 1
+priv const RESIST: u64 = 2
+priv const SPRING: u64 = 3
+priv const GRAVITY: u64 = 4
+priv const BOUNCINESS: u64 = 5
+priv const DIRT: u64 = 6
+priv const WATER: u64 = 7
+priv const LAUNCH: u64 = 8
+
+priv fn row(id: u32) -> u64 { (id.to_u64() + 1) * 12 }
+
+priv fn valid_biome(id: u32) -> bool { id.to_u64() < REGIONS }
+
+@export("ub_material")
+pub fn material(mut s: [f64], recipe: [f64], id: u32, kind: i32) -> i32 {
+    if recipe.len() != RECIPE || s.len() != RIDER || !valid_biome(id) || s[EXPLORE] == 0.0 { return -1 }
+    let i = row(id)
+    contact(mut s, kind, recipe[i + SPRING], recipe[i + DIRT], recipe[i + WATER])
+    0
+}
+
+@export("ub_split")
+pub fn split_strength(length: f64, z: f64, site: f64) -> f64 {
+    1.0 - smooth(length * 0.23, length * 0.5, (z - site).abs())
+}
+
+priv fn choose_lane(mut s: [f64], section: f64, side: f64, axis: f64) {
+    if s[FORK] == section { return }
+    s[FORK] = section
+    s[CHOICE] = if s[X].abs() > 0.25 { sign(s[X]) } else if axis.abs() > 0.1 { sign(axis) } else { -side }
+    s[CLEAN] = 1.0
+}
+
+priv fn enforce_curbs(mut s: [f64], strength: f64, fast: bool, width: f64) {
+    if strength > 0.0 {
+        let curb = strength * (if fast { width } else { 1.04 })
+        let inner = s[X] * s[CHOICE]
+        if inner < curb {
+            if inner < curb - 0.013 && strength > 0.91 && fast { s[CLEAN] = 0.0 }
+            s[X] = curb * s[CHOICE]
+            if s[VX] * s[CHOICE] < 0.0 { s[VX] = 0.0 }
+        }
+    }
+    if s[X].abs() > EDGE {
+        s[X] = sign(s[X]) * EDGE
+        if s[X] * s[VX] > 0.0 { s[VX] = 0.0 }
+    }
+}
+
+priv fn crossing(mut s: [f64], recipe: [f64], fast: bool, wall: f64, braking: bool, secret: bool) {
+    if !fast {
+        signal(mut s, 16)
+        return
+    }
+    signal(mut s, 8)
+    if s[CLEAN] != 0.0 && s[X].abs() > recipe[WIDTH] + 0.25 && wall < 4.2 {
+        if !braking {
+            s[SURGE] = recipe[GAIN]
+            s[SPEED] = std.f64.min(TOP_SPEED, s[SPEED] + s[SURGE])
+        }
+        signal(mut s, 32)
+        if secret { signal(mut s, 64) }
+    } else {
+        s[DRAG] = 4.2
+    }
+}
+
+/// The terrain sampler is also used to build the visible trail. Return 1
+/// only when a second phase needs the two heights at the new lateral offset.
+/// Flags are 1 fork, 2 hidden line, 4 takeoff.
+@export("ub_explore")
+pub fn explore(mut s: [f64], recipe: [f64], dt: f64, axis: f64, gas: f64,
+               left: u32, right: u32, t: f64, biome: u32, section: f64,
+               site: f64, side: f64, flags: i32) -> i32 {
+    if s.len() != RIDER || recipe.len() != RECIPE || s[EXPLORE] != 1.0 || s[IN_FLIGHT] != 0.0 { return -1 }
+    if !valid_biome(left) || !valid_biome(right) || !valid_biome(biome) { return -2 }
+    if !(dt > 0.0 && dt <= 0.25) || !axis.is_finite() || !gas.is_finite() || !t.is_finite() ||
+        !section.is_finite() || !site.is_finite() || side.abs() != 1.0 { return -3 }
+    let a = row(left)
+    let b = row(right)
+    let q = row(biome)
+    let z = s[Z]
+    let grip = mix(recipe[a + GRIP], recipe[b + GRIP], t)
+    let current = mix(recipe[a + CURRENT], recipe[b + CURRENT], t)
+    let floating = airborne(s)
+    let wall = s[X].abs()
+    let resistance = mix(recipe[a + RESIST], recipe[b + RESIST], t) +
+        std.f64.max(0.0, wall - 3.85) * (1.72 + recipe[q + DIRT])
+    let fork = (flags & 1) != 0
+    let strength = if fork { 1.0 - smooth(recipe[LENGTH] * 0.23, recipe[LENGTH] * 0.5, (z - site).abs()) } else { 0.0 }
+    if strength > 0.0 { choose_lane(mut s, section, side, axis) }
+    let fast = s[CHOICE] == side
+    let braking = gas <= -1.0
+    let load = if floating { 0.0 } else { resistance + s[DRAG] }
+    let top = 19.0 + gas * (if gas >= 0.0 { 18.0 } else { 11.0 })
+    let goal = if braking { MIN_SPEED } else {
+        bound(top - load + (if fast { 1.9 } else { -1.45 }) * strength + s[SURGE], MIN_SPEED, TOP_SPEED)
+    }
+    let accel: f64 = if s[SPEED] < goal { 8.5 } else { 14.0 }
+    s[SPEED] += bound(goal - s[SPEED], -accel * dt, accel * dt)
+    s[DRAG] = std.f64.max(0.0, s[DRAG] - 3.5 * dt)
+    s[SLIP] = std.f64.max(0.0, s[SLIP] - dt)
+    s[SURGE] = std.f64.max(0.0, s[SURGE] - dt * 1.8)
+    let wind = current * ((s[TIME] * 0.81 + z * 0.008).sin() + 0.36 * (s[TIME] * 1.95).cos())
+    let lateral = axis * (3.4 + s[SPEED] * 0.075) + wind - 0.82 * s[SLIP] * (0.31 * z).sin()
+    let response = if floating { 3.9 } else { 8.0 * grip * (1.0 - 0.66 * s[SLIP]) }
+    s[VX] += (lateral - s[VX]) * bound(response * dt, 0.0, 1.0)
+    s[X] += s[VX] * dt
+    enforce_curbs(mut s, strength, fast, recipe[WIDTH])
+    let amount = strength * (if fast { 0.0 } else { 0.069 })
+    let distance = s[SPEED] * dt
+    s[Z] += distance / (1.0 + amount)
+    s[TIME] += dt
+    s[ROLL] = (s[ROLL] + distance / 0.66) % TAU
+    if fork && z < site && s[Z] >= site { crossing(mut s, recipe, fast, wall, braking, (flags & 2) != 0) }
+    let lip = site + 25.0
+    if !floating && (flags & 4) != 0 && z < lip && s[Z] >= lip {
+        let launch = (1.34 + 0.096 * s[SPEED]) * recipe[q + LAUNCH] *
+            mix(recipe[a + SPRING], recipe[b + SPRING], t) * (0.57 + 0.43 * smooth(-2.8, 1.6, s[X] * side))
+        lift(mut s, launch)
+        signal(mut s, 4)
+    }
+    if !airborne(s) { return 0 }
+    let g = 13.8 * mix(recipe[a + GRAVITY], recipe[b + GRAVITY], t)
+    s[AIR_TIME] += dt
+    s[IN_FLIGHT] = 1.0
+    s[FLIGHT_DELTA] = s[UP] * dt - 0.5 * g * dt * dt
+    s[UP] -= g * dt
+    s[REBOUND] = -s[UP] * mix(recipe[a + BOUNCINESS], recipe[b + BOUNCINESS], t)
+    1
+}
+
+@export("ub_settle")
+pub fn settle(mut s: [f64], old_height: f64, new_height: f64) -> i32 {
+    if s.len() != RIDER || s[IN_FLIGHT] == 0.0 || !old_height.is_finite() || !new_height.is_finite() { return -1 }
+    s[IN_FLIGHT] = 0.0
+    s[HOP] += s[FLIGHT_DELTA] + old_height - new_height
+    if s[HOP] <= 0.0 {
+        s[HOP] = 0.0
+        s[UP] = 0.0
+        if s[BOUNCE] == 0.0 && s[REBOUND] > 1.28 && s[AIR_TIME] > 0.16 {
+            s[UP] = s[REBOUND]
+            s[BOUNCE] = 1.0
+        }
+        signal(mut s, 1)
+    }
+    0
+}
+
+test "expedition shortcut, wet grip and two phase landing" {
+    let a: [f64; 24] = [0.0; 24]
+    let cfg: [f64; 216] = [1.0; 216]
+    cfg[WIDTH] = 1.55
+    cfg[GAIN] = 3.2
+    cfg[LENGTH] = 70.0
+    cfg[12 + BOUNCINESS] = 0.12
+    assert start(mut a, 1, 99.95, 2.2, 0.0, 20.0, 0.0, 0.0) == 0
+    assert explore(mut a, cfg, 0.008, 0.0, 1.0, 0, 0, 0.0, 0, 0.0, 100.0, 1.0, 3) == 0
+    assert drain(mut a) == 104 && a[SPEED] > 23.0
+    assert material(mut a, cfg, 0, 4) == 0 && a[SLIP] == 0.93
+    assert material(mut a, cfg, 0, 1) == 0
+    assert explore(mut a, cfg, 0.008, 0.0, 0.0, 0, 0, 0.0, 0, 0.0, 100.0, 1.0, 0) == 1
+    assert settle(mut a, 0.0, 0.0) == 0 && a[HOP] > 0.0
+    assert settle(mut a, 0.0, 0.0) == -1
+    for _ in 0..110 {
+        if explore(mut a, cfg, 0.008, 0.0, -1.0, 0, 0, 0.0, 0, 0.0, 100.0, 1.0, 0) == 1 {
+            assert settle(mut a, 0.0, 0.0) == 0
+        }
+    }
+    assert drain(mut a) == 1 && a[HOP] == 0.0
+    assert explore(mut a, cfg, 0.008, 0.0, 0.0, 0, 17, 0.0, 0, 0.0, 100.0, 1.0, 0) == -2
+}

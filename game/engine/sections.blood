@@ -1,0 +1,84 @@
+/// A station needs a biome lookup before it can choose its landmark, fork
+/// and hidden line. Its private stream never changes the contact stream.
+namespace underbough
+
+@export("ub_station")
+pub fn station(mut out: [f64], recipe: [f64], seed: u32, depth: u32, n: f64) -> i32 {
+    if recipe.len() != RECIPE || out.len() != 8 || !n.is_finite() || n < 0.0 { return -1 }
+    let rng = seed ^ salt(0x29849ced, word(n + 133.0)) ^ salt(871061, word(depth.to_f64() + 1.0))
+    out[0] = rng.to_f64()
+    out[1] = n * SECTION + recipe[4] + (random(mut rng) * 2.0 - 1.0) * recipe[5]
+    out[2] = flip(mut rng)
+    for i in 3..6 { out[i] = random(mut rng) }
+    0
+}
+
+@export("ub_layout")
+pub fn layout(mut out: [f64], recipe: [f64], id: u32, depth: u32, n: f64, solid: i32, variants: u32) -> i32 {
+    if recipe.len() != RECIPE || out.len() != 8 || !valid_biome(id) || variants == 0 { return -1 }
+    if !n.is_finite() || n < 0.0 || recipe[3] < 1.0 || recipe[6] < 1.0 || recipe[7] < 1.0 { return -2 }
+    let band = (n / recipe[3]).floor() + depth.to_f64()
+    let a = row(id)
+    let possible = solid != 0 && n % recipe[3] == 0.0
+    let site = possible && out[3] < recipe[a + 9]
+    let next: u64 = if possible { 4 } else { 3 }
+    let fork = !site && solid != 0 && out[next] < recipe[a + 10]
+    let v = band % variants.to_f64()
+    let flags: i32 = 0
+    if fork {
+        flags |= 1
+        if band % recipe[7] == 0.0 { flags |= 2 }
+    } else if band % recipe[6] == 0.0 { flags |= 4 }
+    if site {
+        flags |= 8
+        if (id == 15 && v == 0.0) || out[next] < 0.41 { flags |= 16 }
+    }
+    out[6] = v
+    out[7] = flags.to_f64()
+    0
+}
+
+@export("ub_widen")
+pub fn widen(x: f64, side: f64, strength: f64, cut: f64, detour: f64) -> f64 {
+    let travel = if side * x > 0.0 { cut } else { detour }
+    x + sign(x) * travel * strength * smooth(0.0, 1.08, x.abs()) * (1.0 - smooth(5.5, 26.0, x.abs()))
+}
+
+@export("ub_channel")
+pub fn channel(strength: f64, side: f64, z: f64, x: f64) -> f64 {
+    if strength == 0.0 { return 0.0 }
+    let side_height: f64 = if x * side > 0.0 { -0.44 } else { 0.66 }
+    strength * (side_height * smooth(0.0, 1.48, x.abs()) +
+        1.31 * (1.0 - smooth(0.16, 1.05, x.abs())) + 0.08 * (z * 0.31).sin())
+}
+
+@export("ub_rise")
+pub fn rise(y: f64, d: f64, x: f64, side: f64, lip: f64, jump: f64,
+            bank: f64, turn: f64) -> f64 {
+    let height = y
+    if jump != 0.0 && lip.abs() < 12.0 {
+        height += jump * smooth(-10.0, 0.0, lip) * (1.0 - smooth(0.0, 7.0, lip)) *
+            (0.46 + 0.54 * smooth(-2.8, 1.6, x * side))
+    }
+    if d > -43.0 && d < 55.0 {
+        let curb = smooth(-43.0, -20.0, d) * (1.0 - smooth(30.0, 55.0, d))
+        let f = bound(-turn * x / 4.7, 0.0, 1.0)
+        height += bank * curb * f * f * 1.03
+    }
+    height
+}
+
+test "stations do not straddle blended biomes or open a split under a landmark" {
+    let cfg: [f64; 216] = [1.0; 216]
+    cfg[3] = 2.0
+    cfg[4] = 108.0
+    cfg[5] = 5.0
+    cfg[6] = 2.0
+    cfg[7] = 2.0
+    let p: [f64; 8] = [0.0; 8]
+    assert station(mut p, cfg, 137, 0, 0.0) == 0 && p[1] >= 103.0 && p[1] < 113.0
+    assert layout(mut p, cfg, 15, 0, 0.0, 1, 3) == 0 && p[7] == 28.0
+    assert layout(mut p, cfg, 15, 0, 0.0, 0, 3) == 0 && p[7] == 4.0
+    assert layout(mut p, cfg, 15, 0, 1.0, 1, 3) == 0 && p[7] == 3.0
+    assert layout(mut p, cfg, 15, 0, 1.0, 1, 0) < 0
+}

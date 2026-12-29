@@ -1,0 +1,802 @@
+[
+  {
+    "title": "Wood Impact",
+    "creator": "michorvath",
+    "page": "https://freesound.org/people/michorvath/sounds/269717/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/269/269717_3094998-hq.mp3",
+    "source_sha256": "8788149f16a40c2435193c71555e17443e8682a4fa06377ef95a03c82ac3d6c8",
+    "cuts": [
+      {
+        "file": "log.wav",
+        "start_s": 0.322,
+        "duration_s": 0.68,
+        "highpass_hz": 50.0,
+        "lowpass_hz": 8700.0,
+        "fade_in_s": 0.003,
+        "fade_out_s": 0.105,
+        "sha256": "ba22b2ab120aba92ea7bbd885eccb068f055fc221e751775ca349aef1d023295"
+      }
+    ]
+  },
+  {
+    "title": "wood plank impact ground hits forest bouncing",
+    "creator": "unfa",
+    "page": "https://freesound.org/people/unfa/sounds/857862/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/857/857862_1038806-hq.mp3",
+    "source_sha256": "82da24e72f69421a5795f2cb1e545acf270cab6e18bb8e1811ef379bd8c29d23",
+    "cuts": [
+      {
+        "file": "oak.wav",
+        "start_s": 0.738,
+        "duration_s": 0.394,
+        "highpass_hz": 44.0,
+        "lowpass_hz": 7800.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.071,
+        "sha256": "5fba8719c2b33547f3550cd45436f2837d5f642090acd5799035ea69e4eda2a9"
+      },
+      {
+        "file": "plank.wav",
+        "start_s": 3.842,
+        "duration_s": 0.368,
+        "highpass_hz": 44.0,
+        "lowpass_hz": 8600.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.072,
+        "sha256": "c368e4c01543d7726befa01415cb00bb123b01560e1ccca759e5e0ecf09ee8ab"
+      }
+    ]
+  },
+  {
+    "title": "Branch Crack",
+    "creator": "lukabea",
+    "page": "https://freesound.org/people/lukabea/sounds/660471/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/660/660471_2407572-hq.mp3",
+    "source_sha256": "f693cbffe58ddb5d4b1564a2a0679d6d6a1a18f985bcc8bacbcaf101b5a20f56",
+    "cuts": [
+      {
+        "file": "crack.wav",
+        "start_s": 0.733,
+        "duration_s": 0.492,
+        "highpass_hz": 118.0,
+        "lowpass_hz": 9800.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.083,
+        "sha256": "5fdc9aa1e75b45ff497ea2ea5426451ccc475a38a234995118409b4026d405bc"
+      },
+      {
+        "file": "split.wav",
+        "start_s": 3.281,
+        "duration_s": 0.494,
+        "highpass_hz": 115.0,
+        "lowpass_hz": 9900.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.065,
+        "sha256": "bc83204a2e867e33797f2fe5209c8ca2f19b3a03eecb709bf15abdee568acdcb"
+      }
+    ]
+  },
+  {
+    "title": "BreakingTwigs.wav",
+    "creator": "derjuli",
+    "page": "https://freesound.org/people/derjuli/sounds/824111/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/824/824111_2573247-hq.mp3",
+    "source_sha256": "47b2d7936a9a0f9ad7a32e57eb2e391aba4c8cbd34992ec19d86c402daf3865b",
+    "cuts": [
+      {
+        "file": "twig.wav",
+        "start_s": 3.409,
+        "duration_s": 0.236,
+        "highpass_hz": 140.0,
+        "lowpass_hz": 9900.0,
+        "fade_in_s": 0.002,
+        "fade_out_s": 0.047,
+        "sha256": "1ef8be6da85f1ebeb918b4459d407bf06893cac35e917c356ceef46cc8047c9b"
+      }
+    ]
+  },
+  {
+    "title": "Bamboo hit",
+    "creator": "michorvath",
+    "page": "https://freesound.org/people/michorvath/sounds/386888/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/386/386888_3094998-hq.mp3",
+    "source_sha256": "47b44fd104780491a8ee22e4e3885811f40cc64d9ec87aa32b3b05f522986e4a",
+    "cuts": [
+      {
+        "file": "cane.wav",
+        "start_s": 0.094,
+        "duration_s": 0.399,
+        "highpass_hz": 100.0,
+        "lowpass_hz": 8400.0,
+        "fade_in_s": 0.002,
+        "fade_out_s": 0.062,
+        "sha256": "e966f09ad997408ecbd84fc0c48a7f635d2473a2d6b7ec7786f582d5615e6b77"
+      }
+    ]
+  },
+  {
+    "title": "Bamboo Knock.wav",
+    "creator": "Romeo_Kaleikau",
+    "page": "https://freesound.org/people/Romeo_Kaleikau/sounds/588244/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/588/588244_10029869-hq.mp3",
+    "source_sha256": "67e4254c57b5f2e89d07b3e8a908d7b81cce3889c00c9756459bf5da02f251da",
+    "cuts": [
+      {
+        "file": "joint.wav",
+        "start_s": 0.0,
+        "duration_s": 0.167,
+        "highpass_hz": 188.0,
+        "lowpass_hz": 5100.0,
+        "fade_in_s": 0.003,
+        "fade_out_s": 0.136,
+        "sha256": "f591ea4100aa9c9f93c973a5e66f0e3eb14cb25088745eb3e2bff1bfafdde052"
+      }
+    ]
+  },
+  {
+    "title": "Ball Bouncing on a wooden floor OG.wav",
+    "creator": "Hashdemboii",
+    "page": "https://freesound.org/people/Hashdemboii/sounds/493236/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/493/493236_9616132-hq.mp3",
+    "source_sha256": "f153f54a5f189f8a57e07d0c10b01e2f19336fb45564688b8cdf7dcd78469bb8",
+    "cuts": [
+      {
+        "file": "thump.wav",
+        "start_s": 7.323,
+        "duration_s": 0.447,
+        "highpass_hz": 40.0,
+        "lowpass_hz": 6200.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.118,
+        "sha256": "6547103b94383dbf9e144bbd72689ffbc3d54089da01e2297ac0ccc0b50a8106"
+      },
+      {
+        "file": "bounce.wav",
+        "start_s": 14.842,
+        "duration_s": 0.489,
+        "highpass_hz": 44.0,
+        "lowpass_hz": 7100.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.105,
+        "sha256": "2d2a6003c55d343977b651250fec80ba05f86ade7f10be6ba89881112bdc4ea3"
+      }
+    ]
+  },
+  {
+    "title": "Generic Soft Wood/Floor Hits",
+    "creator": "SirBagel",
+    "page": "https://freesound.org/people/SirBagel/sounds/732813/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/732/732813_14290936-hq.mp3",
+    "source_sha256": "a734a0b3f13aa5d605e5487b157d07785e383271ef2320999051f4c27c9b888c",
+    "cuts": [
+      {
+        "file": "tap.wav",
+        "start_s": 1.793,
+        "duration_s": 0.267,
+        "highpass_hz": 58.0,
+        "lowpass_hz": 6700.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.088,
+        "sha256": "8adc18139dfe6aaf6d773388c9abce330d15d1cd029883c085de67d9f0a8aa1b"
+      },
+      {
+        "file": "timber.wav",
+        "start_s": 0.949,
+        "duration_s": 0.329,
+        "highpass_hz": 60.0,
+        "lowpass_hz": 7200.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.115,
+        "sha256": "ebc5062903bee6cb4268f385d637e8621bb937ef6629aa12c954f8eef72fe481"
+      }
+    ]
+  },
+  {
+    "title": "Foley_Rocks_Stones_Impacts_Mono.wav",
+    "creator": "Nox_Sound",
+    "page": "https://freesound.org/people/Nox_Sound/sounds/567701/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/567/567701_9250976-hq.mp3",
+    "source_sha256": "d37658c0812b6b9713c2e92fb634b6df8c1990ba1180b3a7157024b2cf8b3733",
+    "cuts": [
+      {
+        "file": "stone.wav",
+        "start_s": 1.526,
+        "duration_s": 0.419,
+        "highpass_hz": 60.0,
+        "lowpass_hz": 8700.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.068,
+        "sha256": "c6776e916ef8ef0d303de377b92f41e477a1124ef6396a8c7a05ecbe0e2b2812"
+      },
+      {
+        "file": "slab.wav",
+        "start_s": 16.548,
+        "duration_s": 0.547,
+        "highpass_hz": 48.0,
+        "lowpass_hz": 8700.0,
+        "fade_in_s": 0.003,
+        "fade_out_s": 0.088,
+        "sha256": "8a0d2c4d896b05ce199eaedeb36bfa2e426fa207f75992af02c0219beaab9250"
+      }
+    ]
+  },
+  {
+    "title": "S_O_1_Rocks_Falling_06.wav",
+    "creator": "Tim_Verberne",
+    "page": "https://freesound.org/people/Tim_Verberne/sounds/576107/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/576/576107_4838691-hq.mp3",
+    "source_sha256": "1b8d5a26a43d7586d132bd17c89dfdd5a803b6ef52a95011ce13f10d10c7b030",
+    "cuts": [
+      {
+        "file": "chips.wav",
+        "start_s": 0.199,
+        "duration_s": 0.536,
+        "highpass_hz": 121.0,
+        "lowpass_hz": 9900.0,
+        "fade_in_s": 0.005,
+        "fade_out_s": 0.09,
+        "sha256": "0be8fca2d6c41b61dc25f540818de72c1f106d1961f5dd753876f16273a62c57"
+      },
+      {
+        "file": "rattle.wav",
+        "start_s": 0.841,
+        "duration_s": 0.582,
+        "highpass_hz": 114.0,
+        "lowpass_hz": 9700.0,
+        "fade_in_s": 0.005,
+        "fade_out_s": 0.12,
+        "sha256": "f26e338c8f7733a23c29fe995687b3a0c393fcbbb7fe6a8968461be5e73882d1"
+      }
+    ]
+  },
+  {
+    "title": "Pottery in Gravel.wav",
+    "creator": "200221-WeanBekker",
+    "page": "https://freesound.org/people/200221-WeanBekker/sounds/543716/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/543/543716_11072224-hq.mp3",
+    "source_sha256": "03d3ff7e9165841b58aa1c8625ee268de141a5165007a8461944136f8013fc8b",
+    "cuts": [
+      {
+        "file": "shard.wav",
+        "start_s": 9.945,
+        "duration_s": 0.349,
+        "highpass_hz": 120.0,
+        "lowpass_hz": 8400.0,
+        "fade_in_s": 0.005,
+        "fade_out_s": 0.048,
+        "sha256": "da3512e307dc52b319f6516e841c0ec23359d5869e4d9d8d259d2b34ee2e6889"
+      },
+      {
+        "file": "pottery.wav",
+        "start_s": 15.278,
+        "duration_s": 0.441,
+        "highpass_hz": 65.0,
+        "lowpass_hz": 8400.0,
+        "fade_in_s": 0.006,
+        "fade_out_s": 0.087,
+        "sha256": "db9c692be946925b81b6ef7ba92e998afc32b8bbcdd6a5abd058cae05de6fab3"
+      }
+    ]
+  },
+  {
+    "title": "Footsteps On Gravel",
+    "creator": "IENBA",
+    "page": "https://freesound.org/people/IENBA/sounds/818562/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/818/818562_9616576-hq.mp3",
+    "source_sha256": "e5a55799e76de63bba9b5d9f66e63210d0e70fb649402fa5cc7f3e9821eee1ea",
+    "cuts": [
+      {
+        "file": "gravel.wav",
+        "start_s": 0.004,
+        "duration_s": 0.332,
+        "highpass_hz": 102.0,
+        "lowpass_hz": 9600.0,
+        "fade_in_s": 0.006,
+        "fade_out_s": 0.055,
+        "sha256": "45829ff32758d95fae3e4ab715eea1c9f743a10b5207282dba94b2d754b8db9c"
+      },
+      {
+        "file": "skid.wav",
+        "start_s": 5.005,
+        "duration_s": 0.365,
+        "highpass_hz": 103.0,
+        "lowpass_hz": 9400.0,
+        "fade_in_s": 0.018,
+        "fade_out_s": 0.09,
+        "sha256": "901b921b2517b8b26696ff54bbd7b037b9ed1ee967c2156b5cf917eb2e0f79bd"
+      }
+    ]
+  },
+  {
+    "title": "Footsteps Dirt Gravel",
+    "creator": "PotatokingXII",
+    "page": "https://freesound.org/people/PotatokingXII/sounds/352870/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/352/352870_4187409-hq.mp3",
+    "source_sha256": "75dc7fc5cb4fe225eab27070e6b6b6771f8aa8ef00884b0028e13b767348b3a6",
+    "cuts": [
+      {
+        "file": "grit.wav",
+        "start_s": 5.617,
+        "duration_s": 0.385,
+        "highpass_hz": 104.0,
+        "lowpass_hz": 9200.0,
+        "fade_in_s": 0.005,
+        "fade_out_s": 0.088,
+        "sha256": "67b058303a9bbea1a269bd1f5034b11a49cf1de59d1beeb1204dbb42f175772d"
+      },
+      {
+        "file": "dirt.wav",
+        "start_s": 8.752,
+        "duration_s": 0.429,
+        "highpass_hz": 104.0,
+        "lowpass_hz": 9300.0,
+        "fade_in_s": 0.009,
+        "fade_out_s": 0.061,
+        "sha256": "89ef1696b75d42fa135c741a131b491e29681a0aca5ee362fe79a67274acc6ad"
+      }
+    ]
+  },
+  {
+    "title": "Steps on sand",
+    "creator": "Primitv094",
+    "page": "https://freesound.org/people/Primitv094/sounds/784913/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/784/784913_9616274-hq.mp3",
+    "source_sha256": "5fdafadfa500485defe3c5a90d985c99c3d04caaa07aaf8a8574e7342dc97c19",
+    "cuts": [
+      {
+        "file": "sand.wav",
+        "start_s": 1.572,
+        "duration_s": 0.331,
+        "highpass_hz": 145.0,
+        "lowpass_hz": 9700.0,
+        "fade_in_s": 0.023,
+        "fade_out_s": 0.095,
+        "sha256": "96ec44b6bd57eb67a16fbd3fe235bd59febb432f68e1a910a572783724edcd32"
+      },
+      {
+        "file": "drift.wav",
+        "start_s": 4.742,
+        "duration_s": 0.329,
+        "highpass_hz": 129.0,
+        "lowpass_hz": 9500.0,
+        "fade_in_s": 0.046,
+        "fade_out_s": 0.113,
+        "sha256": "204d654dbf8bd7f3bf384f3f85bba3c415e2ecc5ed95ff95a674b662b3080708"
+      }
+    ]
+  },
+  {
+    "title": "Ice Break Crunch Crack Foott 02",
+    "creator": "JackMenhorn",
+    "page": "https://freesound.org/people/JackMenhorn/sounds/213579/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/213/213579_154322-hq.mp3",
+    "source_sha256": "8f6113038bbb019b2076d034753f3795902412d69010e5a374848a2c5239bdad",
+    "cuts": [
+      {
+        "file": "ice.wav",
+        "start_s": 26.966,
+        "duration_s": 0.686,
+        "highpass_hz": 86.0,
+        "lowpass_hz": 10400.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.112,
+        "sha256": "d18d485f545a91b14facee7fe6aa905441e616763a42f83809ae9a1d5f1bcd57"
+      },
+      {
+        "file": "fissure.wav",
+        "start_s": 20.665,
+        "duration_s": 0.554,
+        "highpass_hz": 88.0,
+        "lowpass_hz": 10400.0,
+        "fade_in_s": 0.003,
+        "fade_out_s": 0.085,
+        "sha256": "300f9596f59e6be5e97b3a73b50ec0b2b10617f0a9af1ce2b1ce027ae2165510"
+      },
+      {
+        "file": "crust.wav",
+        "start_s": 44.887,
+        "duration_s": 0.35,
+        "highpass_hz": 75.0,
+        "lowpass_hz": 9900.0,
+        "fade_in_s": 0.004,
+        "fade_out_s": 0.068,
+        "sha256": "bd5de4b77dae261709d0d7bcf02359414ccc136d036a83c2400e75e0cb474569"
+      }
+    ]
+  },
+  {
+    "title": "walking through crunching snow",
+    "creator": "cbrews",
+    "page": "https://freesound.org/people/cbrews/sounds/790539/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/790/790539_801741-hq.mp3",
+    "source_sha256": "1cc9648835c1fed411348d7a4c98d22240a14b308c179145c52ce946e953812e",
+    "cuts": [
+      {
+        "file": "snow.wav",
+        "start_s": 5.411,
+        "duration_s": 0.394,
+        "highpass_hz": 141.0,
+        "lowpass_hz": 8600.0,
+        "fade_in_s": 0.022,
+        "fade_out_s": 0.086,
+        "sha256": "0b631259fe07be5db3da00e1cb85de23a4d92f0b34ccac03ad19ae960f347dbc"
+      },
+      {
+        "file": "powder.wav",
+        "start_s": 7.694,
+        "duration_s": 0.486,
+        "highpass_hz": 175.0,
+        "lowpass_hz": 8800.0,
+        "fade_in_s": 0.027,
+        "fade_out_s": 0.084,
+        "sha256": "3e223f4bc80b4823673aec6379b98749adf6042192f280d7aa186f9dd4c551e1"
+      }
+    ]
+  },
+  {
+    "title": "Snowboard_Slide_Loop_Mono_01.wav",
+    "creator": "Nox_Sound",
+    "page": "https://freesound.org/people/Nox_Sound/sounds/612665/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/612/612665_9250976-hq.mp3",
+    "source_sha256": "b87b574d661c93c28602d9ba7751b91d6bd11cc176eb8a70b79a759121982f65",
+    "cuts": [
+      {
+        "file": "slide.wav",
+        "start_s": 0.933,
+        "duration_s": 0.662,
+        "highpass_hz": 120.0,
+        "lowpass_hz": 9200.0,
+        "fade_in_s": 0.064,
+        "fade_out_s": 0.159,
+        "sha256": "63f40d222afac5cc757aba9b5a97da719bacc29e01ecbe80900027c63224c414"
+      },
+      {
+        "file": "rush.wav",
+        "start_s": 8.248,
+        "duration_s": 0.764,
+        "highpass_hz": 75.0,
+        "lowpass_hz": 6700.0,
+        "fade_in_s": 0.104,
+        "fade_out_s": 0.153,
+        "sha256": "a16ceaf2dd11ec22a9c35605df9202517452ec857ed5655c6208cadeede1222b"
+      }
+    ]
+  },
+  {
+    "title": "Dry Leaf Rustling",
+    "creator": "ChristopherJngs",
+    "page": "https://freesound.org/people/ChristopherJngs/sounds/829372/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/829/829372_8154783-hq.mp3",
+    "source_sha256": "a2460b168778c1f23184bb886d9bd280e0b499269ee575aea7763db16776e2fe",
+    "cuts": [
+      {
+        "file": "duff.wav",
+        "start_s": 16.978,
+        "duration_s": 0.514,
+        "highpass_hz": 183.0,
+        "lowpass_hz": 9400.0,
+        "fade_in_s": 0.009,
+        "fade_out_s": 0.093,
+        "sha256": "635c72cc2a97610590df3b841fc1ad156c07d723ef4a47b39c875c65204b704b"
+      },
+      {
+        "file": "foliage.wav",
+        "start_s": 37.481,
+        "duration_s": 0.527,
+        "highpass_hz": 163.0,
+        "lowpass_hz": 9200.0,
+        "fade_in_s": 0.01,
+        "fade_out_s": 0.091,
+        "sha256": "96c827d5e7c886c99cda30d46ca0d8fe107420b58e1c06a9fea28d037d202310"
+      }
+    ]
+  },
+  {
+    "title": "Rustling foilage 2.wav",
+    "creator": "GUS_MAN",
+    "page": "https://freesound.org/people/GUS_MAN/sounds/190640/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/190/190640_3452377-hq.mp3",
+    "source_sha256": "4ff660e879f60d72992aad4b371b81064ac3fce198484bfdcca95e4cad8a01af",
+    "cuts": [
+      {
+        "file": "bracken.wav",
+        "start_s": 1.353,
+        "duration_s": 0.422,
+        "highpass_hz": 172.0,
+        "lowpass_hz": 9400.0,
+        "fade_in_s": 0.036,
+        "fade_out_s": 0.08,
+        "sha256": "97d4d5959a3555289be87c73afa32964e9a7b45c36107d33d5277b0d76c9d48a"
+      }
+    ]
+  },
+  {
+    "title": "Rustling grass",
+    "creator": "Wigglesworth",
+    "page": "https://freesound.org/people/Wigglesworth/sounds/767220/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/767/767220_6775466-hq.mp3",
+    "source_sha256": "be0fcf7e78041d6d0a1c4f8f2f46b32a3c01f05d7cb6f962f3b7cd6dc247ff43",
+    "cuts": [
+      {
+        "file": "frond.wav",
+        "start_s": 3.538,
+        "duration_s": 0.552,
+        "highpass_hz": 156.0,
+        "lowpass_hz": 9100.0,
+        "fade_in_s": 0.025,
+        "fade_out_s": 0.077,
+        "sha256": "9a83d4fddb65646ed7e074c7f4207d50f62ba60b92489c0a259867c3791a70ee"
+      }
+    ]
+  },
+  {
+    "title": "Slime",
+    "creator": "qubodup",
+    "page": "https://freesound.org/people/qubodup/sounds/127449/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/127/127449_71257-hq.mp3",
+    "source_sha256": "f197d3635bdbd07a4cb3560f1457e8c83d5935fdf95422314b33d4cc2ba2447e",
+    "cuts": [
+      {
+        "file": "resin.wav",
+        "start_s": 44.553,
+        "duration_s": 0.481,
+        "highpass_hz": 94.0,
+        "lowpass_hz": 8200.0,
+        "fade_in_s": 0.005,
+        "fade_out_s": 0.11,
+        "sha256": "c961202040cf5037ee266486c47d715498f432c561ffb5594cece5626e70dbb2"
+      },
+      {
+        "file": "peel.wav",
+        "start_s": 48.288,
+        "duration_s": 0.35,
+        "highpass_hz": 76.0,
+        "lowpass_hz": 7300.0,
+        "fade_in_s": 0.006,
+        "fade_out_s": 0.1,
+        "sha256": "531e94b7930c06f37ee29ad8c47b0ba643e4acd23be0773c7c344f5e755197f7"
+      }
+    ]
+  },
+  {
+    "title": "Footsteps-Mud&Grass",
+    "creator": "jonccox",
+    "page": "https://freesound.org/people/jonccox/sounds/231317/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/231/231317_3261532-hq.mp3",
+    "source_sha256": "9e357a4b27df8aa86030ce3a9d0f77463f907f79f9d0d1cf729b31f5b3422070",
+    "cuts": [
+      {
+        "file": "mud.wav",
+        "start_s": 0.945,
+        "duration_s": 0.396,
+        "highpass_hz": 99.0,
+        "lowpass_hz": 8700.0,
+        "fade_in_s": 0.012,
+        "fade_out_s": 0.077,
+        "sha256": "543720e3f91e9ea5077b492a91d7a62289a737c183c97106d8fc9b5d55846dea"
+      },
+      {
+        "file": "peat.wav",
+        "start_s": 4.492,
+        "duration_s": 0.456,
+        "highpass_hz": 100.0,
+        "lowpass_hz": 8300.0,
+        "fade_in_s": 0.036,
+        "fade_out_s": 0.085,
+        "sha256": "e84d6c29d49e6bc100343f66253cc68d1ec4fb990f4fcf11306fded245f4c8d8"
+      }
+    ]
+  },
+  {
+    "title": "Splashing Footsteps Shallow Water",
+    "creator": "ChristopherJngs",
+    "page": "https://freesound.org/people/ChristopherJngs/sounds/861369/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/861/861369_8154783-hq.mp3",
+    "source_sha256": "f9f67010299d84663bdaca507e1a9696fa2e659311c852db3d5e2b8b155c99e3",
+    "cuts": [
+      {
+        "file": "splash.wav",
+        "start_s": 3.513,
+        "duration_s": 0.467,
+        "highpass_hz": 105.0,
+        "lowpass_hz": 9900.0,
+        "fade_in_s": 0.011,
+        "fade_out_s": 0.088,
+        "sha256": "4605777e7bebb907186b5e7f54d4987b85cd881c29ca48d59fc2d8624ae8532c"
+      },
+      {
+        "file": "wake.wav",
+        "start_s": 0.876,
+        "duration_s": 0.526,
+        "highpass_hz": 103.0,
+        "lowpass_hz": 9400.0,
+        "fade_in_s": 0.013,
+        "fade_out_s": 0.114,
+        "sha256": "37f676bce1dc7e85cb2c967b88f1a6d26c6929b00a8ef5addfd1c832e73864a1"
+      }
+    ]
+  },
+  {
+    "title": "running through a puddle",
+    "creator": "launemax",
+    "page": "https://freesound.org/people/launemax/sounds/249930/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/249/249930_389377-hq.mp3",
+    "source_sha256": "bea2f5d3c205df20af93f8420c290b5e07c69f57bcd7d6739f6029698e95f884",
+    "cuts": [
+      {
+        "file": "spray.wav",
+        "start_s": 1.686,
+        "duration_s": 0.479,
+        "highpass_hz": 118.0,
+        "lowpass_hz": 9800.0,
+        "fade_in_s": 0.027,
+        "fade_out_s": 0.103,
+        "sha256": "f3af6fdd235a7d8062f7064530c36954705a7c934be6169fde55a3cf9744748d"
+      },
+      {
+        "file": "droplets.wav",
+        "start_s": 2.329,
+        "duration_s": 0.486,
+        "highpass_hz": 145.0,
+        "lowpass_hz": 9900.0,
+        "fade_in_s": 0.039,
+        "fade_out_s": 0.1,
+        "sha256": "f0eae2b5614305a6a2a9f3c67b73204223689c277c925d1c38f042cef2fb710a"
+      }
+    ]
+  },
+  {
+    "title": "Underwater recording of aquatic movement, bubbles and drops.",
+    "creator": "felix.blume",
+    "page": "https://freesound.org/people/felix.blume/sounds/384218/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/384/384218_1661766-hq.mp3",
+    "source_sha256": "168c87f0fb016146ced0323d26a0f9d0d5a084f453da8f768af976aaf9d0679b",
+    "cuts": [
+      {
+        "file": "reef.wav",
+        "start_s": 18.16,
+        "duration_s": 0.748,
+        "highpass_hz": 88.0,
+        "lowpass_hz": 5800.0,
+        "fade_in_s": 0.016,
+        "fade_out_s": 0.096,
+        "sha256": "5cf236c50e221ad49ead156cfaa43312cc65e6829fa32550a54c5a33dbbb7841"
+      },
+      {
+        "file": "surge.wav",
+        "start_s": 94.986,
+        "duration_s": 0.802,
+        "highpass_hz": 68.0,
+        "lowpass_hz": 4700.0,
+        "fade_in_s": 0.067,
+        "fade_out_s": 0.172,
+        "sha256": "a10a5a737a4e53107c12a0044791c437e6488586c5bedca145ebe2898d717af9"
+      },
+      {
+        "file": "foam.wav",
+        "start_s": 73.118,
+        "duration_s": 0.867,
+        "highpass_hz": 93.0,
+        "lowpass_hz": 6300.0,
+        "fade_in_s": 0.021,
+        "fade_out_s": 0.159,
+        "sha256": "bbfea3afaa6db3b6651df537a2e7cec46efe21ae93eabf4577db7147f96f3c6c"
+      },
+      {
+        "file": "swell.wav",
+        "start_s": 25.064,
+        "duration_s": 0.859,
+        "highpass_hz": 95.0,
+        "lowpass_hz": 6900.0,
+        "fade_in_s": 0.024,
+        "fade_out_s": 0.173,
+        "sha256": "cc5d9d352e70fa2ae74f589bafeeeac31e57876708f2b44e6476e28e2d84d12f"
+      },
+      {
+        "file": "stream.wav",
+        "start_s": 62.007,
+        "duration_s": 0.641,
+        "highpass_hz": 109.0,
+        "lowpass_hz": 6700.0,
+        "fade_in_s": 0.011,
+        "fade_out_s": 0.148,
+        "sha256": "be60717cc0a3c64c4cc71d375fdd4cc9f715715b406af245479e4f8e6fddf7b3"
+      },
+      {
+        "file": "depth.wav",
+        "start_s": 106.63,
+        "duration_s": 0.482,
+        "highpass_hz": 73.0,
+        "lowpass_hz": 5400.0,
+        "fade_in_s": 0.012,
+        "fade_out_s": 0.115,
+        "sha256": "d0bbe8414b7cb68d6f3b2df04b67dfa7a644649c3c145b56b2a6283d1d7189b9"
+      }
+    ]
+  },
+  {
+    "title": "Whoosh - Big stick - OS ST 1",
+    "creator": "Sadiquecat",
+    "page": "https://freesound.org/people/Sadiquecat/sounds/855704/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/855/855704_5287430-hq.mp3",
+    "source_sha256": "7ffc3757e4611b927060af6e683e886845263d9b0da72ffe0083e81bfc43fb7b",
+    "cuts": [
+      {
+        "file": "air.wav",
+        "start_s": 0.048,
+        "duration_s": 0.48,
+        "highpass_hz": 47.0,
+        "lowpass_hz": 6500.0,
+        "fade_in_s": 0.043,
+        "fade_out_s": 0.075,
+        "sha256": "321bd34b606a5393752ceac9bbd1dbeadb5795f3df1e89d594c005ba817a5268"
+      }
+    ]
+  },
+  {
+    "title": "Stick - Whoosh 9 (Airy)",
+    "creator": "Sadiquecat",
+    "page": "https://freesound.org/people/Sadiquecat/sounds/802467/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/802/802467_5287430-hq.mp3",
+    "source_sha256": "5e45cb2056d74a46170a54d16df95fd44ca221a8df8ab5e9ceccdbd1b1f63fdc",
+    "cuts": [
+      {
+        "file": "breeze.wav",
+        "start_s": 0.045,
+        "duration_s": 0.485,
+        "highpass_hz": 60.0,
+        "lowpass_hz": 7400.0,
+        "fade_in_s": 0.042,
+        "fade_out_s": 0.12,
+        "sha256": "eb600348514863a5dbb4a9a66b7ea149bc9205465137361d256f36bdad9a2f5b"
+      }
+    ]
+  },
+  {
+    "title": "Rubber ball rolling on floor",
+    "creator": "89o_dev",
+    "page": "https://freesound.org/people/89o_dev/sounds/869171/",
+    "license": "CC0-1.0",
+    "source": "https://cdn.freesound.org/previews/869/869171_10008418-hq.mp3",
+    "source_sha256": "d71d43b081e28aa8e73059a764aeed68f9e37fa573f57560c6ccc2cc31badd63",
+    "cuts": [
+      {
+        "file": "roll.wav",
+        "start_s": 2.492,
+        "duration_s": 1.921,
+        "highpass_hz": 52.0,
+        "lowpass_hz": 1100.0,
+        "fade_in_s": 0.012,
+        "fade_out_s": 0.026,
+        "sha256": "9550ef5c5ea98165cb01b4d3905ddec992dcb7e25b79ee9cfdb644f44b2830d0"
+      }
+    ]
+  }
+]

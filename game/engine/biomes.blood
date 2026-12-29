@@ -1,0 +1,107 @@
+/// Immutable stretches of the biome rotation are separated by a 48 m grid.
+/// Each row is start, order length and up to 17 region indices. The host
+/// keeps a sparse history of edits and compacts entries behind the camera.
+namespace underbough
+
+priv const EPOCH: u64 = 19
+
+priv fn epoch_at(plan: [f64], z: f64) -> u64 {
+    let k = plan.len() - EPOCH
+    while k > 0 && z < plan[k] { k -= EPOCH }
+    k
+}
+
+priv fn region_at(plan: [f64], k: u64, slot: f64) -> i32 {
+    let count = plan[k + 1]
+    if !(count >= 1.0 && count <= REGIONS.to_f64() && slot >= 0.0 && slot.is_finite()) { return -1 }
+    let id = plan[k + 2 + (slot % count).to_u64()]
+    if id >= 0.0 && id < REGIONS.to_f64() { id.to_i32() } else { -1 }
+}
+
+priv fn lookup(plan: [f64], z: f64, span: f64) -> i32 {
+    let k = epoch_at(plan, z)
+    region_at(plan, k, (std.f64.max(0.0, z - plan[k]) / span).floor())
+}
+
+priv fn valid_plan(plan: [f64], z: f64, span: f64) -> bool {
+    plan.len() >= EPOCH && plan.len() % EPOCH == 0 && z.is_finite() && span > 0.0
+}
+
+@export("ub_biome")
+pub fn biome_at(plan: [f64], z: f64, span: f64) -> i32 {
+    if !valid_plan(plan, z, span) { return -1 }
+    lookup(plan, z, span)
+}
+
+@export("ub_epoch")
+pub fn which_epoch(plan: [f64], z: f64) -> i32 {
+    if !valid_plan(plan, z, 1.0) { return -1 }
+    (epoch_at(plan, z) / EPOCH).to_i32()
+}
+
+@export("ub_biome_field")
+pub fn biome_field(plan: [f64], mut dst: [f64], z: f64, span: f64, seam: f64) -> i32 {
+    if !valid_plan(plan, z, span) || dst.len() != 3 || !(seam > 0.0) { return -1 }
+    let k = epoch_at(plan, z)
+    let slot = (std.f64.max(0.0, z - plan[k]) / span).floor()
+    let start_pos = plan[k] + slot * span
+    let end = start_pos + span
+    if k + EPOCH < plan.len() { end = std.f64.min(end, plan[k + EPOCH]) }
+    let here = region_at(plan, k, slot)
+    if here < 0 { return -2 }
+    dst[0] = here.to_f64()
+    dst[1] = here.to_f64()
+    dst[2] = 0.0
+    if z < start_pos + seam {
+        let before = lookup(plan, start_pos - 0.10, span)
+        if before < 0 { return -2 }
+        if before != here {
+            dst[0] = before.to_f64()
+            dst[2] = smooth(start_pos - seam, start_pos + seam, z)
+            return 0
+        }
+    }
+    if z > end - seam {
+        let after = lookup(plan, end + 0.10, span)
+        if after < 0 { return -2 }
+        if after != here {
+            dst[1] = after.to_f64()
+            dst[2] = smooth(end - seam, end + seam, z)
+        }
+    }
+    0
+}
+
+@export("ub_stretch")
+pub fn stretch(plan: [f64], mut dst: [f64], z: f64, end: f64, span: f64) -> i32 {
+    if !valid_plan(plan, z, span) || dst.len() != 3 || !end.is_finite() { return -1 }
+    let k = epoch_at(plan, z)
+    let slot = (std.f64.max(0.0, z - plan[k]) / span).floor()
+    let stop = std.f64.min(end, plan[k] + (slot + 1.0) * span)
+    if k + EPOCH < plan.len() { stop = std.f64.min(stop, plan[k + EPOCH]) }
+    if !(stop > z) { return -2 }
+    dst[0] = stop
+    region_at(plan, k, slot)
+}
+
+@export("ub_mark")
+pub fn mark(at: f64, prefetch: f64) -> f64 {
+    ((at + prefetch) / 48.0).ceil() * 48.0
+}
+
+test "biome prefetch seam and partial credits" {
+    let p: [f64; 38] = [0.0; 38]
+    p[1] = 1.0
+    p[19] = mark(1000.0, 224.0)
+    p[20] = 2.0
+    p[21] = 1.0
+    p[22] = 0.0
+    assert p[19] == 1248.0
+    assert biome_at(p, 1247.99, 1344.0) == 0
+    assert biome_at(p, 1248.0, 1344.0) == 1
+    let field: [f64; 3] = [0.0; 3]
+    assert biome_field(p, mut field, 1248.0, 1344.0, 36.0) == 0
+    assert field[0] == 0.0 && field[1] == 1.0 && field[2] == 0.5
+    assert stretch(p, mut field, 1220.0, 1270.0, 1344.0) == 0 && field[0] == 1248.0
+    assert stretch(p, mut field, 1248.0, 1270.0, 1344.0) == 1 && field[0] == 1270.0
+}

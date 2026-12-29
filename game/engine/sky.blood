@@ -1,0 +1,146 @@
+/// Weather follows the run clock and root seed through every lower trail.
+/// Camera time can be scrubbed independently of the storm or the score.
+namespace underbough
+
+priv const RAIN_CYCLE: f64 = 222.0
+priv const SUN_CYCLE: f64 = 258.0
+priv const SKY: u64 = 19
+
+priv fn spell(seed: u32, cycle: f64) -> (f64, f64, f64) {
+    let rng = seed ^ salt(word(cycle + 1.0), 0x3784cab1) ^ 0x4abc719b
+    let start_time = 156.0 + 20.0 * random(mut rng)
+    let end = start_time + 37.0 + 5.0 * random(mut rng)
+    (start_time, end, 0.70 + 0.12 * random(mut rng))
+}
+
+@export("ub_storm")
+pub fn storm(mut out: [f64], seed: u32, cycle: f64) -> i32 {
+    if out.len() != 3 || !cycle.is_finite() || cycle < -1.0 { return -1 }
+    let (a, b, power) = spell(seed, cycle)
+    out[0] = a
+    out[1] = b
+    out[2] = power
+    0
+}
+
+priv fn shower(time: f64, seed: u32) -> f64 {
+    let cycle = (time / RAIN_CYCLE).floor()
+    let phase = time - cycle * RAIN_CYCLE
+    let (a, b, power) = spell(seed, cycle)
+    if phase <= a || phase >= b { return 0.0 }
+    power * smooth(a, a + 4.0, phase) * (1.0 - smooth(b - 5.0, b, phase))
+}
+
+@export("ub_rain")
+pub fn rain(time: f64, seed: u32) -> f64 {
+    shower(std.f64.max(0.0, finite(time, 0.0)), seed)
+}
+
+priv fn wetness(mut out: [f64], time: f64, seed: u32, wet: f64) {
+    let cycle = (time / RAIN_CYCLE).floor()
+    let phase = time - cycle * RAIN_CYCLE
+    if phase < 98.0 && cycle > 0.0 {
+        cycle -= 1.0
+        phase += RAIN_CYCLE
+    }
+    let (a, b, power) = spell(seed, cycle)
+    out[0] = std.f64.max(wet, power * smooth(a + 1.0, a + 13.0, phase) * (1.0 - smooth(b + 5.0, b + 54.0, phase)))
+    out[1] = power / 0.82 * smooth(a + 7.0, a + 21.0, phase) * (1.0 - smooth(b + 9.0, b + 70.0, phase))
+}
+
+priv fn canopy(mut out: [f64], distance: f64, wet: f64) {
+    let t = std.f64.max(0.0, distance) % 620.0
+    let opening = smooth(12.0, 65.0, t) * (1.0 - smooth(200.0, 335.0, t))
+    let clearing = smooth(6.0, 72.0, t) * (1.0 - smooth(255.0, 455.0, t))
+    out[2] = opening * (1.0 - 0.83 * wet)
+    out[3] = std.f64.max(0.78 - 0.68 * clearing, wet * 0.94)
+}
+
+@export("ub_moisture")
+pub fn moisture(mut out: [f64], time: f64, distance: f64, seed: u32, wet: f64) -> i32 {
+    if out.len() != SKY || !time.is_finite() || !distance.is_finite() || !wet.is_finite() { return -1 }
+    wetness(mut out, std.f64.max(0.0, time), seed, wet)
+    canopy(mut out, distance, wet)
+    0
+}
+
+priv fn palette(mut out: [f64], t: f64) {
+    out[5] = 0.0
+    out[6] = 0.0
+    out[7] = 0.0
+    out[8] = 0.0
+    if t >= 48.0 && t < 77.0 {
+        out[6] = 1.0
+        out[7] = smooth(48.0, 77.0, t)
+        out[8] = if t < 60.0 { 0.0 } else { 1.0 }
+    } else if t >= 77.0 && t < 110.0 {
+        out[5] = 1.0
+        out[6] = 2.0
+        out[7] = smooth(77.0, 110.0, t)
+        out[8] = if t < 96.0 { 1.0 } else { 2.0 }
+    } else if t >= 110.0 && t < 149.0 {
+        out[5] = 2.0
+        out[6] = 2.0
+        out[8] = 2.0
+    } else if t >= 149.0 && t < 183.0 {
+        out[5] = 2.0
+        out[6] = 3.0
+        out[7] = smooth(149.0, 183.0, t)
+        out[8] = if t < 164.0 { 2.0 } else { 3.0 }
+    } else if t >= 183.0 && t < 221.0 {
+        out[5] = 3.0
+        out[7] = smooth(183.0, 221.0, t)
+        out[8] = if t < 204.0 { 3.0 } else { 0.0 }
+    }
+}
+
+priv fn direction_z(x: f64, y: f64) -> f64 {
+    std.f64.max(0.02, 1.0 - x * x - y * y).sqrt()
+}
+
+@export("ub_weather")
+pub fn weather(mut out: [f64], time: f64, distance: f64, seed: u32, fixed: i32,
+               solar_time: f64) -> i32 {
+    if out.len() != SKY || !time.is_finite() || !distance.is_finite() || !solar_time.is_finite() { return -1 }
+    let t = if fixed != 0 { 0.0 } else { solar_time % SUN_CYCLE }
+    let wet: f64 = 0.0
+    if fixed == 0 {
+        let now = std.f64.max(0.0, time)
+        wet = shower(now, seed)
+        wetness(mut out, now, seed, wet)
+    } else {
+        out[0] = 0.0
+        out[1] = 0.0
+    }
+    canopy(mut out, distance, wet)
+    out[4] = wet
+    palette(mut out, t)
+    let y = if t < 48.0 { mix(0.44, 0.40, smooth(0.0, 48.0, t)) }
+        else if t < 110.0 { mix(0.40, -0.14, smooth(48.0, 103.0, t)) }
+        else if t < 221.0 { mix(-0.14, 0.44, smooth(151.0, 221.0, t)) } else { 0.44 }
+    let x = if t < 129.0 { mix(-0.46, -0.69, smooth(0.0, 101.0, t)) }
+        else { mix(0.67, -0.46, smooth(163.0, 221.0, t)) }
+    let mx = mix(0.43, -0.31, smooth(85.0, 181.0, t))
+    let my = mix(0.035, 0.135, smooth(85.0, 133.0, t)) - 0.09 * smooth(146.0, 186.0, t)
+    out[9] = x
+    out[10] = y
+    out[11] = direction_z(x, y)
+    out[12] = mx
+    out[13] = my
+    out[14] = direction_z(mx, my)
+    out[15] = smooth(-0.027, 0.15, y)
+    out[16] = 1.0 - smooth(0.05, 0.37, y)
+    out[17] = t
+    out[18] = if wet > 0.08 { 2.0 } else if out[3] > 0.50 { 1.0 } else { 0.0 }
+    0
+}
+
+test "weather keeps a fixed trial dry and preserves the previous storm during drainage" {
+    let sky: [f64; 19] = [0.0; 19]
+    assert weather(mut sky, 182.0, 110.0, 137, 1, 182.0) == 0
+    assert sky[4] == 0.0 && sky[8] == 0.0 && sky[15] == 1.0
+    assert weather(mut sky, 182.0, 110.0, 137, 0, 121.0) == 0
+    assert sky[8] == 2.0 && sky[4] > 0.0 && sky[15] == 0.0
+    assert weather(mut sky, 223.0, 110.0, 137, 0, 182.0) == 0
+    assert sky[1] > 0.0 && sky[4] == 0.0 && sky[8] == 3.0
+}

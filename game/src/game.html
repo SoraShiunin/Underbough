@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#172720">
+<title>Underbough</title>
+<style>
+/* INTERFACE */
+</style>
+</head>
+<body>
+<canvas id="world" aria-label="Underbough trail"></canvas>
+<!-- A still of the selected landscape dissolves into the first live frame. -->
+<div id="first-light" aria-hidden="true"></div>
+<main id="shell" data-view="title">
+  <header id="topbar">
+    <div id="hud" hidden aria-label="Run information">
+      <div id="telemetry" class="fade-ride">
+        <div class="location">
+          <div id="biome-hud" hidden><span id="biome-name"></span><span id="biome-next"></span></div>
+          <span id="place">Redwood trail</span>
+        </div>
+      <div id="atmosphere" data-sky="daylight">
+        <svg class="day-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.1"/><path d="M10 1.5v2m0 13v2m8.5-8h-2m-13 0h-2m14.5-6-1.6 1.6m-9.2 9.2L3.8 16m12.4 0-1.6-1.6M5.4 5.4 3.8 3.8"/></svg>
+        <svg class="night-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.4 12.7A7.2 7.2 0 0 1 7.3 3.6a7.3 7.3 0 1 0 9.1 9.1Z"/></svg>
+        <svg class="rain-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.1 12h10a3 3 0 0 0 .1-6 4.8 4.8 0 0 0-8.6-.7A3.4 3.4 0 0 0 5.1 12m1 2.5L5 17m5-2.5L9 17m5-2.5-1 2.5"/></svg>
+        <svg class="snow-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v18M2 5l16 10M2 15L18 5M7 3l3 2 3-2M7 17l3-2 3 2M2 9l4-1V4M18 11l-4 1v4M2 11l4 1v4M18 9l-4-1V4"/></svg>
+        <svg class="reef-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M1 14q2-3 5 0t5 0 5 0 3 0M1 17q2-3 5 0t5 0 5 0 3 0"/><circle cx="7" cy="8" r="2.7"/><circle cx="14" cy="4" r="1.7"/></svg>
+        <svg class="wind-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h8a2 2 0 1 0-2-2M1 10h15a2 2 0 1 0-2-2M3 14h8a2 2 0 1 1-2 2"/></svg>
+        <span id="sky-label">Daylight · Clear</span>
+      </div>
+        <div class="route-data">
+          <span id="distance">0 m</span><span id="speed">0 m/s</span>
+          <span class="time"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m5 1.5 2-2m-1-1 2 2M8 14h.1M12 9v.1M12 18v.1m.1-4.1 3-3"/><circle cx="12" cy="14" r=".75"/></svg><span id="elapsed" aria-label="Elapsed time">0:00</span></span>
+        </div>
+      <div id="route" role="progressbar" aria-label="Course progress" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"><div id="route-fill"></div><i id="ghost-mark" hidden aria-hidden="true"></i></div>
+      </div>
+      <div id="prompts" hidden>
+      <div id="journey-notice" role="status" hidden></div>
+      <div id="biome-notice" role="status" hidden></div>
+      <div id="trail-guide" hidden><span id="guide-label" aria-live="polite"></span><div id="lane-guide" aria-hidden="true"><i id="lane-mouth"></i><b id="lane-ball"></b></div></div>
+      <span id="pace-note" hidden></span>
+      </div>
+    </div>
+    <div id="utilities">
+      <button class="tool" type="button" id="safirey-back" hidden aria-label="Back to Safirey" title="Back to Safirey">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+      </button>
+      <button type="button" class="tool" id="ride-reel" hidden aria-label="Replay" title="Replay your last stretch">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a9 9 0 1 1 0 6M3 4v5h5M10 8l6 4-6 4z"/></svg>Replay
+      </button>
+      <button type="button" class="tool" id="open-freecam" hidden title="Explore in Freecam">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h4L9 4h6l2 2.5h4a1.5 1.5 0 011.5 1.5v10a2 2 0 01-2 2h-17a2 2 0 01-2-2V8A1.5 1.5 0 013 6.5Z"/><circle cx="12" cy="13" r="4.25"/></svg>
+        Freecam
+      </button>
+      <button type="button" class="meta" id="multi-end" hidden>End run</button>
+      <button class="tool" id="sound" aria-label="Mute sound" title="Mute sound" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><g id="wave"><path d="M15 8.5a5 5 0 0 1 0 7M18 5.5a9.5 9.5 0 0 1 0 13"/></g><path id="quiet" d="m16 9 5 6m0-6-5 6" style="display:none"/></svg>
+      </button>
+      <button id="open-settings" class="tool" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.25"/><path d="m9.7 2.2 4.6 0 .45 2.55 2.1 1.2 2.45-.85 2.25 3.8L19.6 10.6v2.8l1.95 1.7-2.25 3.8-2.45-.85-2.1 1.2-.45 2.55H9.7l-.45-2.55-2.1-1.2-2.45.85-2.25-3.8L4.4 13.4v-2.8L2.45 8.9 4.7 5.1l2.45.85 2.1-1.2Z"/></svg></button>
+      <button class="tool" id="pause" aria-label="Pause run" title="Pause run" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14m6-14v14" stroke-width="3"/></svg></button>
+    </div>
+    <aside id="multi-hud" class="fade-ride" hidden aria-label="Race standings"></aside>
+  </header>
+  <section id="menu" aria-labelledby="heading">
+    <div class="menu-body">
+      <div class="brand">
+        <p id="eyebrow">On the trail</p>
+        <h1 id="heading">Underbough</h1>
+        <p id="description" role="status"></p>
+      </div>
+      <div id="tally">
+    <dl id="results" hidden></dl><p id="multi-save-result" role="status" hidden></p>
+    <details id="split-review" hidden>
+      <summary>100 m splits<span id="split-tip"></span></summary>
+      <div id="split-lines" tabindex="0" role="region" aria-label="Time taken for each 100 metres in seconds">
+        <table>
+          <thead><tr><th scope="col">Section (m)</th><th scope="col">Run (s)</th><th scope="col" id="split-best">Prior best</th><th scope="col" id="split-change">Change</th></tr></thead>
+          <tbody id="split-rows"></tbody>
+        </table>
+      </div>
+    </details>
+        <div id="multi-finish"></div>
+      </div>
+      <div id="buttons">
+        <span class="wash" aria-hidden="true"></span>
+        <button class="action gold" id="primary" type="button" disabled>
+          <svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.9Q5 3 6.7 4L20 11q1.7 1 0 2L6.7 20Q5 21 5 19.1Z" stroke-width="1" fill="currentColor"/></svg>
+          <span class="mode-text"><span id="primary-label">Preparing trail…</span><span class="mode-caption" id="start-biome"></span></span>
+        </button>
+        <button class="action" id="race" type="button" disabled>
+          <svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m5 1.5 2-2m-1-1 2 2M8 14h.1M12 9v.1M12 18v.1m.1-4.1 3-3"/><circle cx="12" cy="14" r=".75"/></svg><span>Time trial</span><span class="aside" id="trial-caption">1,100 m</span>
+        </button>
+        <div class="saved-actions">
+          <button type="button" class="extra" id="replay" hidden disabled><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.4 8.4 0 1 1 .9 7M3.4 4v6H9m2-1v6l4-3Z"/></svg>Saved trail</button>
+          <button type="button" class="extra" id="ghost-race" hidden disabled><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V10a8 8 0 0 1 16 0v11l-4-3-4 3-4-3-4 3ZM9 10v1m6-1v1"/></svg><span>Race ghost <span id="ghost-best"></span></span></button>
+        </div>
+        <button type="button" class="action" id="multi" hidden disabled aria-haspopup="dialog">
+          <svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 19.5c0-3.1 2.8-5.3 7-5.3s7 2.2 7 5.3M15 4.8a3.3 3.3 0 0 1 0 6.4m2 3.2c3 .6 5 2.4 5 5.1"/></svg><span>Multiplayer</span><span class="aside">Bots &amp; online</span>
+        </button>
+        <button type="button" class="action" id="open-biomes" aria-haspopup="dialog">
+          <svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 6.5-2.5 7 2.5L22 3.5v14l-6.5 2.6-7-2.6L2 20zm6.5-2.5v14m7-11.5v14.1"/></svg><span>Biomes</span><span id="biome-count" class="aside"></span>
+        </button>
+        <button class="action" id="multi-results-board" type="button" hidden><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20v-9h6V4h6v10h6v6ZM9 11v9m6-6v6"/></svg>Daily boards</button>
+        <button class="action" id="secondary" type="button" hidden><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.3 8.3 0 1 1 .8 7M3.5 4v6H10"/></svg>Restart</button>
+        <button class="action" id="return-menu" type="button" hidden><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 11 12 3l10 8M5 9v11h5v-6h4v6h5V9"/></svg>Main menu</button>
+      </div>
+      <button type="button" id="customize" aria-haspopup="dialog"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13c1-3.4 8.5-11.9 11.2-10.4C23 4.8 15 13.5 12 14.8zM9.3 12.8c-5.6.1-3 5.4-7.5 6.4 3.2 2.5 10 2.4 10.1-4.2M6.5 2.5v6m-3-3h6M18 16v5m-2.5-2.5h5"/></svg><span>Customize ball</span></button>
+    </div>
+    <footer id="hints">
+    <div id="controls" aria-label="Keyboard controls">
+      <span class="control-pair"><span class="key-pair" aria-hidden="true"><kbd>←</kbd><kbd>→</kbd></span><span>Steer</span></span>
+      <span class="control-pair"><kbd aria-hidden="true">↑</kbd><span>Faster</span></span>
+      <span class="control-pair"><kbd aria-hidden="true">↓</kbd><span>Slower</span></span>
+      <span class="control-pair"><kbd aria-hidden="true">H</kbd><span>Show HUD</span></span>
+    </div>
+      <p id="touch-guide">Drag to ride. Tap to show controls.</p>
+    </footer>
+  </section>
+  <div id="feedback" role="status" hidden></div>
+  <div id="touch" hidden role="group" aria-label="Driving joystick"
+       aria-description="Drag left or right to steer and up to accelerate. Pull down or release to slow to 8 m/s. Tap or press H to show the controls.">
+    <div id="steer-stick" aria-hidden="true">
+      <svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linecap="round">
+        <circle cx="60" cy="60" r="58" stroke-width="1.5"/>
+        <path d="M60 7v5m0 96v5M7 60h5m96 0h5" stroke-width="2.5"/>
+        <circle cx="60" cy="60" r="2.8" fill="currentColor" stroke="none"/>
+      </svg>
+      <div class="stick-knob"></div>
+    </div>
+  </div>
+</main>
+<section id="freecam" hidden aria-label="Freecam">
+  <div id="fc-flight" tabindex="0" aria-label="Fly with WASD. Look with the arrow keys or drag. E rises and Q descends. Press Escape to return."></div>
+  <div id="fc-controls">
+    <div class="fc-header">
+      <div class="fc-location fc-glass">
+        <div id="fc-stamp" aria-hidden="true"></div>
+        <div class="fc-name"><small>Freecam</small><span id="fc-name"></span></div>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        <select id="fc-biome" aria-label="Explore a biome"></select>
+      </div>
+      <div class="fc-tools fc-glass">
+        <button id="fc-tune" aria-controls="fc-panel" aria-expanded="false" aria-label="Camera and time" title="Camera and time">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.6"/><circle cx="15.5" cy="17" r="2.6"/></svg>
+        </button>
+        <button id="fc-exit" title="Exit Freecam (Esc)" aria-label="Exit Freecam">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14m0-14L5 19"/></svg><span>Exit</span>
+        </button>
+      </div>
+    </div>
+    <aside id="fc-panel" class="fc-glass" hidden aria-label="Camera and time">
+      <label id="fc-places" hidden>Landmark<select id="fc-place" aria-label="Landmark"></select></label>
+      <div class="fc-line"><label for="fc-zoom">Field of view</label><output id="fc-deg" for="fc-zoom"></output></div>
+      <input id="fc-zoom" type="range" min="20" max="100" step="1">
+      <div class="fc-line"><span id="fc-speed-label">Flight speed</span></div>
+      <div class="fc-choice" role="group" aria-labelledby="fc-speed-label">
+        <button data-speed="2">Slow</button><button data-speed="8" aria-pressed="true">Normal</button><button data-speed="20">Fast</button>
+      </div>
+      <div class="fc-line"><label for="fc-clock">Time of day</label><span id="fc-period"></span></div>
+      <input id="fc-clock" type="range" min="0" max="257" step="1">
+      <div class="fc-choice fc-time" role="group" aria-label="Set time of day">
+        <button data-sky="179">Dawn</button><button data-sky="22">Day</button><button data-sky="77">Sunset</button><button data-sky="130">Night</button>
+      </div>
+      <p class="fc-keys">WASD to fly · Q / E for height<br>Drag to look · Scroll to zoom<br>Shift for fast · Ctrl for slow<br>H toggles controls · R recenters<br>Fly up to 40 m from the ball.</p>
+      <p class="fc-fingers">Drag to look around. Pinch to zoom. Fly up to 40 m from the ball. Tap the view to restore hidden controls.</p>
+    </aside>
+    <div class="fc-glass" id="fc-reel" hidden>
+      <select id="fc-shot" aria-label="Replay camera"><option value="arc">Orbit</option><option value="ride">Rider</option><option value="fly">Fly</option></select>
+      <input id="fc-seek" aria-label="Replay position" type="range" min="0" max="1000" step="1" value="0">
+      <button id="fc-rate" type="button" title="Playback speed"></button>
+    </div>
+    <div class="fc-bottom fc-glass">
+      <button id="fc-home" title="Recenter (R)" aria-label="Recenter"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="1"/></svg><span>Recenter</span></button>
+      <button id="fc-pause" aria-pressed="false" aria-label="Freeze scenery" title="Freeze scenery (Space)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m8-14v14" stroke-width="3"/></svg><span>Freeze</span></button>
+      <button id="fc-ball" aria-pressed="true" aria-label="Show ball" title="Toggle ball (B)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M4.6 17c7-1 12.5-6 13-12M8 20C14 18 19 13 20.5 9"/></svg><span>Ball</span></button>
+      <button id="fc-hide" title="Hide controls (H)" aria-label="Hide controls"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg><span>Hide</span></button>
+    </div>
+    <div class="fc-fingers" id="fc-stick" aria-hidden="true"><div></div></div>
+    <div class="fc-fingers fc-glass" id="fc-vertical">
+      <button id="fc-up" aria-label="Rise"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 15 7-7 7 7"/></svg></button>
+      <button id="fc-down" aria-label="Descend"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>
+    </div>
+    <p id="fc-hint" class="fc-glass"></p>
+  </div>
+  <div id="fc-loading" role="status" hidden><span>Preparing the view…</span><progress max="1" value="0" aria-label="Preparing Freecam"></progress></div>
+</section>
+<dialog id="biome-dialog" aria-labelledby="biome-title">
+  <header class="dialog-head">
+      <svg class="icon seal" viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 6.5-2.5 7 2.5L22 3.5v14l-6.5 2.6-7-2.6L2 20zm6.5-2.5v14m7-11.5v14.1"/></svg><h2 id="biome-title">Biomes</h2>
+      <button class="plain" id="journal-open" type="button" aria-haspopup="dialog">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v17H7a2 2 0 0 0 0 4h12M5 4v17M9 2v17M12 7h4"/></svg>Journal
+      </button>
+      <button class="tool close" id="dismiss-biomes" type="button" aria-label="Close biomes"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button>
+    </header>
+  <div id="biome-settings">
+    <div><h3>Automatic travel</h3><span id="biome-mode"></span></div>
+    <button id="biome-auto" class="switch" type="button" aria-pressed="true" aria-label="Switch biomes automatically"></button>
+  </div>
+  <div class="frontier">
+    <p id="biome-frontier"></p><progress id="biome-progress" max="1000" value="0" aria-label="Distance toward the next biome"></progress>
+  </div>
+  <aside id="field" aria-label="Biome preview">
+    <div id="field-picture" aria-hidden="true"></div>
+    <div class="field-notes"><h3 id="field-name"></h3><p id="field-caption"></p></div>
+    <button class="plain" id="visit" type="button" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h4L9 4h6l2 2.5h4a1.5 1.5 0 0 1 1.5 1.5v10a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2V8A1.5 1.5 0 0 1 3 6.5Z"/><circle cx="12" cy="13" r="4.25"/></svg>
+      Freecam
+    </button>
+  </aside>
+  <ul id="biome-grid" aria-label="Biome choices"></ul>
+  <footer class="dialog-foot"><span id="biome-unlocked"></span><button class="gold" type="button" id="close-biomes">Done <svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L20 6"/></svg></button></footer>
+</dialog>
+<dialog id="discovery-book" aria-labelledby="db-title">
+  <header class="dialog-head">
+    <h2 id="db-title">Field journal</h2>
+    <button class="tool close" type="button" id="db-close" aria-label="Close journal"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button>
+  </header>
+  <div id="db-scroll" class="scroll">
+    <div class="db-index"><select id="db-biome" aria-label="Journal biome"></select><span id="db-count"></span></div>
+    <p id="db-notes"></p>
+    <ol id="db-sites"></ol>
+    <div class="db-find"><span id="db-swatch" aria-hidden="true"></span><div><h3 id="db-enamel"></h3><span id="db-earn"></span></div></div>
+    <p id="db-sky"></p>
+    <h3>Milestones</h3>
+    <ul id="db-badges"></ul>
+    <p id="db-hidden"></p>
+  </div>
+</dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <header class="dialog-head">
+      <svg class="icon seal" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.25"/><path d="m9.7 2.2 4.6 0 .45 2.55 2.1 1.2 2.45-.85 2.25 3.8L19.6 10.6v2.8l1.95 1.7-2.25 3.8-2.45-.85-2.1 1.2-.45 2.55H9.7l-.45-2.55-2.1-1.2-2.45.85-2.25-3.8L4.4 13.4v-2.8L2.45 8.9 4.7 5.1l2.45.85 2.1-1.2Z"/></svg><h2 id="settings-title">Settings</h2>
+      <button class="tool close" id="close-settings" type="button" aria-label="Close settings"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button>
+    </header>
+  <div class="scroll">
+    <div class="setting">
+      <label for="mix-sound">Sound &amp; music</label>
+      <button id="menu-play" type="button" hidden>Play music</button>
+      <button id="mix-sound" class="switch" type="button" aria-pressed="false" aria-label="Sound and music"></button>
+    </div>
+    <div class="setting">
+      <label for="ride-view">Endless camera<span>Press C to switch during solo rides.</span></label>
+      <select id="ride-view"><option value="follow">Chase</option><option value="low">Low chase</option><option value="first">First person</option></select>
+    </div>
+    <div class="setting">
+      <label for="motion">Reduced motion</label>
+      <button id="motion" class="switch" type="button" aria-pressed="false" aria-label="Reduced motion"></button>
+    </div>
+    <div class="setting">
+      <label for="hud-pin">Keep HUD visible<span>Keep stats and controls on screen while riding.</span></label>
+      <button id="hud-pin" class="switch" type="button" aria-pressed="false" aria-label="Keep HUD visible"></button>
+    </div>
+    <div class="setting">
+      <label for="hud-announcements">Ride announcements<span>Show landmark names, unlocks, trail hints and split times.</span></label>
+      <button id="hud-announcements" class="switch" type="button" aria-pressed="false" aria-label="Ride announcements"></button>
+    </div>
+    <div class="adjust-hud">
+      <label for="hud-opacity">HUD opacity <output id="hud-value" for="hud-opacity">35%</output></label>
+      <input id="hud-opacity" type="range" min="0" max="100" step="5" value="35">
+      <div id="hud-sample" aria-hidden="true"><span><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M1 20 9 5l8 15H1zm13-6 3.4-5.3L23 20h-6M6 11l3 2 2.6-2.3"/><circle cx="16.5" cy="4.5" r="1.7"/></svg><b>320 m</b> · 18 m/s</span></div>
+      <p id="hud-explain">Tap the trail, press H or move to the top of the screen to show the HUD for 3 seconds.</p>
+    </div>
+    <details id="control-guide"><summary>How to play</summary>
+      <p>Steer along the trail. Keep clear of openings or drop through to the next level. Ride 1,000 m in the newest biome to unlock another.</p>
+      <dl>
+        <div><dt>Steer</dt><dd><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd></dd></div>
+        <div><dt>Accelerate / brake</dt><dd><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd></dd></div>
+        <div><dt>Pause / resume</dt><dd><kbd>Esc</kbd></dd></div>
+        <div><dt>Show controls and stats</dt><dd><kbd>H</kbd></dd></div>
+      </dl>
+      <p>You start at 8 m/s. Hold ↑ or W to speed up. Release to slow back down.</p>
+      <p>Touch anywhere on the trail to place the joystick. Drag sideways to steer and up to accelerate. Pull down or lift your finger to slow down.</p>
+    </details>
+    <details id="audio-credits">
+      <summary>Credits</summary>
+      <section aria-label="Music, sounds, and artwork">
+        <p>Recorded audio credits for the hosted edition. The open-source build uses procedural sound unless you provide local recordings.</p>
+        <p>Menu music · <a href="https://opengameart.org/content/heavenly-loop" target="_blank" rel="noopener noreferrer">Heavenly Loop</a> by isaiah658.</p>
+        <p>Trail music · <a href="https://opengameart.org/content/forget-me-not" target="_blank" rel="noopener noreferrer">Forget Me Not</a> by Kistol, <a href="https://opengameart.org/content/ambient-relaxing-loop" target="_blank" rel="noopener noreferrer">Ambient Relaxing Loop</a> by isaiah658, and <a href="https://opengameart.org/node/182244" target="_blank" rel="noopener noreferrer">First Light Particles</a> by Yoiyami.</p>
+        <p>Effects · Musheran, StarNinjas, Almitory, MentalSanityOff and Fupi. <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0</a>.</p>
+        <p>Bird calls · syncopika, isaiah658 and Barracuda1983. Riding sounds adapted from 28 CC0 recordings on Freesound.</p>
+        <p>Redwood Hollow · Twisted Root Sculpture and White Trillium Cluster created with <a href="https://www.meshy.ai/" target="_blank" rel="noopener noreferrer">Meshy</a> by Safirey, modified for the game, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.</p>
+        <p>Fraunces by Undercase Type and Hanken Grotesk by Hanken Design Co. Used under the SIL Open Font License.</p>
+      </section>
+    </details>
+  </div>
+  <footer class="dialog-foot"><button id="done-settings" class="gold" type="button">Done <svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L20 6"/></svg></button></footer>
+</dialog>
+<dialog id="ball-dialog" aria-labelledby="ball-title">
+  <header class="dialog-head">
+      <svg class="icon seal" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13c1-3.4 8.5-11.9 11.2-10.4C23 4.8 15 13.5 12 14.8zM9.3 12.8c-5.6.1-3 5.4-7.5 6.4 3.2 2.5 10 2.4 10.1-4.2M6.5 2.5v6m-3-3h6M18 16v5m-2.5-2.5h5"/></svg><h2 id="ball-title">Customize ball</h2>
+      <button class="tool close" id="close-ball" type="button" aria-label="Close customize ball"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button>
+    </header>
+  <div id="studio" class="scroll">
+    <section class="display-case" aria-label="Ball preview">
+      <div class="stage">
+        <div class="halo" aria-hidden="true"></div>
+        <canvas width="420" height="420" id="preview" tabindex="0" role="img" aria-label="Ball preview" aria-describedby="turn-hint"></canvas>
+      </div>
+      <p id="turn-hint"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m6 11-4 3 4 3M2 14c0 6 20 6 20 0 0-1.4-1.5-2.3-3.5-3M5 11a7 7 0 0 1 14 0M8 21a7 7 0 0 0 8 0"/></svg>Drag or use arrow keys to rotate</p>
+      <div class="preset-control" role="group" aria-label="Preset designs">
+        <button id="prev-ball" class="tool" aria-label="Previous preset"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+        <div><span>Preset</span><strong id="paint-name" aria-live="polite">Redwood</strong></div>
+        <button id="next-ball" class="tool" aria-label="Next preset"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+    </section>
+    <section class="workbench" aria-label="Appearance">
+      <label id="db-materials" hidden>From the trail<select id="db-style" aria-label="Unlocked ball designs"></select></label>
+      <h3 id="pattern-label">Pattern</h3>
+      <div id="patterns" role="group" aria-labelledby="pattern-label"></div>
+      <div class="paint-head"><h3 id="paint-label">Paint</h3>
+        <button id="swap-paint" type="button"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18l-5-5m5 13H3l5 5"/></svg>Swap colors</button>
+      </div>
+      <div id="paint-parts" role="group" aria-labelledby="paint-label"></div>
+      <div id="ink-tray">
+        <div id="inks" role="group" aria-label="Quick colors"></div>
+        <div class="custom-ink">
+          <label for="ink-wheel" title="Open color picker"><input type="color" id="ink-wheel" aria-label="Choose a custom color"></label>
+          <label for="ink-hex"><span aria-hidden="true">#</span><input id="ink-hex" type="text" autocomplete="off" spellcheck="false" maxlength="7" size="6" aria-label="Hex color" pattern="#?[A-Fa-f0-9]{6}"></label>
+        </div>
+      </div>
+      <h3 id="finish-label">Finish</h3>
+      <div id="finishes" class="segmented" role="group" aria-labelledby="finish-label"></div>
+    </section>
+  </div>
+  <footer class="dialog-foot">
+    <button id="original-ball" class="plain" type="button"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.3 8.3 0 1 1 .8 7M3.5 4v6H10"/></svg>Original</button>
+    <button id="cancel-ball" class="plain" type="button">Cancel</button>
+    <button id="apply-ball" type="button" class="gold">Apply <svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L20 6"/></svg></button>
+  </footer>
+</dialog>
+<script>
+// The first press on the trail sets neutral. Keep that origin for the
+// entire gesture, even if the thumb travels beyond the ring.
+window.TouchDrive = class TouchDrive {
+  constructor(root,enabled,onTap) {
+    this.root=root;
+    this.stick=root.querySelector('#steer-stick');
+    this.pointer=null;this.steer=0;this.throttle=0;
+    root.addEventListener('pointerdown',e=>{
+      if(!enabled()||this.pointer!==null||e.button!==0)return;
+      if(!Number.isFinite(e.clientX)||!Number.isFinite(e.clientY))return;
+      e.preventDefault();
+      // Only measure on contact. The input surface fills the viewport.
+      this.radius=Math.max(1,this.stick.getBoundingClientRect().width*.30);
+      this.x=e.clientX;this.y=e.clientY;
+      this.pointer=e.pointerId;this.started=e.timeStamp;this.dragged=false;
+      this.stick.style.setProperty('--origin-x',this.x+'px');
+      this.stick.style.setProperty('--origin-y',this.y+'px');
+      this.paint(0,0,0,0);
+      this.stick.setAttribute('data-active','');
+      try{root.setPointerCapture(e.pointerId);}catch{ /* Window events cover unavailable capture. */ }
+    });
+    root.addEventListener('contextmenu',e=>{if(this.pointer!==null)e.preventDefault();});
+    addEventListener('pointermove',e=>{
+      if(e.pointerId!==this.pointer)return;
+      if(!enabled()||(e.pointerType==='mouse'&&!(e.buttons&1))){this.reset();return;}
+      const x=e.clientX-this.x,y=e.clientY-this.y,radius=this.radius;
+      const distance=Math.hypot(x,y);
+      if(!Number.isFinite(distance)){this.reset();return;}
+      const direction=Math.max(radius,distance);
+      const gain=TouchDrive.axis(distance/radius);
+      if(gain>0)this.dragged=true;
+      this.paint(distance?gain*x/distance:0,distance?-gain*y/distance:0,radius*x/direction,radius*y/direction);
+    });
+    addEventListener('pointerup',e=>{
+      if(e.pointerId!==this.pointer)return;
+      // Only a quick tap reveals the HUD. A steering gesture never does.
+      const tap=!this.dragged&&e.timeStamp-this.started<350&&
+        TouchDrive.axis(Math.hypot(e.clientX-this.x,e.clientY-this.y)/this.radius)===0;
+      this.end(e.pointerId);
+      if(tap&&enabled())onTap?.();
+    });
+    root.addEventListener('lostpointercapture',e=>this.end(e.pointerId));
+    addEventListener('pointercancel',e=>this.end(e.pointerId));
+    for(const name of ['resize','pagehide'])addEventListener(name,()=>this.reset());
+  }
+  static axis(value) {
+    const magnitude=Math.min(1,Math.abs(value)),deadzone=.16;
+    return magnitude<=deadzone?0:Math.sign(value)*(magnitude-deadzone)/(1-deadzone);
+  }
+  paint(steer,throttle,dx,dy){
+    this.steer=steer||0;
+    this.throttle=throttle||0;
+    this.stick.style.setProperty('--travel-x',dx.toFixed(1)+'px');
+    this.stick.style.setProperty('--travel-y',dy.toFixed(1)+'px');
+  }
+  end(id) {
+    if(id!==this.pointer)return;
+    this.pointer=null;
+    this.stick.removeAttribute('data-active');this.paint(0,0,0,0);
+    try{if(this.root.hasPointerCapture(id))this.root.releasePointerCapture(id);}catch{ /* already released */ }
+  }
+  reset(){if(this.pointer!==null)this.end(this.pointer);}
+};
+window.GameUI = class GameUI {
+  constructor(actions) {
+    this.actions = actions;
+    this.mode = 'title';
+    this.muted = false;
+    this.audioStarted = false;
+    this.nodes = Object.fromEntries(['shell','hud','menu','controls','results','heading','eyebrow','description','primary','primary-label','secondary','race','return-menu','pause','sound','menu-play','wave','quiet','touch','place','route','route-fill','distance','speed','elapsed','replay','trial-caption','ghost-race','ghost-best','ghost-mark','split-review','split-tip','split-lines','split-rows','split-best','split-change','trail-guide','guide-label','lane-guide','pace-note','motion','atmosphere','sky-label','biome-hud','biome-name','biome-next','biome-notice','open-biomes','biome-dialog','biome-grid','biome-frontier','biome-auto','close-biomes'].map(id => [id, document.getElementById(id)]));
+    const n = this.nodes;
+    n.primary.addEventListener('click', () => {
+      if (this.mode === 'title') actions.start();
+      else if (this.mode === 'paused') actions.resume();
+      else if (this.mode === 'finished') actions.retry();
+    });
+    n.race.addEventListener('click', () => actions.race());
+    n.replay.addEventListener('click', () => actions.replay());
+    n['ghost-race'].addEventListener('click', () => actions.ghost());
+    n['split-review'].addEventListener('toggle', () => {
+      const panel=n['split-lines'];
+      if(!n['split-review'].open||panel.scrollTop)return;
+      const focus=panel.querySelector('tr[data-focus]');
+      if(focus)panel.scrollTop=Math.max(0,focus.offsetTop-panel.clientHeight*.5);
+    });
+    n['return-menu'].addEventListener('click', () => actions.menu());
+    n.secondary.addEventListener('click', () => actions.retry());
+    n.pause.addEventListener('click', () => actions.pause());
+    n['menu-play'].addEventListener('click', () => this.enableAudio());
+    this.biomeDialog=n['biome-dialog'];
+    n['open-biomes'].addEventListener('click',()=>actions.showBiomes());
+    n['biome-auto'].addEventListener('click',()=>actions.changeBiome('auto',!this.biomeBook?.auto));
+    n.motion.addEventListener('click', () => actions.toggleMotion());
+    n.primary.setAttribute('aria-labelledby','primary-label');
+    n.race.setAttribute('aria-label','Time trial');
+    n.sound.addEventListener('click', () => {
+      if (!this.audioStarted || this.muted) { this.enableAudio(); return; }
+      this.muted = !this.muted;
+      actions.mute(this.muted);
+      this.soundLabel();
+    });
+    this.show('title');
+  }
+  biomeSettings(book,here=null,open=false){
+    this.biomeBook=book;
+    const n=this.nodes,list=n['biome-grid'],previous=list.scrollTop,focus=document.activeElement?.dataset?.biomeAction;
+    n['biome-auto'].setAttribute('aria-pressed',String(book.auto));
+    const id=book.count-1,progress=Math.floor(book.meter[id]),complete=book.count===BIOMES.length;
+    this.deck?.journal(book,here,progress);
+    n['biome-frontier'].textContent=complete?'All landscapes discovered':
+      !book.enabled[id]?'Enable '+BIOMES[id].name+' to continue toward '+BIOMES[id+1].name:
+      (progress?'Ride another ':'Ride ')+(1000-progress).toLocaleString()+' m in '+BIOMES[id].name+' to unlock '+BIOMES[id+1].name;
+    list.replaceChildren();
+    const enabled=book.enabled.filter(Boolean).length;
+    const make=(tag,css,value)=>{
+      const el=document.createElement(tag);if(css)el.className=css;if(value)el.textContent=value;return el;
+    };
+    let restore=null;
+    for(const [i,p] of BIOMES.entries()){
+      const row=make('li','biome-entry'),dot=make('button','biome-dot'),text=make('div');
+      dot.type='button';dot.setAttribute('aria-label','Preview '+p.name);
+      row.dataset.index=String(i);
+      const available=i<book.count;
+      if(typeof uBiomeStamp==='function'&&document.createElementNS)uBiomeStamp(dot,i);
+      if(!available)dot.setAttribute('data-locked','');
+      if(available&&(here===i||here===null&&!book.auto&&book.hold===i))row.setAttribute('data-current','');
+      text.append(make('h3',null,p.name),make('p',null,available?p.caption:'Ride 1,000 m in '+BIOMES[i-1].name));
+      const opts=make('div','biome-opts');row.append(dot,text,opts);list.append(row);
+      if(!available){opts.append(make('span','biome-locked','Locked'));continue;}
+      const toggle=make('button','switch biome-option');
+      toggle.type='button';toggle.disabled=book.enabled[i]&&enabled===1;
+      toggle.dataset.biomeAction='toggle'+i;toggle.setAttribute('aria-label',(book.enabled[i]?'Disable ':'Enable ')+p.name);
+      toggle.setAttribute('aria-pressed',String(book.enabled[i]));
+      if(toggle.disabled)toggle.title='Keep at least one biome enabled';
+      toggle.addEventListener('click',()=>this.actions.changeBiome('toggle',i));
+      if(focus===toggle.dataset.biomeAction)restore=toggle;
+      if(book.enabled[i]){
+        const pinned=!book.auto&&book.hold===i;
+        const ride=make('button','pin biome-option',pinned?'Pinned':'Pin');
+        ride.type='button';ride.dataset.biomeAction='choose'+i;
+        ride.setAttribute('aria-label',(pinned?'Pinned to ':'Stay in ')+p.name);
+        ride.setAttribute('aria-pressed',String(pinned));
+        ride.disabled=pinned;
+        ride.addEventListener('click',()=>this.actions.changeBiome('choose',i));
+        if(focus===ride.dataset.biomeAction)restore=ride;
+        opts.append(ride);
+      }
+      opts.append(toggle);
+    }
+    list.scrollTop=previous;
+    this.deck?.browse(open,here??book.order(0)[0]);
+    if(open&&!this.biomeDialog.open){
+      this.biomeDialog.showModal();
+      n['biome-auto'].focus({preventScroll:true});
+      const current=list.querySelector('[data-current]')||list.children[id];
+      if(current){
+        const row=current.getBoundingClientRect(),box=list.getBoundingClientRect();
+        list.scrollTop+=row.top-box.top-Math.max(0,(box.height-row.height)/2);
+      }
+    }
+    else if(restore)(restore.disabled?n['biome-auto']:restore).focus({preventScroll:true});
+  }
+  biomeReadout(here,book,unlocked=null){
+    const n=this.nodes,off=here===null,front=book.count-1,note=n['biome-notice'];
+    if(n['biome-hud'].hidden!==off)n['biome-hud'].hidden=off;
+    const set=(el,text)=>{if(el.textContent!==text)el.textContent=text;};
+    if(!off){
+      this.deck?.landscape(here);
+      set(n['biome-name'],BIOMES[here].name);
+      const nNext=book.count===BIOMES.length?'':!book.enabled[front]?'Progress paused':
+        here===front?Math.floor(book.meter[front]).toLocaleString()+' / 1,000 m':book.count+' / '+BIOMES.length+' unlocked';
+      set(n['biome-next'],nNext);
+    }
+    note.hidden=off||unlocked===null||!this.deck?.announcements;
+    if(!note.hidden)set(note,'Biome unlocked: '+BIOMES[unlocked].name);
+  }
+  setMotion(reduced) {
+    this.nodes.shell.dataset.motion=reduced?'reduced':'standard';
+    this.nodes.motion.setAttribute('aria-pressed',String(reduced));
+  }
+  setSavedTrail(record) {
+    this.saved=record;
+    this.nodes['trial-caption'].textContent=record?'New · 1,100 m':'1,100 m';
+    this.nodes.replay.hidden=this.mode!=='title'||!record;
+    if(record)this.nodes.replay.title='Time trial · best '+this.finishClock(record.time);
+    this.nodes['ghost-race'].hidden=!record?.ghost||!(this.mode==='title'||this.soloResult);
+    this.nodes['ghost-best'].textContent=record?.ghost?this.finishClock(record.time):'';
+  }
+  splits(review) {
+    const n=this.nodes,rows=n['split-rows'],details=n['split-review'];
+    details.open=false;details.hidden=!review;rows.replaceChildren();
+    if(!review)return;
+    n['split-lines'].scrollTop=0;
+    const comparing=review.legs[0].best!==null;
+    n['split-best'].hidden=n['split-change'].hidden=!comparing;
+    const fmt=v=>(v/100).toFixed(2);
+    const largest=review.legs.reduce((a,b)=>comparing?
+      (Math.abs(b.change)>Math.abs(a.change)?b:a):(b.elapsed>a.elapsed?b:a));
+    const label=!comparing?'Slowest':(largest.change>0?'Lost ':'Gained ')+fmt(Math.abs(largest.change))+' s';
+    n['split-tip'].textContent=comparing&&largest.change===0?' · All even':
+      ' · '+label+' at '+largest.start+'–'+largest.end+' m';
+    for(const leg of review.legs){
+      const row=document.createElement('tr');
+      if(leg===largest&&(!comparing||leg.change))row.dataset.focus='';
+      const cell=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;row.append(el);return el;};
+      cell('th',leg.start+'–'+leg.end).setAttribute('scope','row');
+      cell('td',fmt(leg.elapsed));
+      if(comparing){
+        cell('td',fmt(leg.best));
+        const last=cell('td',(leg.change>0?'+':leg.change<0?'−':'')+fmt(Math.abs(leg.change)));
+        if(leg.change)last.dataset.gain=String(leg.change<0);
+      }
+      rows.append(row);
+    }
+    const change=review.delta;
+    n.description.textContent=change===null?
+      (this.saved?.ghost?'Race your best line on this trail. Your ghost stays on this device.':'You reached the forest floor.'):
+      change===0?'You matched your best to the hundredth.':
+      change<0?'New best! You took '+fmt(-change)+' s off your time.':
+        fmt(change)+' s behind your best on this trail.';
+    if(change>0&&!this.saved?.ghost)n.description.textContent+=' Beat that time to save your ghost.';
+  }
+  clearNotes() {
+    this.nodes['trail-guide'].hidden=true;this.nodes['pace-note'].hidden=true;this.nodes['ghost-mark'].hidden=true;
+    this.nodes['guide-label'].textContent='';this.nodes['pace-note'].textContent='';
+    this.lastLane=null;
+  }
+  notes(cue,pace,ghostProgress=null) {
+    const n=this.nodes,guide=n['trail-guide'],note=n['pace-note'],lane=n['lane-guide'];
+    guide.hidden=!cue;note.hidden=!pace;
+    const mark=n['ghost-mark'];mark.hidden=ghostProgress===null;
+    if(!mark.hidden){
+      mark.style.transform='translateX('+Math.min(100,Math.max(0,ghostProgress*100)).toFixed(2)+'%)';
+      note.setAttribute('data-chase','');
+    }else note.removeAttribute('data-chase');
+    if(note.textContent!==pace)note.textContent=pace;
+    if(!cue){this.lastLane=null;return;}
+    const label=(cue.mouth||'Hollow')+' '+(cue.side==='center'?'ahead':'on the '+cue.side)+' · stay wide or drop in';
+    if(n['guide-label'].textContent!==label)n['guide-label'].textContent=label;
+    const prev=this.lastLane;
+    if(!prev||prev.lo!==cue.lo)lane.style.setProperty('--left',cue.lo+'%');
+    if(!prev||prev.hi-prev.lo!==cue.hi-cue.lo)lane.style.setProperty('--width',(cue.hi-cue.lo)+'%');
+    if(!prev||prev.ball!==cue.ball)lane.style.setProperty('--ball',cue.ball+'%');
+    this.lastLane=cue;
+  }
+  enableAudio() {
+    this.muted=false;this.soundLabel();
+    void this.actions.enableAudio().then(ok=>{if(ok)this.setAudioStarted();});
+  }
+  setAudioStarted() { this.audioStarted = true; this.soundLabel(); }
+  soundLabel() {
+    const n=this.nodes;
+    const off=!this.audioStarted;
+    const label=off?(this.mode==='title'&&globalThis.UNDERBOUGH_SOUND?.['menu-music']?'Play menu music':'Enable sound'):this.muted?'Enable sound':'Mute sound';
+    n['menu-play'].hidden=true; // Legacy menu hook. Sound is controlled by the toolbar and settings.
+    this.deck?.sound(!this.muted&&!off);
+    n.sound.setAttribute('aria-label', label);
+    if(off)n.sound.removeAttribute('aria-pressed');
+    else n.sound.setAttribute('aria-pressed', String(this.muted));
+    n.sound.title=label;
+    n.wave.style.display=this.muted||off?'none':'';
+    n.quiet.style.display=this.muted||off?'':'none';
+  }
+  clock(value) {
+    const s = Math.floor(Math.max(0, Number(value) || 0));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+  finishClock(seconds) {
+    const hundredths = Math.round(Math.max(0, Number(seconds) || 0) * 100);
+    return this.clock(Math.floor(hundredths / 100)) + '.' + String(hundredths % 100).padStart(2, '0');
+  }
+  show(mode, stats = {}) {
+    this.mode = mode;
+    this.soloResult=mode==='finished'&&!!stats.review;
+    this.setSavedTrail(this.saved);
+    this.soundLabel();
+    const n = this.nodes;
+    n.shell.dataset.view = mode;
+    this.deck?.view(mode);
+    const play = mode === 'playing';
+    n.hud.hidden = !play; n.pause.hidden = !play; n.touch.hidden = !play;
+    n.menu.hidden = play;
+    // Keep the live standings in the scrollable results, not above the replay buttons.
+    const standings=document.getElementById('multi-hud');
+    if(standings)document.getElementById(mode==='finished'?'multi-finish':'topbar')?.append(standings);
+    if(!play)n['biome-notice'].hidden=true;
+    if(!this.soloResult)n['split-review'].open=false;
+    if (play) { if (n.menu.contains(document.activeElement)) document.activeElement.blur(); return; }
+    n.results.hidden = mode !== 'finished';
+    n['split-review'].hidden=!this.soloResult;
+    n.controls.hidden = mode === 'finished';
+    n.secondary.hidden = mode !== 'paused';
+    n.race.hidden = mode !== 'title';
+    n['return-menu'].hidden = mode !== 'paused' && mode !== 'finished';
+    const copy = {
+      title: ['Underbough', '', 'Endless descent'],
+      paused: ['Paused', (stats.trial?'Time trial':'Endless descent')+' · '+Math.floor(stats.distance||0).toLocaleString()+' m · '+this.clock(stats.time)+(stats.depth?' · Level '+(stats.depth+1):''), 'Resume'],
+      finished: ['Trail complete', 'You reached the forest floor.', 'Retry time trial']
+    }[mode];
+    if (!copy) return;
+    [n.heading.textContent,n.description.textContent,n['primary-label'].textContent]=copy;
+    n.eyebrow.textContent=mode==='paused'?'Underbough':mode==='finished'?'Time trial results':'';
+    if (mode === 'finished') {
+      n.results.replaceChildren();
+      const items = [['Run time', this.finishClock(stats.time)]];
+      if (Number.isFinite(stats.best) && stats.best > 0) items.push(['Best on this trail', this.finishClock(stats.best)]);
+      if (stats.depth) items.push(['Trail level', String(stats.depth+1)]);
+      if (Number.isFinite(stats.holes)) items.push(['Hollows taken', String(stats.holes)]);
+      if (Number.isFinite(stats.leaves)) items.push(['Leaf drifts', String(stats.leaves)]);
+      for (const [label, value] of items) {
+        const group = document.createElement('div'), term = document.createElement('dt'), data = document.createElement('dd');
+        term.textContent = label; data.textContent = value; group.append(term, data); n.results.append(group);
+      }
+    }
+    if(this.soloResult)this.splits(stats.review);
+    // A tall split table can scroll the menu on a small phone. Do not carry
+    // that position into a fresh pause, result or trailhead.
+    n.menu.scrollTop=0;
+    if (mode === 'finished' || mode === 'paused') n.primary.focus({preventScroll:true});
+  }
+  update({progress = 0, speed = 0, elapsed = 0, location = 'Redwood trail', distance=0,trial=false,period='Daylight',airLabel='Clear',skyIcon=null}) {
+    if (this.mode !== 'playing') return;
+    const n = this.nodes, p = Math.max(0, Math.min(1, progress)), percent = Math.floor(p * 100);
+    const set = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+    if(n.place.textContent!==location){
+      n.place.classList.toggle('sublevel',location!=='Endless descent'&&!trial);
+    }
+    set(n.place, location); set(n.elapsed, this.clock(elapsed)); set(n.speed, Math.round(speed) + ' m/s');
+    if(n.route.hidden===trial)n.route.hidden=!trial;
+    if(n.atmosphere.hidden!==trial)n.atmosphere.hidden=trial;
+    set(n['sky-label'],period+' · '+airLabel);
+    const icon=skyIcon||(airLabel==='Rain'?'rain':period==='Night'?'night':'daylight');
+    if(n.atmosphere.dataset.sky!==icon)n.atmosphere.dataset.sky=icon;
+    set(n.distance, trial ? Math.max(0,Math.ceil(1100-distance))+' m left' : Math.floor(distance).toLocaleString()+' m');
+    const changed=n.route.getAttribute('aria-valuenow')!==String(percent);
+    if(changed)n.route.setAttribute('aria-valuenow',String(percent));
+    // Keep both marks on the same clock: a whole percentage point is 11 m.
+    if(changed||!n['ghost-mark'].hidden)n['route-fill'].style.transform='scaleX('+p+')';
+  }
+};
+</script>
+  <dialog id="multi-dialog" aria-labelledby="multi-heading">
+  <header class="dialog-head">
+      <svg class="icon seal" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 19.5c0-3.1 2.8-5.3 7-5.3s7 2.2 7 5.3M15 4.8a3.3 3.3 0 0 1 0 6.4m2 3.2c3 .6 5 2.4 5 5.1"/></svg><h2 id="multi-heading">Multiplayer</h2>
+      <button class="tool close" id="multi-close" type="button" aria-label="Close multiplayer"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button>
+    </header>
+  <div class="scroll">
+    <nav id="multi-tabs" class="segmented" aria-label="Multiplayer mode">
+      <button type="button" data-tab="bots" aria-pressed="true">Vs. bots</button>
+      <button type="button" data-tab="online" aria-pressed="false">Online</button>
+      <button type="button" data-tab="board" aria-pressed="false">Daily boards</button>
+    </nav>
+    <label>Course <select id="multi-track"><option value="trial">Time trial · 1,100 m</option><option value="endless">Endless · Most distance</option></select></label>
+    <section id="multi-options">
+      <label>Difficulty <select id="multi-level"><option value="easy">Relaxed</option><option value="standard" selected>Standard</option><option value="hard">Expert</option></select></label>
+      <p>Three rivals on the same trail. Ride straight through them. Solo records stay separate.</p>
+      <button id="multi-bot-start" class="gold" type="button"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.9Q5 3 6.7 4L20 11q1.7 1 0 2L6.7 20Q5 21 5 19.1Z" stroke-width="1" fill="currentColor"/></svg>Race three bots</button>
+    </section>
+    <section id="multi-online" hidden data-in-room="false">
+      <div class="multi-browse">
+        <div class="multi-row"><button type="button" id="multi-public" class="gold">Create public room</button><button type="button" id="multi-private">Create private room</button></div>
+        <p>Public rooms share today’s course. Private rooms are unlisted and use a code.</p>
+        <label><input id="multi-score-optin" type="checkbox" checked> Include my anonymous public-room finish on today’s board</label>
+        <form id="multi-join"><label>Room code <input id="multi-code" maxlength="10" inputmode="text" autocomplete="off" spellcheck="false" size="10"></label><button type="submit" class="gold">Join</button></form>
+        <div id="multi-directory" aria-label="Public rooms"></div>
+        <button id="multi-refresh" type="button"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.3 8.3 0 1 1 .8 7M3.5 4v6H10"/></svg>Refresh public rooms</button>
+      </div>
+      <div id="multi-room" hidden>
+        <p><strong data-name></strong> <span data-code></span></p><p data-players></p>
+        <div class="multi-row"><button type="button" id="multi-copy" hidden>Copy private code</button><button type="button" id="multi-start" class="gold">Start race</button><button type="button" id="multi-leave">Leave room</button></div>
+      </div>
+    </section>
+    <section id="multi-board" hidden aria-labelledby="multi-board-title">
+      <h3 id="multi-board-title">Daily boards</h3>
+      <p id="multi-board-day"></p>
+      <div class="multi-row">
+        <label>Board <select id="multi-board-kind"><option value="online">Public rooms</option><option value="bots">My bot runs</option></select></label>
+        <label>Race <select id="multi-board-mode"><option value="trial">Time trial</option><option value="endless">Endless</option></select></label>
+        <label id="multi-board-level-label" hidden>Difficulty <select id="multi-board-level"><option value="easy">Relaxed</option><option value="standard" selected>Standard</option><option value="hard">Expert</option></select></label>
+      </div>
+      <p id="multi-board-info"></p><ol id="multi-board-list" aria-label="Daily scores"></ol>
+      <button type="button" id="multi-board-refresh"><svg class="icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.3 8.3 0 1 1 .8 7M3.5 4v6H10"/></svg>Refresh scores</button>
+    </section>
+  </div>
+    <p id="multi-status" role="status" aria-live="polite"></p>
+  </dialog>
+
+<!-- FOREST_MODULES -->
+</body>
+</html>

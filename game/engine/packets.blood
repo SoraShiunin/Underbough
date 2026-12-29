@@ -1,0 +1,117 @@
+/// A mesh spans one section or one prop. Conservative packet bounds
+/// retain authored index order, even during partial LOD transitions.
+namespace underbough
+
+@export("ub_bounds")
+pub fn packet_bounds(raw: [f32], mut dst: [f32], packet: u32) -> i32 {
+    let count = raw.len()/12
+    let size = packet.to_u64()
+    if size == 0 || raw.len()%12 != 0 || dst.len() != ((count+size-1)/size)*6 { return -1 }
+    for i in 0..(dst.len()/6) {
+        let start = size*i
+        let end = if start+size < count { start+size } else { count }
+        for j in 0..3 {
+            let lo = raw[start*12+j].to_f64()
+            let hi = lo
+            for k in (start+1)..end {
+                let v = raw[k*12+j].to_f64()
+                lo = std.f64.min(lo,v)
+                hi = std.f64.max(hi,v)
+            }
+            dst[i*6+j] = ((lo+hi)*0.5).to_f32()
+            dst[i*6+j+3] = ((hi-lo)*0.5).to_f32()
+        }
+    }
+    0
+}
+
+/// Params contain displacement from eye, local model, centre, box,
+/// three sun axes or four frustum planes plus forward, then near clip.
+/// Transform planes once per placement. Pad by 55 cm for moving foliage.
+@export("ub_packets")
+pub fn packet_clip(a: [f64], bounds: [f32], mut ends: [u16], count: u32, packet: u32, flags: i32) -> i32 {
+    let size = packet.to_u64()
+    let len = count.to_u64()
+    if a.len() != 34 || len > 65535 || size == 0 || bounds.len()%6 != 0 { return -1 }
+    if ends.len() != (len+size-1)/size+1 || bounds.len()/6+1 != ends.len() { return -2 }
+    let light = (flags & 1) != 0
+    let fixed = (flags & 2) != 0
+    let box = (flags & 4) != 0
+    let planes: [f64; 40] = [0.0; 40]
+    let n: u64 = 0
+    let limit: u64 = if light { 3 } else { 5 }
+    for i in 0..limit {
+        let x = a[18+i*3]
+        let y = a[19+i*3]
+        let z = a[20+i*3]
+        let u = if fixed { x*a[3]+y*a[4]+z*a[5] } else { x }
+        let v = if fixed { x*a[6]+y*a[7]+z*a[8] } else { y }
+        let w = if fixed { x*a[9]+y*a[10]+z*a[11] } else { z }
+        let start = x*a[0]+y*a[1]+z*a[2]-(if i == 4 { a[33] } else { 0.0 })
+        if box {
+            let mid = u*a[12]+v*a[13]+w*a[14]+start
+            let radius = u.abs()*a[15]+v.abs()*a[16]+w.abs()*a[17]
+            if (light && mid.abs()+radius <= 0.5) || (!light && mid >= radius) { continue }
+        }
+        planes[n] = u
+        planes[n+1] = v
+        planes[n+2] = w
+        planes[n+3] = start
+        planes[n+4] = u.abs()
+        planes[n+5] = v.abs()
+        planes[n+6] = w.abs()
+        planes[n+7] = 0.55*(u.abs()+v.abs()+w.abs())+(if light { 0.5 } else { 0.0 })
+        n += 8
+    }
+    if n == 0 { return count.to_i32() }
+    let total: u64 = 0
+    ends[0] = 0
+    for i in 0..(bounds.len()/6) {
+        let j = i*6
+        let inside = for k in 0..(n/8) {
+            let p = k*8
+            let mid = planes[p]*bounds[j].to_f64()+planes[p+1]*bounds[j+1].to_f64()+
+                      planes[p+2]*bounds[j+2].to_f64()+planes[p+3]
+            let radius = planes[p+4]*bounds[j+3].to_f64()+planes[p+5]*bounds[j+4].to_f64()+
+                         planes[p+6]*bounds[j+5].to_f64()+planes[p+7]
+            if (if light { mid.abs() } else { -mid }) > radius { break false }
+        } else { true }
+        if inside { total += if len-i*size < size { len-i*size } else { size } }
+        ends[i+1] = total.to_u16()
+    }
+    let threshold = if fixed { std.f64.max(900.0,len.to_f64()*0.28) } else { 384.0 }
+    if total > 0 && (len-total).to_f64() < threshold { count.to_i32() } else { total.to_i32() }
+}
+
+/// Median of five non-disjoint GPU durations. Downscale only the scene.
+/// The UI and final compositing pass always retain display resolution.
+@export("ub_scale")
+pub fn render_scale(mut s: [f64], height: f64, elapsed: f64) -> f64 {
+    if s.len() != 10 || height <= 0.0 { return -1.0 }
+    let floor = bound(540.0/height,0.75,1.0)
+    s[3] = 0.0
+    if elapsed < 0.0 { s[2] = 0.0 }
+    if elapsed > 0.0 && elapsed < 200.0 {
+        if !(s[2] >= 0.0 && s[2] < 5.0) { return -1.0 }
+        let j = 5+s[2].to_u64()
+        while j > 5 && s[j-1] > elapsed { s[j] = s[j-1]; j -= 1 }
+        s[j] = elapsed
+        s[2] += 1.0
+        if s[2] == 5.0 {
+            let cost = s[7]
+            s[2] = 0.0
+            s[1] = if cost < 11.8 { s[1]+1.0 } else { 0.0 }
+            if cost > 17.15 && s[0] > floor {
+                let factor = (11.25/(cost-3.5)).sqrt()
+                s[0] = (s[0]*factor*16.0+0.5).floor()/16.0
+                s[3] = 36.0
+            } else if s[1] >= 3.0 && s[0] < 1.0 {
+                s[0] += 0.0625
+                s[1] = 0.0
+                s[3] = 36.0
+            }
+        }
+    }
+    s[0] = bound(s[0],floor,1.0)
+    s[0]
+}
