@@ -12,7 +12,7 @@ Animation and solar phase have separate clocks. The sun can be moved while the w
 
 ## Scenery and cost
 
-`spatial-habitats.js` places the [Blender families](BLENDER-PROPS.md) on the generated banks. `spatial-understory.js` adds nearby foliage, rock fragments, shoreline foam and the hollow trunk. Small plants occupy the tail of a cell's vertex range so distant draws can omit them. Placement streams are independent of rider contacts. The terrain carries separate distance layers into the sky pass, which follows the local grade and opens at the sea.
+`spatial-habitats.js` places the [generated models](SCENERY.md) on the generated banks. `spatial-understory.js` adds nearby foliage, rock fragments, shoreline foam and the hollow trunk. Small plants occupy the tail of a cell's vertex range so distant draws can omit them. Placement streams are independent of rider contacts. The terrain carries separate distance layers into the sky pass, which follows the local grade and opens at the sea.
 
 The camera can pass the end of one 16 m cell before it passes the cliff or arch rooted there. Keep six cells of lightweight placements behind the eye and retain a short tail of terrain and foliage for WebGL2 shadows. Freecam keeps the same margin in both directions. A changed biome plan only replaces arrangements with a different stamp. When a future arrangement changes, its predecessor fades over 1.35 seconds.
 
@@ -44,7 +44,7 @@ The course generator, fixed trial route and simulation feed the same positions a
 * The shadow atlas holds 2048 and 1024 pixel squares on desktop, or 1024 and 512 on touch and constrained devices. A device unable to allocate both retains the close 1024 pixel map. On fine-pointer devices with multisampling and at most 3.2 million drawing-buffer pixels, a resolved depth texture supplies contact shading and a local edge filter. Larger buffers and coarse pointers use the direct colour path. The controls and text remain independent of these passes.
 * **webgl2** is the original renderer on a WebGL2 context if the Blood WebGL2 path fails. **webgl** uses the WebGL1 implementation. **software** uses the CPU and a 2D canvas when WebGL is unavailable. Restoring a lost context recreates GPU resources from retained data and requests a redraw even while idle.
 
-The graph and command generator live in `engine/draws.blood`. The binding in `src/spatial-gpu.js` marshals the current scene and `src/webgl.js` calls the browser driver. Material, light and sky functions live in `src/spatial-world-shaders.js`, `src/spatial-light.js` and `src/spatial-sky-quality.js`. To edit the generated terrain, work on the spatial generators. To edit packed models, follow BLENDER-PROPS.md.
+The graph and command generator live in `engine/draws.blood`. The binding in `src/spatial-gpu.js` marshals the current scene and `src/webgl.js` calls the browser driver. Material, light and sky functions live in `src/spatial-world-shaders.js`, `src/spatial-light.js` and `src/spatial-sky-quality.js`. To edit the generated terrain, work on the spatial generators. See [Scenery](SCENERY.md) for shape recipes.
 
 ## Reducing rendering work
 

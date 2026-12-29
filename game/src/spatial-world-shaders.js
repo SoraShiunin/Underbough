@@ -73,7 +73,13 @@ globalThis.ubLivingVerts=`
 globalThis.ubTerrainQuality=`
   uniform vec4 floodTile;
   float regionWeight(float id){
-    #ifdef UB_HOME
+    #ifdef UB_NEXT
+      // The window can contain either endpoint alone, or a blend in
+      // either direction. Resolve the same weights as the shared program.
+      float t=(ecology.x==float(UB_NEXT)?1.-ecology.z:0.)+
+              (ecology.y==float(UB_NEXT)?ecology.z:0.);
+      return (id==float(UB_FIRST)?1.-t:id==float(UB_NEXT)?t:0.)*ecology.w;
+    #elif defined(UB_HOME)
       return id==float(UB_HOME)?ecology.w:0.;
     #else
       vec2 k=1.-step(vec2(.49),abs(ecology.xy-id));

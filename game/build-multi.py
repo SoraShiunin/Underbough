@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import json
 import build
+from tools import client_media
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--sites',action='store_true',help='Route the playable page through the custom-domain Worker.')
@@ -20,11 +21,20 @@ client=out/'client'
 server.mkdir(exist_ok=True)
 client.mkdir(exist_ok=True)
 # Sites can serve a root index before the Worker sees the hostname. Keep
-# the one client file inert for hosting and directly playable offline.
+# one shell for the site and Android. A normal local build stays a single file.
 offline=client/'index.html'
 hosted=client/'underbough.bin'
-(out/'index.html').replace(hosted if args.sites else offline)
+media=client/'media'
+if client.is_symlink() or client.resolve().parent!=out.resolve() or media.is_symlink() or media.resolve().parent!=client.resolve():
+    raise ValueError('Unexpected client output path')
+page=out/'index.html'
+shell=''
+if args.sites:
+    shell=client_media.split(page.read_bytes().decode('utf-8'),media)
+    page.write_bytes(shell.encode('utf-8'))
+page.replace(hosted if args.sites else offline)
 (offline if args.sites else hosted).unlink(missing_ok=True)
+client_media.prune(media,shell)
 static_file=out/'.openai/hosting.json'
 static_file.parent.mkdir(exist_ok=True)
 static_file.write_text(json.dumps(project,indent=2)+'\n',encoding='utf-8')

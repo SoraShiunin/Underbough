@@ -166,7 +166,7 @@ class BiomePlan {
     // have detailed rows beyond the mark and replaces them together.
     this.epochs=this.epochs.filter(e=>e.start<mark);
     if(order.length!==1||current.length!==1||order[0]!==current[0])this.epochs.push({start:mark,order});
-    this.samples.clear();this.rev++;return mark;
+    this.changedAt=mark;this.samples.clear();this.rev++;return mark;
   }
   credit(start,end){
     if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return null;

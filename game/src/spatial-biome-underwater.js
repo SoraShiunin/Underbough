@@ -171,7 +171,7 @@
   // cannot move either foot. Sample the bank below each pier, facing the
   // coral shelves towards the approaching rider. No tread or collision data.
   function arch(mesh,i,seed,near,limit,g,group){
-    if(i<0||typeof ubBlenderProp!=='function'||typeof ubBlenderFaceCount!=='function')return 0;
+    if(i<0||typeof ubSculptProp!=='function'||typeof ubSculptFaceCount!=='function')return 0;
     const block=Math.floor(i/4),r=stream(seed^Math.imul(block+71,0x6a09e667));
     if(i%4!==(block===0?1:1+Math.floor(r()*2)))return 0;
     const side=block===0?1:block===1?-1:r()<.5?1:-1,z=i*16+7.3+1.4*r(),x=side*(9.6+1.12*r()),
@@ -180,7 +180,7 @@
     // Dense proxy cells need up to 426 triangles for kelp, small props
     // and the opposite mound. In sparse cells the middle tier also fits.
     const lod=near?2:group(-1)<.64&&group(1)<.64?1:0;
-    const count=ubBlenderFaceCount('reefArch',lod);
+    const count=ubSculptFaceCount('reefArch',lod);
     if(!count||count+mesh.triangles>limit)return 0;
     const p=g(z,x),c=Math.cos(yaw),s=Math.sin(yaw),span=.36*w,
       foot=t=>g.world(p[0]+c*t,p[2]-s*t,z,x)[1],
@@ -200,7 +200,7 @@
       return feet.get(q);
     };
     const anchored={tri(a,b,c,mat,ca,cb,cc){mesh.tri(seat(a),seat(b),seat(c),mat,ca,cb,cc);}};
-    return ubBlenderProp(anchored,'reefArch',lod,p,yaw,w,h,depth,undefined,grade)?side:0;
+    return ubSculptProp(anchored,'reefArch',lod,p,yaw,w,h,depth,undefined,grade)?side:0;
   }
 
   function patch(mesh,i,seed,mode,limit){
@@ -222,17 +222,17 @@
         if(j>0&&group<.44)continue;
         solid(m=>kelp(m,{z,x,height:h,radius:s,k},g,mode));
       }
-      // A low Blender-grown understory anchors the larger procedural scaffold.
+      // A low generated understory anchors the larger procedural scaffold.
       // Keep center, yaw and dimensions identical across LOD. It is an
       // optional authored accent, never a dependency of the live reef.
-      if(typeof ubBlenderProp==='function'&&typeof ubBlenderFaceCount==='function'){
+      if(typeof ubSculptProp==='function'&&typeof ubSculptFaceCount==='function'){
         const rr=stream(seed^Math.imul(i*2+(side>0?1:0)+733,0x29615bd9));
         const key=rr()<.57?'kelp':'seaFan',lod=d?2:0,
           z=z0+4.12+9.1*rr(),x=side*(8.54+3.46*rr()),yaw=rr()*TAU,
           w=1.12+.69*rr(),h=key==='kelp'?1.26+1.19*rr():1.0+.87*rr(),
           depth=key==='kelp'?w*.67:w*.19;
-        if(mesh.triangles+ubBlenderFaceCount(key,lod)<=limit)
-          solid(m=>ubBlenderProp(m,key,lod,add(g(z,x),0,-.077,0),yaw,w,h,depth,key==='kelp'?27:28));
+        if(mesh.triangles+ubSculptFaceCount(key,lod)<=limit)
+          solid(m=>ubSculptProp(m,key,lod,add(g(z,x),0,-.077,0),yaw,w,h,depth,key==='kelp'?27:28));
       }
       const z=z0+5.9+r()*5.4,x=side*(7.68+r()*3.92),w=1.19+1.72*r();
       const stone=seedOf(r);

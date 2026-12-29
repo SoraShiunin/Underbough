@@ -4,8 +4,9 @@ This wrapper bundles the browser game in an APK for Android 8.0 or later.
 Use a current Android System WebView. The package ID is `org.underbough.offline`,
 so it installs alongside the original app and keeps its own saves.
 
-The WebView serves the bundled page at `https://underbough.invalid/` inside the
-app. The manifest requests no internet permission. Multiplayer and online
+The WebView streams the compressed game page, images and music from the APK
+under `https://underbough.invalid/`. Missing media returns a local error.
+The manifest requests no internet permission. Multiplayer and online
 leaderboards are unavailable. Tapping an external credit can open a browser.
 
 ## Build on Windows
@@ -21,10 +22,13 @@ python -B game/build-multi.py --sites
 pwsh -NoProfile -File ./android/build.ps1 -CreateKey
 ```
 
-The first command prepares `game/dist/client/underbough.bin` locally. The
-second creates your signing identity, packages the client and verifies the
-signature, alignment and embedded game hash. Install the resulting
-`outputs/Underbough-Offline.apk` on your device.
+The first command prepares `game/dist/client/underbough.bin` and its matching
+`game/dist/client/media/` files locally. The second creates your signing
+identity and packages the page with only the WebP, JPEG (`.jpg`) and MP3
+files it references. Each filename must use the first 32 lowercase hexadecimal
+characters of its SHA-256 digest. The script checks the signature, ZIP alignment
+and full SHA-256 digest of every game asset in the signed APK. Install the
+resulting `outputs/Underbough-Offline.apk` on your device.
 
 ## Update an installation
 

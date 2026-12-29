@@ -1,0 +1,226 @@
+/// Habitat ring vertices, in metres with Y up. The caller supplies storage,
+/// paints each vertex with its tone and stitches the rings into a mesh.
+namespace underbough
+
+/// Sweep (x,y,z,radius) points into rings of (x,y,z,tone,u,v).
+/// Transport the side axis along the path so a bend does not twist the bark.
+@export("ub_sculpt_tube")
+pub fn sculpt_tube(path: [f64], mut output: [f64], sides: u32,
+                   flute: f64, flatten: f64, phase: f64) -> i32 {
+    let n = sides.to_u64()
+    let count = path.len()/4
+    if n < 3 || count < 2 || path.len()%4 != 0 || count > output.len()/(6*n) { return -1 }
+    if !flute.is_finite() || !flatten.is_finite() || !phase.is_finite() { return -1 }
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let sz: f64 = 0.0
+    let length: f64 = 0.0
+    for j in 0..count {
+        let p = j*4
+        let prev = if j > 0 { p-4 } else { p }
+        let next = if j+1 < count { p+4 } else { p }
+        let radius = path[p+3]
+        if !radius.is_finite() || radius < 0.0 { return -1 }
+        let tx = path[next]-path[prev]
+        let ty = path[next+1]-path[prev+1]
+        let tz = path[next+2]-path[prev+2]
+        let norm = norm3(tx,ty,tz)
+        if !norm.is_finite() || norm == 0.0 { return -1 }
+        tx /= norm
+        ty /= norm
+        tz /= norm
+        if j == 0 {
+            if tz.abs() < 0.87 { sz = 1.0 } else { sx = 1.0 }
+        } else {
+            length += norm3(path[p]-path[prev],path[p+1]-path[prev+1],path[p+2]-path[prev+2])
+            if !length.is_finite() { return -1 }
+        }
+        let dot = sx*tx+sy*ty+sz*tz
+        sx -= tx*dot
+        sy -= ty*dot
+        sz -= tz*dot
+        let width = norm3(sx,sy,sz)
+        if width == 0.0 { return -1 }
+        sx /= width
+        sy /= width
+        sz /= width
+        let ux = ty*sz-tz*sy
+        let uy = tz*sx-tx*sz
+        let uz = tx*sy-ty*sx
+        let row = j.to_f64()
+        for i in 0..n {
+            let t = i.to_f64()*TAU/n.to_f64()+phase
+            let relief = 0.67*(t*3.0+phase).sin()+0.47*(t*7.0+row*0.26).sin()+0.17*(t*5.0+row*0.38).cos()
+            let r = radius*(1.0+flute*relief)
+            let c = t.cos()
+            let s = t.sin()
+            let k = (j*n+i)*6
+            output[k] = path[p]+r*(c*sx+s*ux*flatten)
+            output[k+1] = path[p+1]+r*(c*sy+s*uy*flatten)
+            output[k+2] = path[p+2]+r*(c*sz+s*uz*flatten)
+            output[k+3] = 1.0+0.065*(t*3.0+row*0.21).cos()+0.071*(t*9.0).sin()
+            output[k+4] = i.to_f64()/n.to_f64()*2.0
+            output[k+5] = length*0.17
+        }
+    }
+    0
+}
+
+/// Each rock row stores height, radial scale and shade. Coordinates and UVs
+/// are relative to the footing. Grain selects plain, mesa, salt, basalt or slate.
+@export("ub_sculpt_rock")
+pub fn sculpt_rock(rows: [f64], mut output: [f64], sides: u32,
+                   rx: f64, ry: f64, rz: f64, phase: f64, rough: f64, tilt: f64, grain: u32) -> i32 {
+    let n = sides.to_u64()
+    let count = rows.len()/3
+    if n < 3 || count == 0 || rows.len()%3 != 0 || count > output.len()/(6*n) || grain > 4 { return -1 }
+    if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() ||
+       !phase.is_finite() || !rough.is_finite() || !tilt.is_finite() { return -1 }
+    for i in 0..count {
+        let h = rows[3*i]
+        let scale = rows[3*i+1]
+        let shade = rows[3*i+2]
+        if !h.is_finite() || !scale.is_finite() || !shade.is_finite() { return -1 }
+        let upper = std.f64.max(0.0,h)
+        for j in 0..n {
+            let a = TAU*j.to_f64()/n.to_f64()+phase
+            let c = a.cos()
+            let s = a.sin()
+            let flute = 0.62*(a*3.0+phase).sin()+0.42*(a*5.0+phase*1.7).cos()+0.33*(a*9.0+h*1.7+phase).sin()
+            let r = scale*(1.0+rough*flute)
+            let x = rx*(c*r+tilt*h+0.044*(h*5.0+phase).sin())
+            let z = -rz*(s*r-0.047*(h*4.0+phase).cos())
+            let y = h*ry+ry*rough*(0.18*(a*2.0+phase).sin()+0.10*(a*6.0+h).sin()+0.07*(a*9.0).sin())
+            let tone = shade*(1.0+0.07*flute+0.08*(a*4.0+phase).cos())
+            if grain != 0 {
+                let cut = std.f64.max(0.0,(2.0*a+phase+0.28*(3.0*a).sin()).cos()).pow(10.0)
+                let chip = (3.0*a-phase).sin()*0.55+0.45*(a+phase).cos()
+                if grain == 1 {
+                    let ledge = 0.075*chip-0.162*cut+0.034*(6.0*a+h*3.0).cos()
+                    x += rx*c*scale*ledge
+                    z -= rz*s*scale*(ledge+0.14*(a*2.0+phase).sin())
+                    y += ry*upper*(0.066*chip-0.107*cut+0.043*(a+1.6*phase).sin())
+                } else if grain == 2 {
+                    y += ry*upper*(0.12*(a+phase).sin()+0.055*(a*2.0).cos())
+                    x -= rx*upper*0.22
+                } else if grain == 3 {
+                    x += rx*0.12*upper*(a*3.0+phase).sin()
+                    y += upper*upper*upper*rx*(0.19*chip-0.32*cut+0.22*s)
+                } else {
+                    let notch = 0.13*chip-0.20*cut+0.05*(6.0*a+0.5*h).sin()
+                    x += rx*scale*notch*c
+                    z -= rz*scale*(notch-0.085*chip)*s
+                    y += ry*upper*(0.15*(a-phase).sin()+0.085*chip-0.18*cut)
+                }
+                let contrast = if grain == 2 { 0.12 } else { 0.26 }
+                tone *= 0.98+0.11*chip-contrast*cut
+            }
+            let k = (i*n+j)*6
+            output[k] = x
+            output[k+1] = y
+            output[k+2] = z
+            output[k+3] = tone
+            output[k+4] = x*0.19
+            output[k+5] = y*0.23
+        }
+    }
+    0
+}
+
+test "sculpt tube endpoints follow the path and respect output capacity" {
+    let path: [f64; 8] = [1.0,0.0,2.0,0.5, 1.0,3.0,2.0,0.25]
+    let dst: [f64; 48] = [0.0; 48]
+    assert sculpt_tube(path,mut dst,5,0.0,1.0,0.0) == -1
+    assert sculpt_tube(path,mut dst,4,0.0,1.0,0.0) == 0
+    assert dst[0] == 1.0 && dst[1] == 0.0 && dst[2] == 2.5
+    assert dst[24] == 1.0 && dst[25] == 3.0 && dst[26] == 2.25
+    assert (dst[29]-0.51).abs() < 0.0000001
+}
+
+/// atan2(|u cross v|, u dot v) preserves the angle at thin corners. Reduce
+/// to [0,pi/4], then halve twice before evaluating the odd atan series.
+priv fn sculpt_angle(area: f64, dot: f64) -> f64 {
+    let d = dot.abs()
+    let x = std.f64.min(area,d)/std.f64.max(area,d)
+    let half = x/(1.0+(1.0+x*x).sqrt())
+    let t = half/(1.0+(1.0+half*half).sqrt())
+    let q = t*t
+    let a = 1.0/13.0-q/15.0
+    a = 1.0/11.0-q*a
+    a = 1.0/9.0-q*a
+    a = 1.0/7.0-q*a
+    a = 1.0/5.0-q*a
+    a = 1.0/3.0-q*a
+    a = 4.0*t*(1.0-q*a)
+    if area > d { a = TAU*0.25-a }
+    if dot < 0.0 { TAU*0.5-a } else { a }
+}
+
+/// Average unit face normals by their corner angles, independent of how a
+/// planar patch is triangulated. All three arrays contain consecutive triples.
+@export("ub_sculpt_normals")
+pub fn sculpt_normals(points: [f64], faces: [u32], mut normals: [f64]) -> i32 {
+    if points.len()%3 != 0 || faces.len()%3 != 0 || normals.len() < points.len() { return -1 }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { return -1 }
+        normals[i] = 0.0
+    }
+    for i in 0..faces.len()/3 {
+        let a = faces[3*i].to_u64()*3
+        let b = faces[3*i+1].to_u64()*3
+        let c = faces[3*i+2].to_u64()*3
+        if a >= points.len() || b >= points.len() || c >= points.len() { return -1 }
+        let ux = points[b]-points[a]
+        let uy = points[b+1]-points[a+1]
+        let uz = points[b+2]-points[a+2]
+        let vx = points[c]-points[a]
+        let vy = points[c+1]-points[a+1]
+        let vz = points[c+2]-points[a+2]
+        let nx = uy*vz-uz*vy
+        let ny = uz*vx-ux*vz
+        let nz = ux*vy-uy*vx
+        let area = norm3(nx,ny,nz)
+        if !area.is_finite() { return -1 }
+        if area == 0.0 { continue }
+        nx /= area
+        ny /= area
+        nz /= area
+        let wx = points[c]-points[b]
+        let wy = points[c+1]-points[b+1]
+        let wz = points[c+2]-points[b+2]
+        let wa = sculpt_angle(area,ux*vx+uy*vy+uz*vz)
+        let wb = sculpt_angle(area,-(ux*wx+uy*wy+uz*wz))
+        let wc = sculpt_angle(area,vx*wx+vy*wy+vz*wz)
+        normals[a] += nx*wa
+        normals[a+1] += ny*wa
+        normals[a+2] += nz*wa
+        normals[b] += nx*wb
+        normals[b+1] += ny*wb
+        normals[b+2] += nz*wb
+        normals[c] += nx*wc
+        normals[c+1] += ny*wc
+        normals[c+2] += nz*wc
+    }
+    for i in 0..points.len()/3 {
+        let p = i*3
+        let length = norm3(normals[p],normals[p+1],normals[p+2])
+        if length == 0.0 {
+            normals[p+1] = 1.0
+        } else {
+            normals[p] /= length
+            normals[p+1] /= length
+            normals[p+2] /= length
+        }
+    }
+    0
+}
+
+test "sculpt normals blend perpendicular faces by angle and skip collapsed faces" {
+    let points: [f64; 15] = [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,2.0,0.0, 0.0,0.0,1.0, 2.0,0.0,0.0]
+    let faces: [u32; 9] = [0,1,2, 0,3,1, 0,1,4]
+    let dst: [f64; 15] = [0.0; 15]
+    assert sculpt_normals(points,faces,mut dst) == 0
+    assert dst[0] == 0.0 && (dst[1]-0.7071067811865476).abs() < 0.0000001
+    assert (dst[1]-dst[2]).abs() < 0.0000001
+    assert dst[8] == 1.0 && dst[10] == 1.0 && dst[13] == 1.0
+}

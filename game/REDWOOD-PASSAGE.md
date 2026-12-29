@@ -2,7 +2,7 @@
 
 In solo Endless, a twisted root and white trillium grow beside large side openings on the surface Redwood trail. The plants stand on the far bank, leaving the bypass clear. Their placement has no effect on collisions or the location of a drop.
 
-The public build includes the [root and flower meshes](assets/hollow-passage/mesh-pack.json) and uses the existing wood and stone surfaces. The meshes are adaptations of **Twisted Root Sculpture** and **White Trillium Cluster** by Safirey, created with Meshy 6 Lite under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Retain [the attribution and change history](ASSETS.md#redwood-hollow) when distributing the adapted assets.
+Edit the [root and flower generators](src/spatial-hollow-passage.js) to change their silhouettes. The original references are **Twisted Root Sculpture** and **White Trillium Cluster** by Safirey, created with Meshy 6 Lite under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Retain [the attribution and change history](ASSETS.md#redwood-hollow) when distributing the adapted assets.
 
 ## Optional artwork and sound
 
@@ -16,17 +16,8 @@ Place any additions you have rights to use in `assets/hollow-passage/`. Run `pyt
 
 The creak plays once per approach and follows pause and mute. Add credits for any new media to [ASSETS.md](ASSETS.md) and [the game credits](src/game.html).
 
-## Mesh format
+## Geometry
 
-Each entry under `parts` contains vertices `v` and triangular faces `f`. Each vertex stores `[x,y,z,u,v]` with Y up, X and Z in the range −0.5 to 0.5 and Y between 0 and 1. Each face stores three zero-based vertex indices followed by red, green and blue values from 0 to 255. The entire JSON file must fit within 100,000 bytes.
+Keep each root within 360 triangles and the plants within 156 triangles per 16-metre cell. Use the same origin at all distances. See [Scenery](SCENERY.md) for the other model recipes.
 
-| Part | Maximum triangles |
-|---|---:|
-| `root` | 360 |
-| `flowerA` | 112 |
-| `flowerB` | 112 |
-| `prop` | 96 |
-
-The renderer allows up to 156 plant triangles in each 16-metre cell, separate from the root. See [the build validator](build.py) for the schema and [the placement code](src/spatial-hollow-passage.js) for the terrain fit and material selection.
-
-Run `node tests/redwood-passage.cjs` and `node tests/redwood-strata.cjs` to check the optional materials, placement and cue logic with local fixtures.
+Run `node tests/redwood-passage.cjs` after changing the placement or shape.

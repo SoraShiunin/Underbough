@@ -22,7 +22,29 @@
   // finish while a static menu sleeps, so the real voice reports its own key.
   audio.onTrack=key=>{world.dataset.musicTrack=key;};
   world.dataset.musicTrack='';
-  let framePending=false;
+  let framePending=false,launchFence;
+  // Driver-specific variants (such as alpha coverage) can still compile at
+  // first draw. Mark the actual frame, not just program linking. Never block
+  // the JS thread or poll after the handoff to the simulation.
+  function releaseLaunch(){
+    const job=launchFence;launchFence=null;
+    if(job?.sync&&!job.gl.isContextLost())job.gl.deleteSync(job.sync);
+  }
+  function markLaunch(){
+    releaseLaunch();
+    const d=course.device,g=d.gl;
+    if(!d.renderPass||d.lost||!g?.fenceSync||!g.clientWaitSync)return;
+    const sync=g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE,0);
+    if(sync){g.flush();launchFence={gl:g,sync,layer:course.layer,pass:d.renderPass,tries:0}}
+  }
+  function launchPending(){
+    const job=launchFence;
+    if(!job)return false;
+    const g=job.gl;
+    if(job.layer===course.layer&&job.pass===course.device.renderPass&&!g.isContextLost()&&
+       job.tries++<18&&g.clientWaitSync(job.sync,0,0)===g.TIMEOUT_EXPIRED)return true;
+    releaseLaunch();return false;
+  }
   function requestFrame(){
     if(!framePending){framePending=true;requestAnimationFrame(frame);}
   }
@@ -254,12 +276,13 @@
     // Keep this plan strictly separate from the live journey and trial data.
     r.menuOrder=book.order(nextSeed);
     r.menuBiome=r.menuOrder[0];
-    if(r.menuBiome){r.biome=new BiomePlan(book,nextSeed);r.biomeOffset=0;}
+    if(r.menuBiome||r.menuOrder.length>1){r.biome=new BiomePlan(book,nextSeed);r.biomeOffset=0;}
     else if(typeof u27Ecologies!=='undefined'&&u27Ecologies.has(0))r.trailheadArt=true;
     if(typeof uPassageEnabled==='function')r.passageArt=uPassageEnabled();
     if(wild)UTraverse.enable(r);
     return setRoute(r);
   }
+  let launchDraw=false;
   function start(isTrial,retry=false,replaySeed=null,multiRun=null,chase=false){
     if(!sim||!course||mode==='warming')return;
     book.save();
@@ -267,7 +290,7 @@
     // only for a matching solo start. Always attach a fresh progress plan.
     const order=mode==='title'&&!isTrial&&!multiRun?book.order(seed):null;
     const reuse=!!order&&route.depth===0&&route.menuOrder?.length===order.length&&
-      order.every((id,i)=>id===route.menuOrder[i])&&(route.menuBiome!==0||order.length===1);
+      order.every((id,i)=>id===route.menuOrder[i]);
     if(replaySeed!==null)seed=replaySeed;
     else if(!reuse&&!(isTrial&&retry))seed=newSeed();
     if(!transition('start',isTrial,multiRun,!multiRun&&replaySeed!==null?savedTrial.edition:0,retry))return;
@@ -298,10 +321,12 @@
     }
     setRoute(route);
     sim.start_segment(0,0,0,RIDE_MIN_SPEED,trial?ROUTE_END:0,0);
+    if(!reuse)releaseLaunch();
     course.reset(route,reuse,!!ghost);clearCourseState();
+    launchDraw=!reuse&&!multiRun&&!!course.device.renderPass;
     course.departing=!!order&&!course.reducedMotion;
     if(isTrial)ui.deck?.landscape(0);
-    audio.suspend(false);audio.setMenu(false);audio.reset();runAudioUnlock=audio.start();
+    audio.suspend(false);audio.setMenu(false);audio.reset();runAudioUnlock=audio.start(trial);
     climate();ui.nodes['ghost-race'].disabled=ui.nodes.replay.disabled=true;begin.disabled=raceButton.disabled=restartButton.disabled=true;
     ui.deck?.warming();
     description.textContent='Preparing the trail…';multiChrome();requestFrame();
@@ -325,6 +350,7 @@
     if(!transition('home'))return;
     capture=ghost=ghostPose=pace=null;
     sim=classic;wild?.begin(false);
+    releaseLaunch();
     multi?.leaveRun();multiRiders=[];book.save();journey=null;seed=newSeed();route=trailhead(seed);
     sim.start_segment(0,0,0,RIDE_MIN_SPEED,0,0);course.reset(route);clearCourseState();
     audio.suspend(false);audio.reset();audio.setMenu(true);climate();ui.show(mode);multiChrome();
@@ -440,8 +466,8 @@
   function targetPreview(){
     // Give the worker a head start at speed. Only geometry is prepared
     // early. The visible shaft and the real drop still use their own poses.
-    const stage=route.expedition&&course.staging;
-    const range=stage?80+Math.max(30,state.speed*2.7):80;
+    const stage=route.expedition&&course.device.renderPass&&!course.device.lost&&course.staging;
+    const range=stage?80+Math.max(48,state.speed*3.4):80;
     const target=contacts.find(o=>o.kind==='hole'&&o.z>state.z-3.8&&o.z-state.z<range&&!seen.has(o.i));
     if(!target){preview=null;return;}
     if(target.z-state.z>=80){
@@ -554,7 +580,8 @@
   function frame(now){
     framePending=false;
     if(mode==='loading')return;
-    const elapsed=lastTime?Math.max(0,(now-lastTime)/1000):1/60;
+    // Never charge the last warm-up frame or a shader compile to a ride.
+    const elapsed=lastTime&&mode!=='warming'?Math.max(0,(now-lastTime)/1000):1/60;
     const dt=Math.min(.25,elapsed);lastTime=now;
     if(flight){
       if(document.hidden)return;
@@ -569,13 +596,28 @@
       const order=journey?.epochs?.[0]?.order;
       const shared=mode==='warming'&&pass&&(multi?.run||order?.length>1||
         (order?.[0]??0)!==pass.home||(journey&&book.auto&&book.meter[0]>=450));
-      if(shared)pass.warmRegions?.();
+      if(shared&&(pass.companion==null||multi?.run||(order?.[0]??0)!==pass.home))pass.warmRegions?.();
       course.streamAround(course.layer,state.z,false,state.speed);
-      if(!course.canStart(state.z)||(mode==='title'&&course.layer.last===null)){requestFrame();return;}
+      if(!course.canStart(state.z)||(course.layer.last===null&&(mode==='title'||!multi?.run))){requestFrame();return;}
       if(mode==='warming'){
-        if(shared&&pass.preparingRegions){
+        // The shared shader covers future blends. A matching local program
+        // is already complete and can draw the entire opening stretch while
+        // the driver works on the shared variant. A race or unlike start
+        // still needs its programs ready before the clock runs.
+        const localStart=shared&&!multi?.run&&pass.local&&pass.api?.parallel&&
+          pass.home===(order?.[0]??0)&&pass.local.linked;
+        if(shared&&!localStart&&pass.preparingRegions){
           pass.preparingRegions.then(requestFrame);return;
         }
+        if(launchDraw){
+          launchDraw=false;
+          if(pass&&!course.device.lost){
+            course.settleScenery?.();
+            course.draw(null,world.width,world.height,state,0,false,null,null,0,atmosphere,[],null);
+            markLaunch();requestFrame();return;
+          }
+        }
+        if(!multi?.run&&launchPending()){requestFrame();return}
         multi?.warmed();
         const delay=multi?.startDelay()||0;
         if(delay>0){description.textContent=multi.warmStatus();requestFrame();return;}
@@ -587,7 +629,7 @@
           pass.preparingRegions.then(requestFrame);return;
         }
         course.settleScenery?.();
-        if(route.menuBiome||route.menuOrder?.length===1)course.staging?.ahead(course.layer,0);
+        course.staging?.ahead(course.layer,0);
         ui.nodes['ghost-race'].disabled=ui.nodes.replay.disabled=false;
         begin.disabled=raceButton.disabled=false;beginLabel.textContent='Endless descent';multiChrome();
         if(ui.biomeDialog?.open)ui.deck?.refreshVisit();
@@ -616,6 +658,7 @@
         multi?.run?multi.visibleRiders(multiRiders,route,state.z):multiRiders,ghostPose);
       if(mode==='playing'&&wild?.active&&!drop)wild.tape.record(route,state,runTime,runDistance,course.lastCamera,course.clock,atmosphere?.eventSky);
       if(mode==='title'){
+        if(!world.dataset.painted||launchFence?.layer!==course.layer)markLaunch();
         if(!world.dataset.painted){
           world.dataset.painted='true';
           if(course.device.renderPass?.warmRegions&&matchMedia('(pointer:fine)').matches&&(navigator.deviceMemory??8)>=8)
@@ -625,7 +668,10 @@
       }
       // Give automatic travel a head start on the next biome. A pinned
       // ride only needs the second shader if the rider opens the journal.
-      if(multi?.run||(book.auto&&(book.count>1||book.meter[0]>=450)))course.device.renderPass?.warmRegions?.();
+      const pass=course.device.renderPass;
+      if(pass?.warmRegions&&(multi?.run||book.auto&&(pass.companion==null?
+          book.count>1||book.meter[0]>=450:book.count>pass.companion&&book.meter[pass.companion]>=250)))
+        pass.warmRegions();
       needsFrame=mode==='title'&&(course.layer.last===null||course.visualTransition);
     }
     if(mode==='playing'||mode==='warming'||needsFrame||(mode==='finished'&&trial&&multi?.finishPending())||(mode==='title'&&begin.disabled))requestFrame();
@@ -660,12 +706,22 @@
     beginLabel.textContent='Preparing trail…';
     const graphics=UDevice.graphics(world);
     const survey=graphics.mode==='webgl2'&&!!globalThis.UBGPU&&!!globalThis.UBRenderPass;
-    const images=await loadUnderboughImages(survey);
-    if(typeof uPassageDecoded==='function')uPassageDecoded(images);
-    classic=sim=new UBlood.Rider();
-    sim.start_segment(0,0,0,RIDE_MIN_SPEED,0,0);
-    seed=newSeed();route=trailhead(seed);
-    course=new SpatialCourse(seed,images,world,route.menuBiome,graphics);course.reducedMotion=reduceMotion();course.reset(route);readState();resize();
+    const loading=loadUnderboughImages(survey);
+    seed=newSeed();
+    // On the frontier the next unlock can be just a metre away. Compile
+    // both sides of that first crossing into the opening colour program.
+    // Read the existing rotation only. Progress still belongs to the ride.
+    const first=book.order(seed)[0],upcoming=book.auto&&first===book.count-1&&book.count<BIOMES.length?book.count:null;
+    const cancelPrime=UDevice.prime?.(graphics,first,globalThis.UNDERBOUGH_ASSETS,upcoming);
+    try{
+      const images=await loading;
+      if(typeof uPassageDecoded==='function')uPassageDecoded(images);
+      classic=sim=new UBlood.Rider();
+      sim.start_segment(0,0,0,RIDE_MIN_SPEED,0,0);
+      route=trailhead(seed);
+      course=new SpatialCourse(seed,images,world,route.menuBiome,graphics);
+    }finally{cancelPrime?.()}
+    course.reducedMotion=reduceMotion();course.reset(route);readState();resize();
     if(ui.deck)course.setBall(ui.deck.ball());
     wild?.connect(course,ui,{motion:reduceMotion,mode:()=>mode,flight:()=>flight,
       replay:()=>openFlight(null,true),resume:()=>resume(),redraw:()=>{needsFrame=true;requestFrame()}});
@@ -680,6 +736,7 @@
         course.streamAround(course.layer,state.z,false,state.speed);
         if(course.layer.last===null)await new Promise(resolve=>setTimeout(resolve,0));
       }
+      if(course.layer.last!==null)course.staging?.ahead(course.layer,0);
       await programs;
     }
     if(book.order(seed)[0]!==route.menuBiome){route=trailhead(seed);course.reset(route);}

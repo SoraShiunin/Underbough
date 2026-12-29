@@ -1,19 +1,32 @@
-// Deliberately generated tiny fixtures for geometry/asset branching only.
-// None is a vendor asset; none is written to the source trees or game build.
+// Exercise the live model recipes with no mesh files or injected geometry.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const source=name=>fs.readFileSync(path.join(__dirname,'..','src',name),'utf-8');
-const coarse={v:[[-.5,0,-.5,0,0],[.5,0,-.5,1,0],[0,.8,0,.5,1],[0,0,.5,.5,.5]],
-  f:[[0,1,2,118,92,48],[0,2,3,111,85,42],[1,3,2,124,102,72],[0,3,1,82,73,53]]};
-const parts={root:coarse,flowerA:coarse,flowerB:coarse,prop:coarse};
-const ctx=require('./blood-host.cjs').context({check:assert,fixture:parts,console,
-  UNDERBOUGH_PASSAGE:{schema:1,parts},UNDERBOUGH_ASSETS:{'redwood-passage-bark.webp':'data:fixture'},
+const ctx=require('./blood-host.cjs').context({check:assert,console,
+  UNDERBOUGH_ASSETS:{'redwood-passage-bark.webp':'data:fixture'},
   UNDERBOUGH_SOUND:{'redwood-passage-creak':'fixture'}});
+if(vm.runInContext('!!UBlood.e.ub_sculpt_normals',ctx))vm.runInContext(source('sculpt.js'),ctx,{filename:'sculpt.js'});
 for(const name of ['route.js','biomes.js','spatial-renderer.js','spatial-surface.js','spatial-trail.js','spatial-hollow-passage.js'])
   vm.runInContext(source(name),ctx,{filename:name});
 vm.runInContext(`
+check.equal(uPassageModels.length,0);
+for(const [key,form] of [['root',0],['flowerA',0],['flowerA',1],['flowerA',2]]){
+  const model=uPassageModel(key,form),{points,colors,indices,normals}=model;
+  check.equal(model,uPassageModel(key,form),'reuse generated topology');
+  check.equal(colors.length,points.length);
+  check.equal(indices.length%3,0);
+  check(indices.length>0&&indices.length/3<=(key==='root'?360:112));
+  check(points.every(([x,y,z])=>Math.abs(x)<=.5&&Math.abs(z)<=.5&&y>=0&&y<=1));
+  check(points.some(p=>p[1]===0)&&points.some(p=>p[1]>.9));
+  if(UBlood.e.ub_sculpt_normals)check(normals.every(n=>Math.abs(Math.hypot(...n)-1)<1e-5));
+  for(let i=0;i<indices.length;i+=3){
+    const a=points[indices[i]],b=points[indices[i+1]],c=points[indices[i+2]];
+    const [u,v,w]=b.map((x,j)=>x-a[j]),[x,y,z]=c.map((x,j)=>x-a[j]);
+    check(Math.hypot(v*z-w*y,w*x-u*z,u*y-v*x)>1e-8,'nondegenerate surface');
+  }
+}
 const all=[];
 for(let n=1;n<=72;n++){
   const route=makeRoute(Math.imul(n,0x71a810db)>>>0);
@@ -34,6 +47,12 @@ for(let n=1;n<=72;n++){
   check.equal(added,repeated);check.deepEqual(yes.vertices,again.vertices);
   check(yes.vertices.every(Number.isFinite));
   check(yes.vertices.filter((v,j)=>j%12===11).some(x=>Math.floor(x)%32===25));
+  if(n===1){
+    const bare=new UMesh();
+    check.equal(uPassageDecor(bare,i,route,uPassageParts,false),added);
+    check.equal(Math.floor(bare.vertices[11])%32,1,'ordinary wood if the bark image fails');
+    check.deepEqual(bare.vertices.filter((_,k)=>k%12<6),yes.vertices.filter((_,k)=>k%12<6));
+  }
   const color=[.5,.4,.3],side=Math.sign(hole.x);
   const safe=uPassageBypassTint(route,hole,hole.z,-side*1.9,color);
   check(safe[0]>color[0]&&safe[2]>color[2]);
@@ -64,6 +83,7 @@ for(let n=1;n<=72;n++){
   route.passageArt=true;
   const routePlants=Array.from({length:48},(_,k)=>uPassagePlan(route,k)).flat().filter(p=>p.key!=='root');
   check(routePlants.length>=12&&routePlants.length<45);
+  check(routePlants.every(p=>p.key==='flowerA'),'one trillium species on the same banks');
   check(routePlants.every(p=>Math.abs(p.x)-p.w*.5-p.l*.5>TRACK_HALF));
   all.push(routePlants[0].x+':'+routePlants[0].z);
 }
@@ -81,7 +101,7 @@ for(const [depth,edition,art,biomes] of [[1,3,true,false],[0,2,true,false],[0,3,
 
 const no=require('./blood-host.cjs').context({check:assert});
 for(const name of ['route.js','spatial-hollow-passage.js'])vm.runInContext(source(name),no,{filename:name});
-vm.runInContext('check.equal(uPassageEnabled(),false);check.equal(new RedwoodPassageCue().enabled,false);',no);
+vm.runInContext('check(uPassageEnabled());check.equal(uPassageBark,false);check.equal(new RedwoodPassageCue().enabled,false);',no);
 
 const a=require('./blood-host.cjs').context({});
 vm.runInContext(source('sound.js'),a);

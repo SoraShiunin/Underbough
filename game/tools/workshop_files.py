@@ -37,7 +37,7 @@ def catalog():
     inputs += [assets / "audio" / (name + ".mp3") for name in build.SOUNDS]
     inputs += [assets / "foley" / (name + ".wav") for name in build.FOLEY]
     inputs += [assets / build.PASSAGE_DIR / name for name in
-               (build.PASSAGE_IMAGE, build.PASSAGE_SLATE, build.PASSAGE_SOUND + ".mp3", "mesh-pack.json")]
+               (build.PASSAGE_IMAGE, build.PASSAGE_SLATE, build.PASSAGE_SOUND + ".mp3")]
     return {p.relative_to(build.ROOT).as_posix(): p for p in inputs if p.is_file()}
 
 

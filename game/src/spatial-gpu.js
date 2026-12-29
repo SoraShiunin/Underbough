@@ -285,14 +285,65 @@ globalThis.UBRenderPass=(()=>{
     dispose(){this.reset();this.state.dispose()}
   }
 
+  const valid=id=>Number.isInteger(id)&&id>=0&&id<17;
+  // Both startup paths must compile the exact same material variants.
+  function materialPrograms(r,source,garden,surveyed){
+    const foliage=garden?{UB_SPRAYS:1}:{};
+    const vs=vert(source.VERT),fs=frag(source.FRAG);
+    const options={UB_QUALITY:1,...foliage,...(r.textureSlots>=(surveyed?16:11)?{UB_NOISE_TILE:1}:{}),
+      ...(surveyed?{UB_SURVEY:1}:{}),...(r.samples>1?{LEAF_COVERAGE:1}:{})};
+    const color=(key,extra)=>r.compile(key,vs,fs,{...options,...extra});
+    const panMaterial=()=>color('salt crust',{UB_PAN:1,UB_NO_ROCK:1,UB_NO_REEF:1,UB_NO_ECOLOGY:1,UB_HOME:16});
+    const preset=(id,companion=null)=>{
+      const flags={UB_HOME:id};
+      let omit=0;
+      if(id<14){flags.UB_NO_DESERT=1;omit|=1<<31}
+      if(id!==13){flags.UB_NO_REEF=1;omit|=7<<27}
+      if(id===0||id>=14){flags.UB_NO_ECOLOGY=1;omit|=4095<<13}
+      if(id===0)flags.UB_NO_ROCK=1;
+      // A single colour program can represent the frontier and its
+      // successor. Prune only features absent from both. The fast ground
+      // and canopy passes are still exact specialisations of the first.
+      const pair=valid(companion)&&companion!==id;
+      const paint=pair?{UB_FIRST:id,UB_NEXT:companion}:flags;
+      let pairOmit=0;
+      if(pair){
+        if(id<14&&companion<14){paint.UB_NO_DESERT=1;pairOmit|=1<<31}
+        if(id!==13&&companion!==13){paint.UB_NO_REEF=1;pairOmit|=7<<27}
+        if(id>=14&&companion>=14){paint.UB_NO_ECOLOGY=1;pairOmit|=4095<<13}
+      }
+      const set={home:id,companion:pair?companion:null,pairOmit,omit,
+        local:color('biome '+id,paint),ground:null,scenery:null};
+      if(id!==16){
+        set.scenery=color('foliage '+id,{...flags,UB_SCENERY:1,UB_NO_ECOLOGY:1,UB_NO_DESERT:1});
+        set.ground=color('terrain '+id,{...flags,UB_GROUND:1,...(id?{UB_EARTH:1}:{})});
+      }
+      return set;
+    };
+    return {foliage,vs,options,color,panMaterial,preset};
+  }
+
   class RenderPass {
-    constructor(d,source){
+    static prime(gl,source,id,garden,scans,upcoming){
+      if(!valid(id))return null;
+      const api=UBGPU.Device.forParallelCompile(gl);
+      if(!api)return null;
+      try{
+        const surveyed=scans&&api.textureSlots>=15;
+        const material=materialPrograms(api,source,garden,surveyed);
+        const region=material.preset(id,upcoming),pan=id===16||upcoming===16?material.panMaterial():null;
+        // Submit now, but defer status checks and reflection to programsReady.
+        gl.flush();
+        return {api,material,region,pan,garden,surveyed};
+      }catch(error){api.dispose();throw error}
+    }
+    constructor(d,source,primed){
       this.gl=d.gl;this.canvas=d.canvas;
-      this.api=new UBGPU.Device(d.gl);
-      try{this.init(d,source)}
+      this.api=primed?.api??new UBGPU.Device(d.gl);
+      try{this.init(d,source,primed)}
       catch(err){this.dispose();throw err}
     }
-    init(d,source){
+    init(d,source,primed){
       const r=this.api;
       this.serial=0;this.commands=[];this.casters=[];this.farCasters=[];this.translucent=[];
       this.clipped=[];this.clippedLight=[];this.clippedBlend=[];this.grouped=[];
@@ -304,9 +355,14 @@ globalThis.UBRenderPass=(()=>{
       }
       const scans=Object.entries(d.textures.detail||{});
       const surveyed=scans.length===5&&scans.every(([,im])=>im)&&r.textureSlots>=15;
+      // Embedded assets are only hints until the optional images decode.
+      if(primed&&(primed.region.home!==d.initialBiome||primed.garden!==!!garden||primed.surveyed!==surveyed)){
+        this.releaseRegion(primed.region);primed.pan?.dispose();primed=null;
+      }
+      const {foliage,vs,options,color,panMaterial,preset}=primed?.material??materialPrograms(r,source,garden,surveyed);
       if(surveyed)for(const [name,image] of scans)maps[name]=r.texture(image,{repeat:true,mips:true,aniso:small?2:4,flip:true});
       maps.groveMap=r.texture(new Uint8Array(128*128*4).fill(255),{width:128,height:128});
-      if(r.textureSlots>=(surveyed?16:11))
+      if(options.UB_NOISE_TILE)
         maps.noiseAtlas=r.texture(UBRender.noise(d.cloudData),{width:256,height:256,repeat:true,mips:true});
       this.cloud=r.texture(d.cloudData,{width:128,height:128,repeat:true});
       this.maps=maps;
@@ -340,17 +396,13 @@ globalThis.UBRenderPass=(()=>{
         realmBed:null,realmEdge:null,realmFilm:null,realmAccent:null,realmHaze:null,realmFill:null,
         bounceLow:new Float32Array(4),bounceHigh:new Float32Array(4),directColor:new Float32Array(4),
         airColor:new Float32Array(4),rayColor:new Float32Array(4),glowPoint:null,glowTint:null});
-      const foliage=garden?{UB_SPRAYS:1}:{};
       const coverage=r.samples>1;
-      const vs=vert(source.VERT),fs=frag(source.FRAG),screen=vert(source.SKYV);
-      const options={UB_QUALITY:1,...foliage,...(maps.noiseAtlas?{UB_NOISE_TILE:1}:{}),
-        ...(surveyed?{UB_SURVEY:1}:{}),...(coverage?{LEAF_COVERAGE:1}:{})};
-      const color=(key,extra)=>r.compile(key,vs,fs,{...options,...extra});
+      const screen=vert(source.SKYV);
       this.depthMat=r.compile('sun masks',depthVertex,depthFragment,foliage);
       this.solidLight=r.compile('sun depth',depthVertex,solidDepth,foliage);
       this.preZ=r.compile('view masks',vs,viewDepth,options);
       this.solidView=r.compile('view depth',vs,solidDepth,options);
-      this.panMaterial=()=>color('salt crust',{UB_PAN:1,UB_NO_ROCK:1,UB_NO_REEF:1,UB_NO_ECOLOGY:1,UB_HOME:16});
+      this.panMaterial=panMaterial;
       if(d.textures.ranges)this.horizon=r.texture(d.textures.ranges);
       this.skyU=uniforms({eventSky:null,salar:null,horizonMap:this.horizon||this.cloud,rangeRows:null,foothills:null,skyWeather:null,skyArt:null,skyBeam:null,skyRanges:null,skyGrade:0,cloudDeck:null,right:null,up:null,forward:null,sun:null,moon:null,sunTint:null,horizon:null,zenith:null,mist:null,
         cloudBase:null,cloudRim:null,marine:null,marineEye:null,lens:null,rain:0,inside:0,time:0,opening:0,clouds:0,night:0,solar:0,lunar:0,cloudMap:this.cloud});
@@ -371,25 +423,10 @@ globalThis.UBRenderPass=(()=>{
       // Share a single shader program between blended, ordinary and
       // depth-equal draws. Only GL state differs for these variants.
       this.general=()=>this.opaque??=color('all biomes');
-      const valid=id=>Number.isInteger(id)&&id>=0&&id<17;
-      const preset=id=>{
-        const flags={UB_HOME:id};
-        let omit=0;
-        if(id<14){flags.UB_NO_DESERT=1;omit|=1<<31}
-        if(id!==13){flags.UB_NO_REEF=1;omit|=7<<27}
-        if(id===0||id>=14){flags.UB_NO_ECOLOGY=1;omit|=4095<<13}
-        if(id===0)flags.UB_NO_ROCK=1;
-        const set={home:id,omit,local:color('biome '+id,flags),ground:null,scenery:null};
-        if(id!==16){
-          set.scenery=color('foliage '+id,{...flags,UB_SCENERY:1,UB_NO_ECOLOGY:1,UB_NO_DESERT:1});
-          set.ground=color('terrain '+id,{...flags,UB_GROUND:1,...(id?{UB_EARTH:1}:{})});
-        }
-        return set;
-      };
       this.zeroPool=[0,0,0,0];
       const id=d.initialBiome;
       if(valid(id)){
-        this.regions=new Map([[id,preset(id)]]);
+        this.regions=new Map([[id,primed?.region??preset(id)]]);
         Object.assign(this,this.regions.get(id));
         this.warmRegions=()=>{
           this.warmRegions=null;
@@ -410,7 +447,7 @@ globalThis.UBRenderPass=(()=>{
           });
         };
       }
-      if(id===16)this.pan=this.panMaterial();
+      if(id===16||this.companion===16)this.pan=primed?.pan??this.panMaterial();
       r.targetPass(null);
       this.programsReady=r.ready([this.local||this.general(),this.scenery,this.ground,this.sky,this.depthMat,this.solidLight,
         this.preZ,this.solidView,this.pan,this.blur,this.post,this.present]);
@@ -418,8 +455,11 @@ globalThis.UBRenderPass=(()=>{
     releaseRegion(set){for(const key of ['local','scenery','ground'])set[key]?.dispose()}
     upload(h){
       h.geometry=new UBGPU.Geometry(h);
-      if(h.panCount&&!this.pan)this.pan=this.panMaterial();
-      if(h.materials&this.omit)this.warmRegions?.();
+      if(h.panCount&&!this.pan){
+        this.pan=this.panMaterial();
+        if(this.api.parallel)this.api.ready([this.pan]);
+      }
+      if(h.materials&(this.companion==null?this.omit:this.pairOmit))this.warmRegions?.();
     }
     begin(w,h,c,grove,riding,sceneW=w,sceneH=h){
       if(this.canvas.width!==w)this.canvas.width=w;
@@ -464,11 +504,15 @@ globalThis.UBRenderPass=(()=>{
         if(grove)this.api.updateTexture(this.maps.groveMap,128,grove.packed);
       }
       const art=l.world,neutral=[0,0,0];
+      this.crossing=false;
       if(this.regions&&art){
         if(art.a===art.b&&this.home!==art.a&&this.regions.has(art.a))Object.assign(this,this.regions.get(art.a));
         // A driver without background compilation can block on all three
         // optional variants. The shared program already covers the full ride.
-        if(art.b!==this.home&&(!riding||this.api.parallel))this.prepareRegion(art.b);
+        this.crossing=this.companion!=null&&(art.a===this.home||art.a===this.companion)&&
+          (art.b===this.home||art.b===this.companion)&&
+          (!c.marine[0]||this.home===13||this.companion===13);
+        if(!this.crossing&&art.b!==this.home&&(!riding||this.api.parallel))this.prepareRegion(art.b);
       }
       this.panView=art?.a===16&&art.b===16&&!art.canopy&&c.marine[0]===0;
       this.atHome=!!this.local&&(!art||(art.a===this.home&&art.b===this.home))&&(this.home===13||c.marine[0]===0);
@@ -524,6 +568,7 @@ globalThis.UBRenderPass=(()=>{
     submit(h,t,z,visible){
       const entry={h,t,z};
       if(visible&&(h.materials&this.omit))this.atHome=false;
+      if(visible&&(h.materials&this.pairOmit))this.crossing=false;
       if(visible)(t.transparent?this.translucent:this.commands).push(entry);
       if(t.noCaster||t.shadow||t.pool||t.alpha<.995||t.radius>115)return;
       if(t.cast===false||t.cast===undefined&&!this.canShade(t))return;
@@ -687,7 +732,7 @@ globalThis.UBRenderPass=(()=>{
       const mode=sky?1|(this.usePost||this.small?2:0)|(this.panView?4:0)|(this.atHome?8:0)|
         (this.ground?16:0)|(this.home===0?32:0):0;
       const count=UBlood.check(UBlood.e.ub_draws(queue.p,queue.n,end,mode));
-      const paint=sky?(this.atHome?this.local:this.general()):null;
+      const paint=sky?(this.atHome||this.crossing?this.local:this.general()):null;
       const programs=[this.depthMat,this.solidLight,this.solidView,this.preZ,paint,paint,
         this.scenery,this.scenery,this.ground,this.pan,paint];
       let draws=0;

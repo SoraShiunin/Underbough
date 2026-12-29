@@ -3,10 +3,13 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict');
 const {chromium}=require('playwright'),{pathToFileURL}=require('node:url');
-const root=path.resolve(__dirname,'..'),file=path.join(root,'dist/client/index.html');
+const client=path.resolve(__dirname,'../dist/client'),file=path.join(client,'index.html');
 const args=process.argv.slice(2),has=x=>args.includes(x);
 const useGL=has('--gl'),mobile=has('--phone'),compare=has('--compare'),detailed=has('--full');
-const candidate=fs.existsSync(file)?file:path.join(root,'dist/client/underbough.bin');
+const sites=has('--sites')||!fs.existsSync(file);
+const candidate=sites?path.join(client,'underbough.bin'):file;
+const mediaPath=/^\/media\/([0-9a-f]{32}\.(mp3|webp|jpg))$/;
+const mediaTypes={mp3:'audio/mpeg',webp:'image/webp',jpg:'image/jpeg'};
 const baseline=compare?path.resolve(args[args.indexOf('--compare')+1]):null;
 // --lighting advances the real ride clock in larger steps, then samples
 // consecutive 60 Hz views at speed. Capture counters only, never screenshots.
@@ -236,14 +239,22 @@ function shadowReceivers(){
 async function inspect(browser,url,label){
   const viewport=mobile?{width:390,height:740}:{width:640,height:360};
   const context=await browser.newContext({hasTouch:mobile,isMobile:mobile,serviceWorkers:'block',viewport,deviceScaleFactor:1});
-  const errors=[],external=[];
+  const errors=[],external=[],origin=new URL(url).origin,hosted=sites&&label!=='reference';
+  const media=new Set();
   try{
     await context.route('**/*',r=>{
       const u=new URL(r.request().url());
-      if(u.protocol==='file:'||u.hostname==='127.0.0.1'||['blob:','data:'].includes(u.protocol))return r.continue();
-      external.push(u.origin);return r.abort();
+      if(u.href===url||['blob:','data:'].includes(u.protocol))return r.continue();
+      if(hosted&&u.origin===origin&&mediaPath.test(u.pathname+u.search))return r.continue();
+      external.push(u.href);return r.abort();
     });
     const page=await context.newPage();page.setDefaultTimeout(120000);
+    if(hosted)page.on('response',response=>{
+      const m=mediaPath.exec(new URL(response.url()).pathname);
+      if(!m)return;
+      if(!response.ok()||response.headers()['content-type']!==mediaTypes[m[2]])errors.push('Invalid local media: '+m[1]);
+      else media.add(m[1]);
+    });
     page.on('pageerror',e=>{errors.push(e.message);console.error(label,'error',e.stack?.slice(0,420))});
     page.on('console',e=>{if(e.type()==='error')errors.push(e.text().slice(0,240));if(e.type()==='warning'&&/Underbough|INVALID_|GL_INVALID/.test(e.text())){console.warn(e.text().slice(0,900));errors.push(e.text().slice(0,180))}});
     await page.addInitScript(setup,{seed,selected});
@@ -354,7 +365,9 @@ async function inspect(browser,url,label){
       assert(await page.evaluate(()=>control.states.at(-1)[0]<1));
     }
     assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+    if(hosted)assert(media.size>0,'Sites did not request local media');
     const stats={frames:samples,work_p50:trim(inspectPercentile(run.work,.5)),work_p95:trim(inspectPercentile(run.work,.95)),
+      ...(hosted?{mediaFiles:media.size}:{}),
       work_max:trim(inspectPercentile(run.work,1)),
       ...(run.gaps?.length?{between_ticks_p95:trim(inspectPercentile(run.gaps,.95)),between_ticks_max:trim(inspectPercentile(run.gaps,1))}:{}),
       state:run.states.at(-1),audio:run.events,wasmMemory:run.bytes};
@@ -370,12 +383,14 @@ async function inspect(browser,url,label){
   let server;
   try{
     console.log('Chrome',await browser.version(),mobile?'phone':'desktop');
-    if(compare||has('--http')){
+    if(sites||compare||has('--http')){
       server=http.createServer((request,response)=>{
-        const source=request.url==='/reference/'&&baseline?baseline:request.url==='/underbough/'?candidate:null;
-        if(!source){response.writeHead(204);response.end();return}
-        response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Length':fs.statSync(source).size,'Cache-Control':'no-cache'});
-        fs.createReadStream(source).pipe(response);
+        const m=sites&&mediaPath.exec(request.url);
+        const source=m?path.join(client,'media',m[1]):request.url==='/reference/'&&baseline?baseline:request.url==='/underbough/'?candidate:null;
+        const stat=source&&fs.statSync(source,{throwIfNoEntry:false});
+        if(!stat?.isFile()){response.writeHead(request.url==='/favicon.ico'?204:404);response.end();return}
+        response.writeHead(200,{'Content-Type':m?mediaTypes[m[2]]:'text/html; charset=utf-8','Content-Length':stat.size,'Cache-Control':'no-cache'});
+        fs.createReadStream(source).on('error',()=>response.destroy()).pipe(response);
       });
       await new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));
       const origin='http://127.0.0.1:'+server.address().port;

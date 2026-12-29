@@ -44,7 +44,7 @@ class ForestSound {
     this.reset();
   }
 
-  async start() {
+  async start(prepareTrial) {
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Context) return false;
     try {
@@ -78,6 +78,10 @@ class ForestSound {
       if (!this.paused && this.ctx.state !== "running") await this.ctx.resume();
       if (this.ctx.state === "running") {
         this.loadClips();
+        // Queue the intended song during preparation, before the first
+        // motion frame. Do not advance the rotation until the ride starts.
+        if (typeof prepareTrial === 'boolean' && !this.runAudio && !this.menuAudio)
+          void this.loadClip(this.nextRunTrack(prepareTrial));
         this.syncMusic();
       }
       return this.ctx.state === "running";
@@ -98,31 +102,39 @@ class ForestSound {
     }
   }
 
+  async clipBytes(cue) {
+    const source = this.clipSources[cue];
+    if (/^\/media\/[0-9a-f]{32}\.mp3$/.test(source)) {
+      // Android serves this request from the APK. The browser can retain
+      // each song across releases independently of the rest of the game.
+      const res = await fetch(source, {mode: 'same-origin', credentials: 'omit'});
+      if (!res.ok) throw Error('Music unavailable');
+      return res.arrayBuffer();
+    }
+    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(source).buffer;
+    const binary = atob(source), bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+  }
+
   loadClip(cue) {
     if (this.clips.has(cue)) return Promise.resolve(this.clips.get(cue));
     if (this.clipLoads.has(cue)) return this.clipLoads.get(cue);
     if (!this.clipSources?.[cue] || this.failedClips.has(cue)) return Promise.resolve(null);
-    const ready = Promise.resolve().then(() => {
-      // Avoid materializing an array of individual characters for an entire song.
-      const encoded = this.clipSources[cue];
-      let bytes;
-      if (Uint8Array.fromBase64) bytes = Uint8Array.fromBase64(encoded);
-      else {
-        const binary = atob(encoded);
-        bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
-      }
+    const ready = Promise.resolve().then(() => this.clipBytes(cue)).then(bytes => {
       // Downsample only the long soundtracks in memory. A 128-second stereo
       // track decoded at device rate otherwise occupies ~47 MB on many phones.
       const Offline = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
       if (Object.hasOwn(FOREST_MUSIC,cue) && Offline) {
         try {
           this.musicDecoder ||= new Offline(2,1,24000);
-          return this.musicDecoder.decodeAudioData(bytes.buffer.slice(0))
-            .catch(() => this.ctx.decodeAudioData(bytes.buffer));
+          // decodeAudioData takes ownership. Re-read only on a decoder
+          // failure instead of cloning an entire song on every transition.
+          return this.musicDecoder.decodeAudioData(bytes)
+            .catch(async () => this.ctx.decodeAudioData(await this.clipBytes(cue)));
         } catch {}
       }
-      return this.ctx.decodeAudioData(bytes.buffer);
+      return this.ctx.decodeAudioData(bytes);
     }).then(buffer => {
       this.softenJoin(cue, buffer);
       this.clips.set(cue, buffer);
@@ -202,12 +214,14 @@ class ForestSound {
     this.syncMusic();
   }
 
+  nextRunTrack(isTrial) {
+    return this.raceTrack ? this.followingTrack(this.raceTrack) || this.raceTrack :
+      (isTrial ? "race-ambient" : "sun-through-ferns");
+  }
+
   setRun(value, isTrial = false) {
     const next = !!value;
-    if (next && !this.runAudio) {
-      this.raceTrack = this.raceTrack ? this.followingTrack(this.raceTrack) || this.raceTrack :
-        (isTrial ? "race-ambient" : "sun-through-ferns");
-    }
+    if (next && !this.runAudio) this.raceTrack = this.nextRunTrack(isTrial);
     this.runAudio = next;
     if (next) this.menuAudio = false;
     this.syncMusic();

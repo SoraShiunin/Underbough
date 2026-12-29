@@ -12,7 +12,8 @@ if (!$Sdk -or !$Jdk) { throw 'Set ANDROID_HOME and JAVA_HOME or supply -Sdk and 
 $here = (Get-Item -LiteralPath $PSScriptRoot).FullName
 $root = Split-Path -Parent $here
 $game = Join-Path $root 'game'
-$source = "$game/dist/client/underbough.bin"
+$client = "$game/dist/client"
+$source = "$client/underbough.bin"
 $out = "$root/outputs/Underbough-Offline.apk"
 $bt = "$Sdk/build-tools/36.1.0"
 $platform = "$Sdk/platforms/android-36/android.jar"
@@ -31,13 +32,37 @@ if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
     throw "Run python -B `"$game/build-multi.py`" --sites to prepare the Blood game file."
 }
 # Reject an obsolete embedded game before accessing a signing identity.
+foreach ($path in @("$game/dist", $client, "$client/media", $source)) {
+    if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing linked game input $path"
+    }
+}
 $bundleHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $wasm = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$game/src/underbough.wasm"))
 $page = [IO.File]::ReadAllText($source)
 if (!$page.Contains("const UNDERBOUGH_WASM='$wasm';") -or !$page.Contains('blood-webgl2')) {
     throw 'Rebuild the Blood client with build-multi.py --sites before packaging.'
 }
-$page = $wasm = $null
+# Only stage media URL literals from this client. Ignore stale files in dist/client/media.
+$assetHashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+$assetHashes.Add('underbough.bin', $bundleHash)
+$mediaPattern = '(?:["''\x60]|url\()/media/([0-9a-f]{32}\.(?:webp|jpg|mp3))(?=["''\x60)])'
+foreach ($reference in [regex]::Matches($page, $mediaPattern)) {
+    $name = $reference.Groups[1].Value
+    $asset = "media/$name"
+    if ($assetHashes.ContainsKey($asset)) { continue }
+    $file = Get-Item -LiteralPath "$client/$asset" -Force
+    if ($file.PSIsContainer -or $file.Name -cne $name -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Invalid media file $asset"
+    }
+    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    if ($hash.Substring(0,32).ToLowerInvariant() -cne $name.Substring(0,32)) {
+        throw "Media filename does not match content $asset"
+    }
+    $assetHashes.Add($asset, $hash)
+}
+if ($assetHashes.Count -eq 1) { throw 'No local media references found. Rebuild the Blood client with --sites.' }
+$reference = $page = $wasm = $null
 foreach ($tool in @($platform, "$bt/aapt2.exe", "$bt/zipalign.exe", "$bt/lib/d8.jar",
                    "$bt/lib/apksigner.jar", "$Jdk/bin/java.exe", "$Jdk/bin/javac.exe", "$Jdk/bin/keytool.exe")) {
     if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing $tool" }
@@ -48,15 +73,14 @@ foreach ($directory in @("$here/build",$private,"$root/outputs")) {
         throw "Unexpected reparse point at $directory"
     }
 }
-foreach ($part in @('assets','classes','dex','gen')) {
+foreach ($part in @('classes','dex','gen')) {
     [void][IO.Directory]::CreateDirectory("$work/$part")
 }
 $java = "$Jdk/bin/java.exe"
 $env:UB_LOCAL_SIGN = $null
 try {
-    Copy-Item -LiteralPath $source -Destination "$work/assets/underbough.bin"
     Invoke-SdkTool "$bt/aapt2.exe" compile --dir "$here/res" -o "$work/resources.zip"
-    Invoke-SdkTool "$bt/aapt2.exe" link -I $platform --manifest "$here/AndroidManifest.xml" -A "$work/assets" --java "$work/gen" -0 bin -o "$work/raw.apk" "$work/resources.zip"
+    Invoke-SdkTool "$bt/aapt2.exe" link -I $platform --manifest "$here/AndroidManifest.xml" --java "$work/gen" -o "$work/raw.apk" "$work/resources.zip"
     $javaFiles = Get-ChildItem -LiteralPath "$here/src","$work/gen" -Filter '*.java' -Recurse -File | Select-Object -ExpandProperty FullName
     Invoke-SdkTool "$Jdk/bin/javac.exe" -encoding UTF-8 --release 8 -classpath $platform -d "$work/classes" @javaFiles
     [IO.Compression.ZipFile]::CreateFromDirectory("$work/classes", "$work/classes.jar")
@@ -64,6 +88,12 @@ try {
     $zip = [IO.Compression.ZipFile]::Open("$work/raw.apk", [IO.Compression.ZipArchiveMode]::Update)
     try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$work/dex/classes.dex", "classes.dex", [IO.Compression.CompressionLevel]::NoCompression)
+        # Use the exact slash-delimited AssetManager names on Windows too.
+        foreach ($asset in ($assetHashes.Keys | Sort-Object)) {
+            $level = if ($asset -eq 'underbough.bin') { [IO.Compression.CompressionLevel]::Optimal }
+                     else { [IO.Compression.CompressionLevel]::NoCompression }
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$client/$asset", "assets/$asset", $level)
+        }
     } finally { $zip.Dispose() }
     Invoke-SdkTool "$bt/zipalign.exe" -f -P 16 4 "$work/raw.apk" "$work/aligned.apk"
 
@@ -95,16 +125,22 @@ try {
     Invoke-SdkTool "$bt/zipalign.exe" -c -P 16 4 "$work/signed.apk"
     $zip = [IO.Compression.ZipFile]::OpenRead("$work/signed.apk")
     try {
-        $entry = $zip.GetEntry('assets/underbough.bin')
-        $stream = $entry.Open()
-        try {
-            $inside = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
-        } finally { $stream.Dispose() }
-        if ($inside -ne $bundleHash) { throw 'Packaged game differs from source' }
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.FullName.StartsWith('assets/', [StringComparison]::Ordinal)) { continue }
+            $asset = $entry.FullName.Substring('assets/'.Length)
+            if (!$assetHashes.ContainsKey($asset)) { throw "Unexpected or duplicate packaged asset $asset" }
+            $stream = $entry.Open()
+            try {
+                $inside = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+            } finally { $stream.Dispose() }
+            if ($inside -cne $assetHashes[$asset]) { throw "Packaged asset differs from source $asset" }
+            [void]$assetHashes.Remove($asset)
+        }
+        if ($assetHashes.Count) { throw "Missing packaged assets $($assetHashes.Keys -join ', ')" }
         if ($zip.Entries.FullName -match '\.(jks|p12|dpapi|keystore)$') { throw 'Unexpected signing files' }
         if ($null -eq $zip.GetEntry('classes.dex')) { throw 'Application code missing' }
     } finally { $zip.Dispose() }
-    Write-Output "Verified game SHA256 $inside"
+    Write-Output "Verified game SHA256 $bundleHash"
     [IO.File]::Move("$work/signed.apk",$out,$true)
     Get-FileHash -LiteralPath $out -Algorithm SHA256 | Format-List
 } finally {

@@ -32,10 +32,12 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Serve the bundled game on a stable, local WebView origin for saved progress. */
 public final class MainActivity extends Activity {
     private static final String START = "https://underbough.invalid/";
+    private static final Pattern MEDIA = Pattern.compile(Pattern.quote(START) + "media/[0-9a-f]{32}\\.(?:webp|jpg|mp3)");
     private static final int FOREST = Color.rgb(16, 31, 27);
     private FrameLayout stage;
     private WebView game;
@@ -98,7 +100,8 @@ public final class MainActivity extends Activity {
 
     private final class GameClient extends WebViewClient {
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            if (request.isForMainFrame() && START.equals(request.getUrl().toString())
+            String url = request.getUrl().toString();
+            if (request.isForMainFrame() && START.equals(url)
                     && "GET".equals(request.getMethod())) {
                 try {
                     Map<String, String> headers = new HashMap<>();
@@ -106,9 +109,9 @@ public final class MainActivity extends Activity {
                     headers.put("X-Content-Type-Options", "nosniff");
                     headers.put("Content-Security-Policy", "default-src 'none'; "
                             + "script-src 'unsafe-inline' 'wasm-unsafe-eval' 'unsafe-eval' blob:; "
-                            + "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; "
+                            + "style-src 'unsafe-inline'; img-src data: blob: " + START + "media/; font-src data:; "
                             + "media-src data: blob:; worker-src blob:; "
-                            + "connect-src data: blob:; "
+                            + "connect-src data: blob: " + START + "media/; "
                             + "base-uri 'none'; form-action 'none'");
                     return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers,
                             getAssets().open("underbough.bin", AssetManager.ACCESS_STREAMING));
@@ -116,6 +119,18 @@ public final class MainActivity extends Activity {
                     view.post(() -> {
                         if (game == view) showRecovery("The game data could not be opened. Please reinstall Underbough.");
                     });
+                }
+            }
+            if (!request.isForMainFrame() && "GET".equals(request.getMethod()) && MEDIA.matcher(url).matches()) {
+                String mime = url.endsWith(".mp3") ? "audio/mpeg"
+                        : url.endsWith(".jpg") ? "image/jpeg" : "image/webp";
+                try {
+                    return new WebResourceResponse(mime, null, 200, "OK",
+                            Collections.singletonMap("X-Content-Type-Options", "nosniff"),
+                            getAssets().open(url.substring(START.length()), AssetManager.ACCESS_STREAMING));
+                } catch (IOException missing) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+                            Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
                 }
             }
             // Never proxy multiplayer requests or fetch a replacement game.

@@ -644,7 +644,7 @@ const ULandforms=(()=>{
       if(id===13)reeflats(mesh,index,seed);
     }
     const block=Math.floor(index/4);
-    // The existing Blender arch owns its cell. Give the sponge garden its
+    // The existing limestone arch owns its cell. Give the sponge garden its
     // own space, with a different rhythm from the sculpted reef windows.
     const slot=id===13?3:marker(block,seed);
     if(index%4!==slot)return;

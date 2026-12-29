@@ -31,8 +31,8 @@ function routeFor(seed,id){
  return route;
 }
 const maximum=[0,0,0],members=new Set(),archLods=[0,0,0],calls=[];
-const emit=ubBlenderProp;
-globalThis.ubBlenderProp=(m,key,lod,...transform)=>{
+const emit=ubSculptProp;
+globalThis.ubSculptProp=(m,key,lod,...transform)=>{
  const n=emit(m,key,lod,...transform);
  if(key==='reefArch'&&n){archLods[lod]++;calls.push({lod,transform});}
  return n;
@@ -71,12 +71,12 @@ for(const seed of [1,137,70311,63022,140027])for(let i=0;i<12;i++){
   check.notDeepEqual(before,different);
  }
 }
-globalThis.ubBlenderProp=emit;
+globalThis.ubSculptProp=emit;
 check.equal(archLods[2],15);check(archLods.every(n=>n>0));
 check(members.has(27)&&members.has(28));check.deepEqual([...members].sort(),[27,28]);
-// Simulate the original four-prop pack and check the fallback mound.
+// Disable the arch recipe and check the fallback mound.
 withRoute(routeFor(137,13),()=>{
- const parts=UNDERBOUGH_BLENDER_PROPS.parts,arch=parts.reefArch;
+ const parts=UNDERBOUGH_SCULPT_PROPS.parts,arch=parts.reefArch;
  const proxy=()=>{const m=new UMesh();u27Render('far',m,1,137,13);return m;};
  const featured=proxy();
  delete parts.reefArch;

@@ -93,10 +93,27 @@ class SpatialCourse {
       for(const h of group.values())h.readyClock=settled;
     }
   }
-  prepareLower(drop){
+  prepareLower(drop,approach=0){
+    // Only the three rows below the mouth can be seen from above.
+    // If a concurrent unlock delayed a worker, keep the same preview
+    // while it finishes the full valley. Never wait once near the lip.
+    const wait=approach>43&&this.staging?.pendingRamp?.(drop);
     if(this.lower?.route.seed!==drop.lower.seed){
       this.disposeLayer(this.lower);
-      this.lower=this.staging?.takeRamp(drop)??this.newLayer(drop.lower,drop.below);
+      if(wait){
+        const entry=this.lower=this.newLayer(drop.lower,drop.below);
+        entry.waitingRamp=true;
+        refreshContacts(drop.lower,8);
+        withRoute(drop.lower,()=>{
+          for(let i=-1;i<=1;i++){this.addSurface(entry,i);this.prepareDetail(entry,i,true)}
+        });
+      }else this.lower=this.staging?.takeRamp(drop)??this.newLayer(drop.lower,drop.below);
+    }
+    if(this.lower.waitingRamp){
+      if(wait)return;
+      const ready=this.staging?.takeRamp(drop);
+      if(ready){this.disposeLayer(this.lower);this.lower=ready}
+      else this.lower.waitingRamp=false;
     }
     // Warm a full view from the catch ramp before the camera settles below.
     this.streamAround(this.lower,8,true,Math.hypot(drop.velocity[0],drop.velocity[2]));
@@ -198,6 +215,7 @@ class SpatialCourse {
   }
   discardBiomeRepair(layer){
     if(!layer.biomeRepair)return;
+    this.staging?.cancelRepair?.(layer);
     this.disposeLayer(layer.biomeRepair.next);
     layer.biomeRepair=null;
   }
@@ -294,11 +312,15 @@ class SpatialCourse {
     }
   }
   prepareAhead(layer,z,travel){
-    this.staging?.ahead(layer,z);
     const cell=Math.floor(z/SCENE_CHUNK),section=Math.floor(z/VALLEY_SECTION);
     const limit=layer.route.limit??Infinity,needValley=(section+1)*VALLEY_SECTION<=limit;
     if((cell+1)*SCENE_CHUNK>limit)return;
     const base=UBRender.corridor(this),v=layer.view||base;
+    // Leave five local detail steps and the crossing frame in reserve.
+    // Near the deadline consume ready work or start locally at once.
+    const next=layer.detailFront+1,slack=(next-base.detail)*SCENE_CHUNK-z>6*travel;
+    this.staging?.ahead(layer,z,slack);
+    const pending=slack&&!layer.prepared&&this.staging?.pendingDetail(layer,next);
     const ground=cell+v.ground,near=cell+v.detail,far=cell+v.far,vale=section+v.valley;
     const growing=layer.groundFront<ground||layer.detailFront<near||layer.farFront<far||
       (needValley&&layer.valleyFront<vale);
@@ -314,7 +336,7 @@ class SpatialCourse {
         // consume a minimum reserve. Prioritise that over optional distance.
         const extend=layer.groundFront<ground;
         const g=extend?layer.groundFront-base.ground:Infinity;
-        const d=(layer.detailFront<near||!layer.prepared?.ready)&&layer.cells.has(layer.detailFront+1)?
+        const d=!pending&&(layer.detailFront<near||!layer.prepared?.ready)&&layer.cells.has(layer.detailFront+1)?
           layer.detailFront-base.detail:Infinity;
         const f=layer.farFront<far||!layer.nextFar?.ready?layer.farFront-base.far:Infinity;
         const r=needValley&&(layer.valleyFront<vale||!layer.nextValley?.ready)?
@@ -349,7 +371,7 @@ class SpatialCourse {
       }
     });
   }
-  prepareBiomeRevision(layer){
+  prepareBiomeRevision(layer,z=0){
     const route=layer.route,plan=route.biome;
     if(!plan)return false;
     if(layer.bioRev!==plan.rev){
@@ -364,9 +386,19 @@ class SpatialCourse {
           if(last.get(i)!==stamp)todo.push({kind,i});
         }
       }
-      if(todo.length)layer.biomeRepair={todo,next:this.newLayer(route,layer.offset)};
+      if(todo.length||route.expedition&&this.staging){
+        const p=layer.biomeRepair={todo,next:this.newLayer(route,layer.offset)};
+        this.staging?.beginRepair?.(layer,p,z);
+      }
     }
     const p=layer.biomeRepair;if(!p)return false;
+    if(p.job){
+      if(this.staging?.pendingRepair(layer,z))return false;
+      const ready=this.staging?.takeRepair(layer);
+      if(ready){p.next=ready;p.todo.length=0}
+      else this.staging?.cancelRepair(layer);
+      p.job=null;p.holds=null;
+    }
     // At speed even the high-detail ground may already cross an upcoming
     // unlock. Keep the existing surface, trees and shadows in service until
     // all changed rows agree on the new banks. Reuse normal cell builders.
@@ -398,6 +430,11 @@ class SpatialCourse {
       }
     }
     layer.shadeRevision=(layer.shadeRevision||0)+1;
+    for(const [k,e] of next.landmarks||[]){
+      const cache=layer.landmarks??=new Map(),old=cache.get(k);
+      cache.set(k,e);
+      if(old)next.landmarks.set(k,old);else next.landmarks.delete(k);
+    }
     this.discardBiomeRepair(layer);return false;
   }
   // Prepare the next scenery section in the gaps between terrain uploads.
@@ -423,7 +460,7 @@ class SpatialCourse {
       else uForestChunk(mesh,i,route.seed,groundShade,crowns);
     }
     yield;
-    // Reserve the existing ecology allowance (including Blender props)
+    // Reserve the existing ecology allowance (including reef and desert props)
     // before any optional trail litter is added.
     if(forest&&(route.biome||route.trailheadArt)&&typeof u27Render==='function')u27Render('near',mesh,i,route.seed,id,groundShade,crowns);
     yield;
@@ -496,12 +533,13 @@ class SpatialCourse {
     UBRender.lookahead(layer,base,z,pending?0:speed,this.sceneClock??0);
     const token=[current,section,pending,layer.route.biome?.rev??0].join(':');
     this.trimCells(layer,z,first,last,pending,layer.last!==token);
-    if(layer.last===token)return;
+    if(layer.last===token&&(!layer.biomeRepair?.job||this.staging?.pendingRepair(layer,z)))return;
     const route=layer.route;
+    if(!pending&&this.staging&&typeof UWild!=='undefined')UWild.warm(this,route,z);
     refreshContacts(route,z);
-    if(route.expedition)USites.prepare(this,layer,z);
     withRoute(route,()=>{
-      let unfinished=this.prepareBiomeRevision(layer);
+      let unfinished=this.prepareBiomeRevision(layer,z);
+      if(route.expedition)USites.prepare(this,layer,z);
       // Prime the visible approach on a cold start, then pace incremental uploads.
       const cold=layer.cells.size===0;
       let wroteTerrain=false;
@@ -889,7 +927,7 @@ class SpatialCourse {
     if(!flight&&drop)this.prepareLower(drop);
     else if(!flight){
       this.updateCamera(s,dt);this.streamAround(layer,s.z,false,menu?0:s.speed);
-      if(preview)this.prepareLower(preview);else if(this.lower)this.discardLower();
+      if(preview)this.prepareLower(preview,preview.mouth.z-s.z);else if(this.lower)this.discardLower();
     }
     const light=weather??trailAtmosphere(0,distance,layer.route.seed,false,menu,this.reducedMotion);
     const ocean=light.marine?.[0]??0;
@@ -1004,7 +1042,7 @@ class SpatialCourse {
     if(showBall)device.draw(this.ball,{offset:camera.ball,rotation:roll,sphere:BALL_RADIUS,
       tint:fx&&!device.renderPass?fx.ink.slice(0,3).map(a=>bm(1,a,fx.dirt*.21)):undefined});
     device.end();
-    if(!flight&&!menu&&!drop&&(!preview||this.lower?.last)&&dt>0&&layer.last&&previous===layer.last)
+    if(!flight&&!menu&&!drop&&(!preview||this.lower?.last||this.lower?.waitingRamp)&&dt>0&&layer.last&&previous===layer.last)
       this.prepareAhead(layer,s.z,s.speed*dt);
     this.lastCamera=camera;
   }

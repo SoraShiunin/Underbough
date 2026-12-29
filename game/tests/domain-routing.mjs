@@ -11,6 +11,9 @@ for(const origin of ['https://games.example','http://127.0.0.1:8787']){
   let reads=0;
   const env={ASSETS:{async fetch(req){
     reads++;
+    const path=new URL(req.url).pathname;
+    if(/^\/media\/[0-9a-f]{32}\.(?:webp|jpg|mp3)$/.test(path))
+      return new Response(readFileSync(new URL(path.slice(1),root)));
     assert.equal(req.url,origin+'/underbough.bin');
     return new Response(req.method==='HEAD'?null:body,{headers:{'Content-Type':'application/octet-stream'}});
   }}};
@@ -27,5 +30,14 @@ for(const origin of ['https://games.example','http://127.0.0.1:8787']){
   assert.equal(head.status,200);
   assert.equal(head.body,null);
   assert.equal(reads,2);
+  const assets=[...new Set(body.toString('utf8').match(/\/media\/[0-9a-f]{32}\.(?:webp|jpg|mp3)/g))];
+  assert.ok(assets.length);
+  for(const path of assets){
+    const res=await request(path);
+    assert.match(res.headers.get('Cache-Control'),/immutable/);
+    const bytes=await res.arrayBuffer();
+    const hex=Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex');
+    assert.equal(hex.slice(0,32),path.split('/').pop().split('.')[0]);
+  }
 }
 console.log('Verified local and custom origins, room routing and client query handling.');

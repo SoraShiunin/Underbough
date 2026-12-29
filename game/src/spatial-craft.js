@@ -13,27 +13,10 @@ const UBForm=(()=>{
     const c=C(yaw)*size,s=S(yaw)*size;
     return (x,y,z)=>offset(p,x*c-z*s,y*size,x*s+z*c);
   };
-  // Decode each small Blender specimen once. Its origin is the attachment
-  // point. Emit into its parent's existing buffer, with no new draw call.
-  const specimens=new Map();
-  function specimen(key){
-    if(specimens.has(key))return specimens.get(key);
-    const [count,bytes]=U_FIELD_DETAILS[key];
-    const raw=Uint8Array.fromBase64?Uint8Array.fromBase64(bytes):Uint8Array.from(atob(bytes),c=>c.charCodeAt(0));
-    const view=new DataView(raw.buffer,raw.byteOffset,raw.byteLength);
-    const verts=[],colors=[],faces=[];
-    for(let i=0;i<count*12;i+=12){
-      verts.push([view.getInt16(i,true)/8192,view.getInt16(i+2,true)/8192,view.getInt16(i+4,true)/8192,
-        view.getInt8(i+6)/127,view.getInt8(i+7)/127,view.getInt8(i+8)/127]);
-      colors.push([raw[i+9]/255,raw[i+10]/255,raw[i+11]/255]);
-    }
-    for(let i=count*12;i<raw.length;i+=2)faces.push(view.getUint16(i,true));
-    const model={verts,colors,faces};
-    specimens.set(key,model);return model;
-  }
+  // Attach a shared field specimen directly to the parent's draw buffer.
   function mount(m,key,root,size,yaw,mat,tone=null,limit=Infinity){
-    if(typeof U_FIELD_DETAILS==='undefined'||!U_FIELD_DETAILS[key])return false;
-    const {verts,colors,faces}=specimen(key);
+    if(typeof U_FIELD_DETAILS==='undefined'||!Object.hasOwn(U_FIELD_DETAILS,key))return false;
+    const {verts,colors,faces}=U_FIELD_DETAILS[key]();
     if(m.triangles+faces.length/3>limit)return false;
     const c=C(yaw),s=S(yaw),f=axes(root,yaw,size);
     const softness=key==='sponge'||key==='cap'?.78:key==='catkin'?.62:key==='talus'?.24:0;

@@ -49,7 +49,7 @@ const Files=(()=>{
     if(key.endsWith('.mp3'))return 'Sound files';
     if(key.startsWith('assets/'))return 'Artwork';
     if(/render|shader|sky|gpu|webgl/.test(key))return 'Rendering';
-    if(/spatial|habit|biome|blender/.test(key))return 'Scenery';
+    if(/spatial|habit|biome|sculpt/.test(key))return 'Scenery';
     return 'Game source';
   }
   function title(key){
@@ -73,7 +73,6 @@ const Files=(()=>{
     if(k.endsWith('.blood'))return message('Save changes and run python -B tools/workshop.py blood build to apply them.',true);
     if(k.startsWith('worker/'))return message('Server code. Offline preview runs the browser client only.',true);
     if(k===scenePath)return message('Use Scenes for visual edits. Raw changes must retain the scene schema.');
-    if(k.includes('-pack.js'))return message('Packed model data. A later Blender bake can replace manual edits.',true);
     if(k.startsWith('assets/foley/'))return message('Shared recording. Replacing it changes every material that uses it. Up to 2 seconds.');
     if(k.endsWith('.wasm'))return message('Use the compiled module from the matching physics source.',true);
     message(selected.preview?'Local only. Preview game includes unsaved client changes.':'Source only.');

@@ -39,10 +39,9 @@ PASSAGE_IMAGE = "redwood-passage-bark.webp"
 PASSAGE_SLATE = "redwood-wet-slate.webp"
 PASSAGE_SOUND = "redwood-passage-creak"
 PASSAGE_DIR = "hollow-passage"
-PASSAGE_CAPS = {"root": 360, "flowerA": 112, "flowerB": 112, "prop": 96}
 MODULES = (
-    "landscapes.js", "journey-data.js", "brig-pack.js", "field-details.js",
-    "blender-prop-pack.js", "spatial-blender-props.js", "habitat-pack.js",
+    "landscapes.js", "journey-data.js", "sculpt.js", "sculpt-brig.js", "field-details.js",
+    "sculpt-props.js", "spatial-sculpt-props.js", "sculpt-trees.js", "sculpt-strata.js",
     "spatial-world-shaders.js", "webgl.js", "spatial-gpu.js", "spatial-light.js", "spatial-sky-quality.js",
     "images.js", "habitat-audio.js", "sound.js", "route.js", "biomes.js", "weather.js", "biome-worlds.js", "biome-stamps.js", "spatial-renderer.js", "spatial-surface.js", "spatial-trail.js", "hollow-shaft.js",
     "spatial-forest.js", "spatial-biomes-geology.js", "spatial-biomes-foliage.js", "spatial-biomes.js", "spatial-props.js", "ball-craft.js", "spatial-hero.js", "spatial-landscape.js", "spatial-water.js", "spatial-v27.js", "spatial-v27-alder.js", "spatial-v27-bamboo.js", "spatial-v27-birch.js", "spatial-v27-fern.js", "spatial-v27-granite.js", "spatial-v27-heather.js", "spatial-v27-maple.js", "spatial-v27-ochre.js", "spatial-v27-redwood.js", "spatial-v27-silver.js", "spatial-biome-expansion.js", "spatial-biome-underwater.js", "spatial-biome-deserts.js", "spatial-v27-snowline.js", "spatial-hollow-passage.js",
@@ -52,14 +51,15 @@ MODULES = (
 # The optional scenery worker borrows these inline scripts in their normal
 # order. Keep textures, recordings, UI, network code and GPU setup out of it.
 STAGING = {
-    "landscapes.js", "journey-data.js", "brig-pack.js", "field-details.js",
-    "blender-prop-pack.js", "spatial-blender-props.js", "route.js", "biomes.js",
+    "landscapes.js", "journey-data.js", "sculpt.js", "sculpt-brig.js", "field-details.js",
+    "sculpt-props.js", "spatial-sculpt-props.js", "route.js", "biomes.js",
     "weather.js", "biome-worlds.js", "spatial-renderer.js", "spatial-surface.js",
     "spatial-trail.js", "hollow-shaft.js", "spatial-forest.js", "spatial-biomes-geology.js",
     "spatial-biomes-foliage.js", "spatial-biomes.js", "spatial-props.js", "spatial-landscape.js",
     "spatial-water.js", "spatial-hollow-passage.js", "spatial-craft.js", "journey-road.js",
     "journey-sites.js", "spatial-obstacles.js", "spatial-contacts.js", "spatial-landmarks.js",
     "spatial-understory.js", "spatial-course.js", "spatial-staging.js", "journey-visibility.js",
+    "sculpt-trees.js", "sculpt-strata.js", "spatial-habitats.js",
 }
 INSERTION_POINT = "<!-- FOREST_MODULES -->"
 
@@ -244,39 +244,6 @@ def embed_sounds() -> str:
     return json.dumps(sounds, separators=(",", ":"))
 
 
-def embed_passage_meshes() -> str:
-    path = ASSETS / PASSAGE_DIR / "mesh-pack.json"
-    if not path.is_file():
-        return "null"
-    payload = read_bytes(path)
-    if len(payload) > 100_000:
-        raise ValueError("Redwood passage meshes exceed the 100 KB source budget")
-    data = json.loads(payload)
-    if not isinstance(data, dict) or set(data) != {"schema", "parts"} or data["schema"] != 1:
-        raise ValueError("Expected Redwood passage mesh schema 1")
-    parts = data["parts"]
-    if not isinstance(parts, dict) or not parts or set(parts) - PASSAGE_CAPS.keys():
-        raise ValueError("Unexpected Redwood passage art part")
-    limits = ((-.501, .501), (-.001, 1.001), (-.501, .501), (-12, 12), (-12, 12))
-    for key, model in parts.items():
-        if not isinstance(model, dict) or set(model) != {"v", "f"}:
-            raise ValueError(f"{key}: expected vertices and triangle indices")
-        v, f = model["v"], model["f"]
-        if not isinstance(v, list) or not isinstance(f, list) or not(3 <= len(v) <= 3 * PASSAGE_CAPS[key] and 1 <= len(f) <= PASSAGE_CAPS[key]):
-            raise ValueError(f"{key}: triangle or vertex budget exceeded")
-        for point in v:
-            if not isinstance(point, list) or len(point) != 5 or any(
-                type(q) not in (float, int) or not a <= q <= b for q, (a, b) in zip(point, limits)
-            ):
-                raise ValueError(f"{key}: positions or UV are not finite, normalized data")
-        for cell in f:
-            if not isinstance(cell, list) or len(cell) != 6 or any(type(q) is not int for q in cell) or len(set(cell[:3])) != 3 or any(
-                q < 0 or q >= len(v) for q in cell[:3]
-            ) or any(q < 0 or q > 255 for q in cell[3:]):
-                raise ValueError(f"{key}: invalid triangle/color data")
-    return json.dumps(data, separators=(",", ":"), allow_nan=False)
-
-
 def render_page(compile_engine: bool = False, preview_script: str = "", *, drafts=None) -> str:
     if compile_engine and drafts:
         raise ValueError("A draft preview cannot compile gameplay")
@@ -357,7 +324,7 @@ def _assemble(compile_engine: bool, preview_script: str) -> str:
     if template.count(INSERTION_POINT) != 1:
         raise ValueError("The HTML template needs exactly one module insertion point")
     wasm_data = base64.b64encode(wasm).decode("ascii")
-    scripts = [f"<script>const UNDERBOUGH_WASM='{wasm_data}';\nglobalThis.UNDERBOUGH_ASSETS={embed_images()};\nglobalThis.UNDERBOUGH_SOUND={embed_sounds()};\nglobalThis.UNDERBOUGH_FOLEY={embed_foley()};\nglobalThis.UNDERBOUGH_PASSAGE={embed_passage_meshes()};</script>"]
+    scripts = [f"<script>const UNDERBOUGH_WASM='{wasm_data}';\nglobalThis.UNDERBOUGH_ASSETS={embed_images()};\nglobalThis.UNDERBOUGH_SOUND={embed_sounds()};\nglobalThis.UNDERBOUGH_FOLEY={embed_foley()};\n</script>"]
     bridge = read_text(SRC / "blood.js")
     if "</script" in bridge.lower():
         raise ValueError("Invalid Blood host script")

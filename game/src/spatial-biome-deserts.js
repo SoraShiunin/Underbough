@@ -251,8 +251,8 @@ function uDesertRidge(z,x,seed,id,shore){
     const wrap=q=>({tri(a,b,c,mat,ca,cb,cc){
       q.tri(fit(a),fit(b),fit(c),mat,ca,cb,cc);
     }});
-    if(typeof ubBlenderProp==='function'&&u27Object(m,room,q=>{
-      if(!ubBlenderProp(wrap(q),'sandstone',mode==='near'?2:1,b,az,w,h,l))
+    if(typeof ubSculptProp==='function'&&u27Object(m,room,q=>{
+      if(!ubSculptProp(wrap(q),'sandstone',mode==='near'?2:1,b,az,w,h,l))
         block(q,b,w*.5,l*.5,h,az,key,mode,z,x);
     }))return;
     u27Object(m,room,q=>block(q,b,w*.5,l*.5,h,az,key,mode,z,x));
@@ -294,7 +294,7 @@ function uDesertRidge(z,x,seed,id,shore){
   }
   function cactus(m,p,h,w,a,key,mode,room){
     u27Object(m,room,q=>{
-      if(typeof ubBlenderProp==='function'&&ubBlenderProp(q,'cactus',mode==='near'?2:1,p,a,w,h,w*.66))return;
+      if(typeof ubSculptProp==='function'&&ubSculptProp(q,'cactus',mode==='near'?2:1,p,a,w,h,w*.66))return;
       const col=[.278,.401,.273],r=stream(key),x=Math.cos(a)*w,z=Math.sin(a)*w;
       const emit=(points,rs,n)=>{
         const vertex=(p,tr,ang)=>[...shift(p,Math.cos(ang)*tr,0,Math.sin(ang)*tr),ang/TAU,p[1],Math.cos(ang),0,Math.sin(ang)];

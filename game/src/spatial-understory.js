@@ -599,7 +599,7 @@ const UUnderstory=(()=>{
         g.band(outer,inner,28,tint(color,1.13),[1,.76,.45]);
         g.cap(mix(top,root,.47),inner,28,tint(color,.31),true,[.071,.041,.092]);
       }
-      if(j===0)ubBlenderProp(m,'seaFan',m.small?0:1,offset(p,0,.44*h),.7,1.11*w,1.91*w,.58*w,28);
+      if(j===0)ubSculptProp(m,'seaFan',m.small?0:1,offset(p,0,.44*h),.7,1.11*w,1.91*w,.58*w,28);
     }
   }
   // Young trees, bracken and thorn cover between the tall trunks. The

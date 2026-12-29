@@ -1,26 +1,27 @@
 // The split hull, a coral cathedral and the ribs of a long-dead leviathan.
 function uSitesreef({v,side,g,P,G,h,far,mid}){
-  const {C,S,tau,offset,mix,tint,coral,shell}=UBForm,m=g.m,c=uPigment;
+  const {S,offset,coral,shell}=UBForm,m=g.m,c=uPigment;
   const chalk=c('bfc4a5'),umber=c('6e7c68'),jade=c('27857c'),ochre=c('e8a654'),rose=c('d66352');
   if(!v){
     const lod=far?0:mid?1:2;
-    const [n,src]=U_BRIG[lod];
-    const raw=atob(src),bytes=Uint8Array.from(raw,x=>x.charCodeAt(0)),d=new DataView(bytes.buffer);
-    const points=[],colors=[],type=[];
-    for(let i=0;i<n;i++){
-      const b=i*10,x=d.getInt16(b,true)/640,y=d.getInt16(b+2,true)/640,z=d.getInt16(b+4,true)/640;
-      const p=P(x,y,z);
-      if(y<-1)p[1]=Math.min(p[1],G(x,z,-.75)[1]);
-      points.push(p);colors.push([bytes[b+6]/255,bytes[b+7]/255,bytes[b+8]/255]);type.push(bytes[b+9]?7.04:1.32);
-    }
-    for(let i=n*10;i<bytes.length;i+=6){
-      const a=d.getUint16(i,true),b=d.getUint16(i+2,true),j=d.getUint16(i+4,true);
-      m.tri(points[a],points[b],points[j],type[a],colors[a],colors[b],colors[j]);
+    // Fit each unique point to the trail once. Keep the cached shape local
+    // so two wrecks on different banks cannot move each other's supports.
+    const points=[];
+    for(const {points:local,colors,faces,material} of UBrig.shape(lod)){
+      for(let i=0;i<local.length;i++){
+        const [x,y,z]=local[i],p=P(x,y,z);
+        if(y<-1)p[1]=Math.min(p[1],G(x,z,-.75)[1]);
+        points[i]=p;
+      }
+      for(let i=0;i<faces.length;i+=3){
+        const a=faces[i],b=faces[i+1],j=faces[i+2];
+        m.tri(points[a],points[b],points[j],material,colors[a],colors[b],colors[j]);
+      }
     }
     if(!far)for(const s of [-1,1])for(let i=0;i<5;i++){
       // Match the third-highest plank and a rib at this exact station.
-      const z=-14+(i*3+1)*27/14,t=z/15.5,f=.77;
-      const p=P(s*(7.52+1.23*(1-t*t)+1.85*f),-3.85+(8.95+3.45*t*t+s*.49+.45*S(z*.56))*f,z);
+      const z=-14+(i*3+1)*27/14;
+      const p=P(...UBrig.hull(s,z,.77));
       g.sweep([p,offset(p,-.77*s,.29,-.18)],[.46,.21],jade,28,5,jade);
       g.rosette(p,1.44,.81,i%2?jade:rose,i%2?ochre:chalk,9,27);
     }

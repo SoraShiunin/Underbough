@@ -34,7 +34,7 @@ Painted Badlands and Ochre Gorge share the seeded erosion profile in `src/spatia
 
 - `src/biome-worlds.js` defines the pigments, climate and local labels. Keep the existing biome order. Field transitions follow the route's blend interval.
 - `src/spatial-craft.js` contains sweep, loft, frond, shell and coral geometry. `src/spatial-contacts.js` binds it to the four existing collision types. `src/spatial-obstacles.js` generates each specimen in its existing terrain cell. The [Workshop](WORKSHOP.md) edits the material, outline family, accents and cue for each contact in `src/landscapes.js`. Place small props against `uDetailTread` and use the same lip stations as the opening for the first wall ring.
-- `src/spatial-landmarks.js` uses bank triangles for feet and roots. Both views use a common layout seed. Extra detail draws from a separate random stream. The reef uses the packed Blender limestone arch alongside procedural kelp, fish and coral in `src/spatial-biome-underwater.js`.
+- `src/spatial-landmarks.js` uses bank triangles for feet and roots. Both views use a common layout seed. Extra detail draws from a separate random stream. The reef uses the generated limestone arch alongside procedural kelp, fish and coral in `src/spatial-biome-underwater.js`.
 - `src/spatial-effects.js` handles local weather, visitors, contact debris and emissive light positions. The route and physics generators have their own random streams. `src/habitat-audio.js` creates short material cues on the existing audio bus.
 - `src/spatial-world-shaders.js` supplies shared motion for the shadow and colour passes. It also supplies local terrain grain, material responses and depth-based light scattering. `src/spatial-sky-quality.js` draws the sky and submerged surface. `src/spatial-light.js` handles highlights, shadows and light reflected from the terrain.
 - `engine/draws.blood` schedules the WebGL2 passes through `src/spatial-gpu.js`. On supported fine-pointer devices the existing post-processing path also extracts bright areas and blurs them at one sixth of the frame width and height. Coarse pointers skip this allocation. The standard WebGL and software paths use the same geometry, weather palette and moving light, with simpler shading.
@@ -48,4 +48,4 @@ Reduced motion suppresses the particle fields, impact debris and wing or blade m
 
 ## Build
 
-Run `python build-multi.py` from the source directory. The offline client is `dist/client/index.html`. One embedded Blood module supplies both gameplay and the render graph. Blender is only needed to change packed models, as described in [BLENDER-PROPS.md](BLENDER-PROPS.md).
+Run `python build-multi.py` from the source directory. The offline client is `dist/client/index.html`. One embedded Blood module supplies both gameplay and the render graph. Edit geometry directly as described in [Scenery](SCENERY.md).

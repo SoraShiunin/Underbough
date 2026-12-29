@@ -251,7 +251,7 @@
   uniform sampler2D wood,bark,floorMap,patina,foliage,canopyMap,fallenLeaves,groveMap;
   #ifdef UB_QUALITY
   ${globalThis.ubLightQuality||''}
-  #if defined(UB_HOME) && UB_HOME == 16
+  #if (defined(UB_HOME) && UB_HOME == 16) || (defined(UB_NEXT) && UB_NEXT == 16)
     ${globalThis.ubWatershed||''}
   #endif
   #endif
@@ -910,7 +910,7 @@
       float cover=texture2D(reflectionSky,R.xz*(.327/(.375+max(.0,R.y)))*cloudDeck.z+cloudDeck.xy).r-cloudDeck.w;
       vec3 over=mix(poolHorizon,poolZenith,smoothstep(.03,.81,R.y));
       over=mix(over,poolHorizon,smoothstep(.41,.78,cover)*.67);
-      #if defined(UB_HOME) && UB_HOME == 16
+      #if (defined(UB_HOME) && UB_HOME == 16) || (defined(UB_NEXT) && UB_NEXT == 16)
         // Reflect the same rim as the sky in the brine. A wet salt film
         // only needs this direction lookup, not a reflected scene pass.
         if(salar.z>.99&&mat==31.){
@@ -1144,6 +1144,14 @@
     const c=values[(ix%cells)+((iy+1)%cells)*cells],d=values[((ix+1)%cells)+((iy+1)%cells)*cells];
     return (a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v;
   }
+  const spraySheets=['spatial-foliage.webp','spray-meadows.webp','spray-canopy.webp','spray-shore.webp','spray-fringe.webp'];
+  function detailMaps(images){
+    return {
+      cliffColor:images['cliff_side_diff_1k.jpg'],cliffNormal:images['cliff_side_nor_gl_1k.jpg'],
+      loamMap:images['mud_forest_diff_1k.jpg'],coverMap:images['brown_mud_leaves_01_diff_1k.jpg'],
+      mineralMap:images['dry_ground_rocks_diff_1k.jpg']
+    };
+  }
   function materialSources(images,mode){
     // WebGL2 can repeat and mipmap the original non-power-of-two images.
     // Keep power-of-two staging for the legacy and software samplers.
@@ -1247,11 +1255,7 @@
         at.drawImage(tile,x+16+qx,y+16+qy,480,480);at.restore();
       }
     }
-    sheets.detail={
-      cliffColor:images['cliff_side_diff_1k.jpg'],cliffNormal:images['cliff_side_nor_gl_1k.jpg'],
-      loamMap:images['mud_forest_diff_1k.jpg'],coverMap:images['brown_mud_leaves_01_diff_1k.jpg'],
-      mineralMap:images['dry_ground_rocks_diff_1k.jpg']
-    };
+    sheets.detail=detailMaps(images);
     // Only the atlas is needed for context restoration. Drop the CPU
     // tiles and ceramic source after creating the WebGL atlas.
     sheets.length=7;sheets[3]=atlas;
@@ -1260,8 +1264,7 @@
     // is still available if the GPU falls back during initialization.
     if(direct){
       sheets.ranges=images['horizons.webp'];
-      const sprays=['spatial-foliage.webp','spray-meadows.webp','spray-canopy.webp','spray-shore.webp'].map(k=>images[k]);
-      const fringe=images['spray-fringe.webp'];
+      const sprays=spraySheets.map(k=>images[k]),fringe=sprays.pop();
       if(fringe&&sprays.every(Boolean)){
         const garden=document.createElement('canvas');
         garden.width=1280;garden.height=1920;
@@ -1399,6 +1402,35 @@
       }
       return {gl:null,mode:'software'};
     }
+    // Let the driver compile the opening materials while the browser
+    // decodes the atlas sources. Ownership follows this one graphics context.
+    static prime(graphics,initialBiome,assets,upcoming){
+      if(graphics.primed)return graphics.primed.cancel;
+      if(graphics.mode!=='webgl2'||!assets||!globalThis.UBGPU||!globalThis.UBRenderPass||!globalThis.ubLightQuality)return;
+      const gl=graphics.gl;
+      try{
+        const garden=spraySheets.every(key=>!!assets[key]);
+        const scans=Object.values(detailMaps(assets)).every(Boolean);
+        const pending=UBRenderPass.prime(gl,{VERT,FRAG},initialBiome,garden,scans,upcoming);
+        if(!pending)return;
+        const take=()=>{
+          if(graphics.primed?.take!==take)return;
+          delete graphics.primed;
+          gl.canvas?.removeEventListener?.('webglcontextlost',cancel);
+          return pending;
+        };
+        const cancel=event=>{
+          event?.preventDefault?.(); // Permit restoration if loss precedes the renderer.
+          take()?.api.dispose();
+        };
+        graphics.primed={take,cancel};
+        gl.canvas?.addEventListener?.('webglcontextlost',cancel,{once:true});
+        return cancel;
+      }catch(error){
+        graphics.primed?.cancel();
+        console.warn('Underbough: deferring material setup',error);
+      }
+    }
     constructor(canvas,images={},initialBiome,graphics=UDevice.graphics(canvas)){
       this.initialBiome=initialBiome;
       this.canvas=canvas;this.handles=new Set();this.transparent=[];this.gl=graphics.gl;
@@ -1406,7 +1438,7 @@
       this.mode=graphics.mode;this.bufferWidth=0;this.bufferHeight=0;this.lost=false;
       this.textures=materialSources(images,this.mode);this.cloudData=skyField();
       if(this.gl){
-        this._initRenderer();
+        this._initRenderer(graphics.primed?.take());
         canvas.addEventListener?.('webglcontextlost',event=>{
           event.preventDefault();this.lost=true;
           // A restored context invalidates the old multisample attachments.
@@ -1425,9 +1457,13 @@
       }else this._initCPU();
       if(canvas.dataset&&!this.renderPass)canvas.dataset.pipeline=this.mode;
     }
-    _initRenderer(){
-      if(this.mode==='webgl2'&&globalThis.UBGPU&&globalThis.UBRenderPass&&globalThis.ubLightQuality){
-        try{this.renderPass=new UBRenderPass(this,{VERT,FRAG,SKYV,SKYF:globalThis.ubQualitySky||SKYF})}
+    _initRenderer(primed){
+      const enabled=this.mode==='webgl2'&&globalThis.UBGPU&&globalThis.UBRenderPass&&globalThis.ubLightQuality;
+      if(primed&&(!enabled||primed.api.gl!==this.gl||this.gl.isContextLost())){
+        primed.api.dispose();primed=null;
+      }
+      if(enabled){
+        try{this.renderPass=new UBRenderPass(this,{VERT,FRAG,SKYV,SKYF:globalThis.ubQualitySky||SKYF},primed)}
         catch(error){console.warn('Underbough: using standard WebGL',error)}
       }
       if(!this.renderPass)this._initGL();

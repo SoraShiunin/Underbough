@@ -46,12 +46,12 @@ Pipe a JSON object of dot paths to `journey patch --expect SHA256` for one atomi
 }
 ```
 
-- Region order and the three discovery slots per biome are save identifiers. To reuse an assembly set its `form` to the biome index and `variant` to the local model index. The shape code is in `sites-*.js`. Its frame follows the trail, and `G` places feet on visible ground triangles. The editable brig is baked through the local Blender bridge into `src/brig-pack.js`.
+- Region order and the three discovery slots per biome are save identifiers. To reuse an assembly set its `form` to the biome index and `variant` to the local model index. The shape code is in `sites-*.js`. Its frame follows the trail, and `G` places feet on visible ground triangles. Edit the hull, rigging and reef growth in `src/sculpt-brig.js`.
 - Region fields control the material, wildlife, weather event, handling, course and reward. Global `route`, `camera`, `interaction`, `events`, `render` and `rewards` hold shared parameters. The rider and discovery book only advance during a solo Endless ride. Time Trial and multiplayer retain their existing WebAssembly physics.
 - `audit` loads game geometry with Node and seed 137. It reports both mesh budgets, non-finite vertices, unsupported component groups and bank placement gaps. The float check uses welded faces, terrain heights and overlapping support bounds. Very small pieces produce warnings. A clear result cannot rule out every unsupported part on every random seed. Foliage counts compare the same three far cells per biome with the panel optimization off and on. They measure triangles, not FPS.
 - Geometry changes through `journey patch` and `set` run the audit automatically. Use `audit` directly for changes to model or renderer source. The JSON configuration and all runtime files are also in the existing Workshop catalogue.
-- Run the full audit after changing the Blender board, foliage sockets or distance rules. `habitatMeshes` covers the 21 packed families at all three distances with both texture sets. `maxHabitat` gives the far, middle and near triangle counts after the client adds foliage. `clearingMeshes` checks each region's reserved landmark cells. `maxClearing` gives near and far counts. The audit compares the tall vegetation vertex by vertex across both distances. The small verge plants can fade separately.
-- For a landscape edit, use `journey read src/spatial-understory.js` for reservation planting, `src/spatial-world-shaders.js` for ridge and rock materials, `src/spatial-habitats.js` for placement and socket growth, and `src/sites-*.js` for the individual landmarks. Replace `src/habitat-pack.js` only with a verified bake of the editable habitat scene.
+- Run the full audit after changing the habitat generators, foliage sockets or distance rules. `habitatMeshes` covers the 21 generated families at all three distances with both texture sets. `maxHabitat` gives the far, middle and near triangle counts after the client adds foliage. `clearingMeshes` checks each region's reserved landmark cells. `maxClearing` gives near and far counts. The audit compares the tall vegetation vertex by vertex across both distances. The small verge plants can fade separately.
+- For a landscape edit, use `journey read src/spatial-understory.js` for reservation planting, `src/spatial-world-shaders.js` for ridge and rock materials, `src/spatial-habitats.js` for placement and socket growth, and `src/sites-*.js` for the individual landmarks. Edit forms in `src/sculpt-trees.js` and `src/sculpt-strata.js`.
 
 ### Landscape and model detail
 
@@ -60,9 +60,9 @@ Pipe a JSON object of dot paths to `journey patch --expect SHA256` for one atomi
 - For trail edges, use `journey read src/spatial-trail.js`. `U_VERGE_WIDTH` gives each biome its transition width in metres. `uTrailMargin` varies the width by side and distance. Keep the outer tread and first bank coincident, including angular hollow rows. Tune the soil mix in `routeSkin` in `src/spatial-world-shaders.js` and planting distance in `vergeGap` in `src/spatial-understory.js`. Run `node tests/trail-blend.cjs` to check the joins across all 17 biomes.
 
 - Adjust `ridgeRelief` (0–50 metres), `ridgeDetail` (0–1.6) and `ridgeTint` (six lowercase hex digits) in `src/landscapes.js`. They affect outer terrain height, surface and horizon detail, and the colour of the foothills. For an isolated change, start from `journey read src/landscapes.js` and preserve the returned revision on write.
-- In `regions.I.sites.J.ornaments`, the packed ground forms are `frond`, `rush`, `rosette`, `spar`, `talus`, `basalt`, `sponge` and `cap`. Each instance has a signed bank offset `x`, a longitudinal offset `z`, a uniform `size` in metres and a rotation `turn` in radians. Retrieve the current list before replacing it. The field frond uses the Blender fern. The original procedural `fern` remains available.
+- In `regions.I.sites.J.ornaments`, the generated ground forms are `frond`, `rush`, `rosette`, `spar`, `talus`, `basalt`, `sponge` and `cap`. Each instance has a signed bank offset `x`, a longitudinal offset `z`, a uniform `size` in metres and a rotation `turn` in radians. Retrieve the current list before replacing it. The field frond uses the sculpted fern. The original procedural `fern` remains available.
 - The attachment point for `bracket` is the contact with bark. For `catkin` it is the hanging stem. Adjust the landmark anchors in `src/sites-grove.js` and the reusable ones in `src/spatial-habitats.js`. Folded leaf sprays use the existing foliage sheets. Both shadow and colour rendering share the same root positions.
-- The local editable board is `Underbough-Field-Details.blend`. The Underbough stdio bridge's `inspect_detail` and `bake_detail` operations read it and pack `src/field-details.js`. Preserve the ten object names, origins and colour layers. Edit the board before rebaking. The packed file is sufficient for the browser build.
+- Edit the ten ground ornaments in `src/field-details.js`. Preserve their keys, local origins and colour layers.
 - After geometry edits run `python -B tools/workshop.py journey audit --short`. Use `python -B tools/workshop.py --cards all` for fresh menu views, then `python -B build-multi.py` to update the existing game in place.
 
 ## Change a landscape
@@ -103,7 +103,7 @@ Choose **Project**, then type a file name or topic. **In code** searches source 
 | Impact levels, sound materials, score and environmental mix | **Impact sounds** and **Music & ambience** |
 | Handling, timing, course generation and bots | **Handling & impacts**, **Course generation**, **Time Trials** and **Bot pace** |
 | Shared impact and rolling sounds | **Field recordings**. Read the [source credits and editing notes](FOLEY.md) before publishing a replacement. |
-| Textures, journal images, music, font files and meshes | **Artwork**, **Journal & title**, **Sound files**, **Typography** and the packed models in **Scenery** |
+| Textures, journal images, music, font files and meshes | **Artwork**, **Journal & title**, **Sound files**, **Typography** and the model recipes in **Scenery** |
 
 **Controls** edits recognized literals in place. **Source** edits the underlying file. Files without dedicated controls open directly in Source. **Show saved** is a read-only comparison. For shared field recordings, choose a browser-decodable sound from 20 ms to 2 seconds. The editor converts it to a 24 kHz mono WAV. Other assets need a same-format replacement. Inspect or play it and save only when ready. Each input has a 4 MiB editor limit. The regular packer also enforces narrower limits on certain resources.
 
@@ -111,7 +111,7 @@ Choose **Project**, then type a file name or topic. **In code** searches source 
 
 **Save file** (Ctrl+S) writes the selected input only. Each change is checked against the revision originally opened, then written by atomic replacement. A stale write leaves the on-disk file intact. Use **Reload file** to accept external edits after preserving any draft you need. Finish either the raw landscapes file or the scene controls before editing the other. When Node is present, saves also check JavaScript syntax without running the script.
 
-The library includes the game inputs and feature modules. The build tools, Workshop server, pinned engine, credentials and publishing settings stay outside the editor. Only use trusted code. The scene preview loads saved project JavaScript. Rebuild saved Blood changes with `python -B tools/workshop.py blood build`. Check online worker changes separately. Use the existing Blender workflow to update the editable source of baked models.
+The library includes the game inputs and feature modules. The build tools, Workshop server, pinned engine, credentials and publishing settings stay outside the editor. Only use trusted code. The scene preview loads saved project JavaScript. Rebuild saved Blood changes with `python -B tools/workshop.py blood build`. Check online worker changes separately. See [Scenery](SCENERY.md) for the model generators.
 
 ## Refresh pictures after a change
 
@@ -135,7 +135,7 @@ Choose **Project → + Feature** and enter `trail-flowers`, or run `python -B to
 - **feature.css** is optional. The starter style limits the layer to the title. Follow `#shell[data-view=title]` or another existing view, respect reduced motion and leave steering input alone.
 - [Trail light](src/features/trail-light/feature.js) is a working example. The builder finds local modules in alphabetical order and embeds them at build time. There is no remote plugin loader. Only add trusted source code.
 
-For a new 3D model use the existing editable Blender source and packed mesh pipeline. Register the model's real footprint and renderer before making it available in [tools/scene_data.py](tools/scene_data.py). New rides, collision rules or unlocks need normal game code and separate review.
+For a new 3D model add a deterministic shape recipe. Register the model's real footprint and renderer before making it available in [tools/scene_data.py](tools/scene_data.py). New rides, collision rules or unlocks need normal game code and separate review.
 
 ## Prepare a release
 

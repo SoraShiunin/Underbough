@@ -17,6 +17,13 @@ export default {
       page.headers.set('Cache-Control','no-cache');
       return page;
     }
+    if(env.ASSETS&&/^\/media\/[0-9a-f]{32}\.(?:webp|jpg|mp3)$/.test(url.pathname)){
+      const asset=await env.ASSETS.fetch(request);
+      if(!asset.ok)return asset;
+      const response=new Response(asset.body,asset);
+      response.headers.set('Cache-Control','public, max-age=31536000, immutable');
+      return response;
+    }
     if(env.ASSETS)return env.ASSETS.fetch(request);
     return new Response('Not found',{status:404});
   }

@@ -66,9 +66,9 @@ function inspect(){
     }
     return parts.size;
   }
-  // The packed sculpture is only the first part of the cost. Run the same
+  // The generated shape is only the first part of the cost. Run the same
   // socket growth, atlas replacement and colour code as the client.
-  if(only==null)for(const key of Object.keys(globalThis.UnderboughHabitats.models)){
+  if(only==null)for(const key of UBSculpt.names()){
     for(let lod=0;lod<3;lod++)for(const garden of [false,true]){
       const m=UWild.meshFor(key,lod,garden),size=m.triangles;
       result.habitatMeshes++;

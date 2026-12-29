@@ -9,7 +9,7 @@ const UTraverse=(()=>{
   }
   // The title and matching solo ride share a seeded route, but the ride
   // needs a fresh progress plan. Preserve section identity only when their
-  // entire initial rotations agree. Any later revision still invalidates it.
+  // entire initial rotations agree. Later revisions check the affected extent.
   function reuseTrailhead(r){
     const map=r.expedition,plan=r.biome,first=plan?.epochs[0];
     if(!map||!first||map.rev!==0||plan.rev!==0||r.depth||r.biomeOffset||
@@ -23,7 +23,14 @@ const UTraverse=(()=>{
     if(!map||n<0)return null;
     const plan=r.biome,rev=plan?.rev||0;
     if(map.rev!==rev||map.plan!==plan||map.origin!==plan?.epochs?.[0]){
-      map.parts.clear();map.rev=rev;map.plan=plan;map.origin=plan?.epochs?.[0];
+      // A scheduled unlock changes only the stretch around and beyond
+      // its seam. Preserve object identity for sites whose footprint and
+      // all neighbouring ground samples remain in the previous epoch.
+      if(map.plan===plan&&map.origin===plan?.epochs?.[0]&&map.rev+1===rev&&Number.isFinite(plan?.changedAt)){
+        const end=plan.changedAt-BIOME_SEAM-(r.biomeOffset||0);
+        for(const [i,q] of map.parts)if(q.z+120*Math.max(1,q.shape?.length||1)>=end)map.parts.delete(i);
+      }else map.parts.clear();
+      map.rev=rev;map.plan=plan;map.origin=plan?.epochs?.[0];
     }
     const hit=map.parts.get(n);
     if(hit)return hit;

@@ -38,7 +38,7 @@ the game using the included WebAssembly module. Choose one output at a time.
 | Command | Output | Use |
 | --- | --- | --- |
 | `python -B build-multi.py` | `dist/client/index.html` | Open directly or serve as a static page |
-| `python -B build-multi.py --sites` | `dist/client/underbough.bin` | Worker or [offline Android wrapper](../android/README.md) |
+| `python -B build-multi.py --sites` | `dist/client/underbough.bin` and `dist/client/media/` | Worker or [offline Android wrapper](../android/README.md) |
 
 The gameplay source lives in [engine](engine). To rebuild the engine, install
 Blood 0.0.23, revision `5451f8f8`, store `ce5d0f30`, with the WebAssembly
@@ -63,6 +63,10 @@ The default build includes only the database binding name in that manifest.
 Run `node tests/domain-routing.mjs` after the `--sites` build to check local
 and custom origins in memory.
 
+
+## Client packaging
+
+The hosted game and Android wrapper use the shell and matching media directory together. The offline HTML embeds those same bytes. Only audio files provided locally enter the package. See [Scenery](SCENERY.md) to edit the procedural models.
 
 ## Source and assets
 

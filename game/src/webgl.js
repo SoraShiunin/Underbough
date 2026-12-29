@@ -333,11 +333,16 @@ globalThis.UBGPU=(()=>{
   }
 
   class Device {
-    constructor(gl){
+    // On synchronous drivers leave all setup to the normal initialization.
+    static forParallelCompile(gl){
+      const ext=gl.getExtension('KHR_parallel_shader_compile');
+      return ext&&!gl.isContextLost()?new Device(gl,ext):null;
+    }
+    constructor(gl,parallel=gl.getExtension('KHR_parallel_shader_compile')){
       const g=this.gl=gl;
       this.ext=g.getExtension('EXT_texture_filter_anisotropic');
       this.anisotropy=this.ext?Math.min(8,g.getParameter(this.ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)):1;
-      this.parallel=g.getExtension('KHR_parallel_shader_compile');
+      this.parallel=parallel;
       this.programs=new Set();this.targets=new Set();this.textures=new Set();
       this.bound=[];this.textureSerial=0;this.serial=0;this.state=-1;
       this.textureSlots=g.getParameter(g.MAX_TEXTURE_IMAGE_UNITS);

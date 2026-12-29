@@ -79,7 +79,15 @@ const UBlood=(()=>{
   }
   // Synchronous compilation is intentional. Procedural assets request a
   // seeded course as soon as the route script loads, before UI construction.
-  const bytes=Uint8Array.from(atob(UNDERBOUGH_WASM),x=>x.charCodeAt(0));
+  // Both the page and the scenery worker decode this image. Older WebViews
+  // fill a preallocated array to avoid a callback per byte.
+  let bytes;
+  if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(UNDERBOUGH_WASM);
+  else{
+    const raw=atob(UNDERBOUGH_WASM);
+    bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  }
   return Object.assign(create(compile(bytes)),{create,compile});
 })();
 

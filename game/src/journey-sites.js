@@ -220,7 +220,7 @@ const USites=(()=>{
     withRoute(r,()=>{
       for(let k=lo;k<=hi;k++){
         const q=UTraverse.section(r,k),old=cache.get(k);
-        if(old?.q===q)continue;
+        if(old?.q===q||layer.biomeRepair?.holds?.has(k))continue;
         if(old){release(d,old);cache.delete(k)}
         if(!q.site&&!q.split)continue;
         const staged=course.staging?.take(layer,'site',k);

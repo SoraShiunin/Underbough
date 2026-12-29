@@ -3,7 +3,7 @@
  * The same authored silhouette stays in view all the way past the rider. */
 const UWild=(()=>{
   const {C,S,tau,offset,mix,tint,Form}=UBForm;
-  const bank=uNaturalBank(true),pack=globalThis.UnderboughHabitats;
+  const bank=uNaturalBank(true);
   const caches=new WeakMap();
   const white=[1,1,1];
   // Fern clumps keep the footprint of the sculpture. Three-dimensional
@@ -92,23 +92,18 @@ const UWild=(()=>{
   }
   function meshFor(key,lod,garden=false){
     if(garden&&key==='swordFern')return fernFan(lod);
-    const [n,bytes,sockets]=pack.models[key][lod];
-    let buf;
-    if(Uint8Array.fromBase64)buf=Uint8Array.fromBase64(bytes);
-    else{
-      const raw=atob(bytes);buf=new Uint8Array(raw.length);
-      for(let i=0;i<raw.length;i++)buf[i]=raw.charCodeAt(i);
-    }
-    const data=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
-    const m=new UMesh((buf.length-n*17)/6),p=[],mat=[],color=[];
+    const shape=UBSculpt.create(key,lod),n=shape.v.length,sockets=shape.tips;
+    const m=new UMesh(shape.f.length/3),p=[],mat=[],color=[];
+    // Keep the original material grids, including the coordinates sampled
+    // by the attachment rules. No packed asset or intermediate byte string.
+    const quant=(x,scale)=>Math.round(x*scale)/scale;
     const coral=garden&&(key==='antler'||key==='tables'),table=key==='tables';
     // The local rock board carries the fractures and tilt in the mesh.
     // Extra displacement here would warp the rims and split sharp faces.
     const crag=key==='window'||key==='chalk'||key==='ice';
     let crown;
     for(let i=0;i<n;i++){
-      const b=i*17,q=[0,2,4].map(t=>data.getInt16(b+t,true)/pack.scale);
-      const surface=buf[b+12];
+      const q=shape.v[i].map(x=>quant(x,768)),surface=shape.m[i];
       if(crag&&surface!==1&&surface!==3&&q[1]>.22){
         // Same offsets on both sides of UV, normal and colour seams.
         // Sculpt the exposed outline while keeping feet and portals fixed.
@@ -123,7 +118,7 @@ const UWild=(()=>{
       mat.push(surface===1&&key==='aspen'?1.235:surface===3&&key==='bamboo'?3.26:
         surface===8?7.163:surface===12?7.514:surface===3&&key==='heartArch'?3.183:
         surface===1&&key==='heartArch'?1.32:surface===7&&key==='chalk'?7.051:surface);
-      color.push([buf[b+9]/255,buf[b+10]/255,buf[b+11]/255]);
+      color.push(shape.c[i].map(x=>quant(x,255)));
       if(coral&&surface===3){
         // Living tissue and the limestone below it have different optical
         // responses. Preserve the actual skeleton and tint the exposed tips.
@@ -133,16 +128,17 @@ const UWild=(()=>{
         const rim=table?[.94,.69,.22]:[.91,.49,.35];
         color[i]=mix(deep,rim,tip);
       }
-      if(surface===1){q[3]=data.getInt16(b+13,true)/1024;q[4]=data.getInt16(b+15,true)/1024;}
-      q[5]=data.getInt8(b+6)/127;q[6]=data.getInt8(b+7)/127;q[7]=data.getInt8(b+8)/127;
+      if(surface===1){q[3]=quant(shape.uv[i][0],1024);q[4]=quant(shape.uv[i][1],1024)}
+      const normal=shape.normals[i];
+      q[5]=quant(normal[0],127);q[6]=quant(normal[1],127);q[7]=quant(normal[2],127);
       // Blade strips already carry continuous normals in the source.
       // Share the two vertices of each join in the GPU index buffer.
       const blade=surface===3&&(key==='swordFern'||key==='datePalm');
       q.smooth=blade?1:surface===8?(key==='salt'?.26:.58):surface===7?(key==='basalt'?.34:.69):surface===3?(key==='bamboo'||coral?.94:.72):.93;
       p.push(q);
     }
-    for(let i=n*17;i<buf.length;i+=6){
-      const a=data.getUint16(i,true),b=data.getUint16(i+2,true),c=data.getUint16(i+4,true);
+    for(let i=0;i<shape.f.length;i+=3){
+      const a=shape.f[i],b=shape.f[i+1],c=shape.f[i+2];
       m.tri(p[a],p[b],p[c],mat[a],color[a],color[b],color[c]);
     }
     if(garden&&crown){
@@ -184,7 +180,7 @@ const UWild=(()=>{
     // branch points plus their leaves, including downward-facing fronds.
     const rng=stream(33427+n*7),g=new Form(m,rng,lod===0);
     // Reserve room per attachment. Account for the browser's leaf geometry
-    // in the same budget as the Blender sculpture, even on the last branch.
+    // in the same budget as the generated base, even on the last branch.
     const limit=[450,1600,3200][lod],room=Math.max(0,limit-m.triangles);
     for(let k=0;k<sockets.length;k++){
       const [x,y,z,size,kind,angle]=sockets[k];
@@ -211,7 +207,7 @@ const UWild=(()=>{
         continue;
       }
       if(kind==='fan'){
-        ubBlenderProp(m,'seaFan',lod,t,angle,size*1.14,size,size*.53,28);continue;
+        ubSculptProp(m,'seaFan',lod,t,angle,size*1.14,size,size*.53,28);continue;
       }
       if(kind==='bamboo'){
         if(garden){
@@ -264,9 +260,33 @@ const UWild=(()=>{
     if(garden&&lod===2)finishModel(m,key,p,mat,sockets,g,limit);
     return m;
   }
-  function acquire(course,name,level){
+  // Include the stone sills beneath arches and any Workshop additions.
+  // A horizon change can request a new shape, never a new copy per plant.
+  const families=[
+    ['matriarch','swordFern','heartArch','slate'],['slate','swordFern'],['aspen'],['slate'],
+    ['maple'],['willow'],['mesa','window','slate'],['fir','ice','serac','slate'],['bamboo'],
+    ['chalk','slate'],['jellycap'],['mangrove'],['basalt'],['tables','antler'],['datePalm'],['mesa'],['salt']
+  ];
+  function pool(course){
     let cache=caches.get(course);
-    if(!cache){cache=new Map();caches.set(course,cache);}
+    if(!cache){cache=new Map();caches.set(course,cache)}
+    return cache;
+  }
+  function warm(course,route,z){
+    const stage=course.staging;
+    if(!stage?.shape||!uJourneyArt(route)||!stage.active())return;
+    const cache=pool(course),garden=!!course.device.textures?.garden;
+    for(const at of [z,z+512]){
+      const id=biomeId(route,at),bit=1<<id;
+      if(cache.warmed&bit)continue;
+      cache.warmed|=bit;
+      const ask=name=>stage.shape(cache,name+2+(garden?'g':''),name,garden);
+      for(const name of families[id])ask(name);
+      for(const prop of U_SCENES[id].props)ask(prop.model);
+    }
+  }
+  function acquire(course,name,level){
+    const cache=pool(course);
     const garden=!!(course.device.renderPass&&course.device.textures?.garden);
     const k=name+level+(garden?'g':'');
     if(!cache.has(k))cache.set(k,course.device.upload(meshFor(name,level,garden),'instance'));
@@ -276,6 +296,7 @@ const UWild=(()=>{
     const cache=caches.get(course);
     if(cache)for(const h of cache.values())course.device.dispose(h);
     caches.delete(course);
+    course.staging?.resetShapes?.();
   }
   const tone=(f,g=1,b=1)=>[f,f*g,f*b];
   function layout(route,index,seed,id,audit){
@@ -487,7 +508,7 @@ const UWild=(()=>{
     const view=layer.view||UBRender.corridor(course);
     const horizon=course.flight?(software?170:small?308:368):view.modelEnd,span=Math.ceil(horizon/16)+3;
     const first=station-(course.flight?span:6),last=Math.min(through,station+span);
-    // The old levels are independent sculptures. Switching one in close view
+    // The detail levels have independent profiles. Switching one in close view
     // replaces entire trees or spires. Keep one mesh per device from the first
     // distant sample until it passes behind the observer.
     const lod=software?1:2;
@@ -538,5 +559,5 @@ const UWild=(()=>{
       }
     });
   }
-  return {draw,dispose,layout,meshFor};
+  return {draw,dispose,layout,meshFor,warm};
 })();

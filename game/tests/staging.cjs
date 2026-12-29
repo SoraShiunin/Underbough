@@ -5,15 +5,18 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const html=fs.readFileSync(path.resolve(__dirname,'../dist/client/underbough.bin'),'utf8');
 const scripts=Array.from(html.matchAll(/<script data-ub-stage>([\s\S]*?)<\/script>/g),m=>m[1]);
 const data=html.match(/const UNDERBOUGH_WASM='([^']+)'/)[1];
-const parts=JSON.parse(html.match(/globalThis\.UNDERBOUGH_PASSAGE=([^\n]+?);<\/script>/)[1]);
-const env={UNDERBOUGH_WASM:data,UNDERBOUGH_PASSAGE:parts,atob};
+const env={UNDERBOUGH_WASM:data,atob};
 const output=[],delayed=[];
 const worker=vm.createContext({...env,postMessage:(v,t)=>output.push(structuredClone(v,{transfer:t})),
   setTimeout:f=>delayed.push(f)});
 const bundle=new vm.Script(scripts.join('\n;\n'));
 bundle.runInContext(worker);
 vm.runInContext('UStage.serve()',worker);
-const page=vm.createContext({...env,assert,dispatch(data){
+const page=vm.createContext({...env,assert,finish(data){
+  worker.onmessage({data:structuredClone(data)});
+  while(delayed.length)delayed.shift()();
+  return output.shift();
+},dispatch(data){
   worker.onmessage({data:structuredClone(data)});
   return output.shift();
 }});
@@ -41,23 +44,55 @@ vm.runInContext(`
   c.device={mode:'webgl2',textures:{garden:true},renderPass:true,
     attach(h){assert(!live.has(h));live.add(h)},dispose(h){assert(live.delete(h))}};
   const l=c.layer=c.newLayer(route);
-  l.detailFront=13;l.last='ready';
+  l.detailFront=13;l.groundFront=17;l.farFront=39;l.valleyFront=16;l.last='ready';
+  l.cells.set(14,{}); // The next detail already has a surface.
   const w={postMessage(a){pending.push(a)},terminate(){}};
   const stage=c.staging=new UStage(c,w);
-  stage.ahead(l,0);
+  c.prepareAhead(l,0,8/30);
   assert.equal(pending.length,2);
+  assert(l.nextFar&&!l.prepared&&stage.jobs.has(14),'spend the request frame on other work');
   const first=dispatch(pending.shift());
   w.onmessage({data:first});
+  c.prepareAhead(l,0,8/30);
+  assert.equal(l.prepared.ready,first.result,'consume a ready result immediately');
   c.prepareDetail(l,14,false);c.prepareDetail(l,14,false);
   assert.equal(live.size,1);assert(!l.details.has(14));
   assert.equal(l.prepared.ready,first.result);
   c.prepareDetail(l,14,true);
   assert.equal(l.details.get(14),first.result.detail);
+  l.cells.delete(14);
+  assert(stage.pendingDetail(l,15)&&stage.pendingDetail(l,15));
+  assert(!stage.pendingDetail(l,15),'a stalled worker cannot keep deferring local generation');
   const late=dispatch(pending.shift());
   route.biome.rev++;
   stage.ahead(l,0);
   w.onmessage({data:late});
   assert.equal(stage.take(l,'detail',15),null);
+  // Replace an already lit surface, foliage, distant banks and sites
+  // together. The old handles remain valid while the worker is busy.
+  const edited=c.newLayer(route);
+  edited.view={siteAhead:580};
+  const former={};
+  live.add(former);edited.cells.set(14,former);
+  for(const [map,i] of [[edited.details,14],[edited.distant,23],[edited.proxies,23],[edited.valley,9]]){
+    const h={readyClock:2};live.add(h);map.set(i,h);
+  }
+  route.biome.rev++;
+  assert.equal(c.prepareBiomeRevision(edited,0),false);
+  assert(stage.pendingRepair(edited,0));assert(!stage.pendingRepair(edited,97));
+  assert.equal(edited.cells.get(14),former);
+  const revision=pending.pop();
+  assert.equal(revision.kind,'repair');
+  w.onmessage({data:finish(revision)});
+  assert.equal(c.prepareBiomeRevision(edited,3),false);
+  assert(!live.has(former));assert.equal(edited.biomeRepair,null);
+  assert(edited.cells.get(14).data.length>0);
+  assert.equal(edited.details.get(14).readyClock,2);
+  assert.equal(edited.biomeFar.get(23),c.biomeStamp(route,23));
+  assert.equal(edited.biomeVale.get(9),c.biomeStamp(route,9,VALLEY_SECTION));
+  assert.equal(stage.repairs.size,0);
+  c.disposeLayer(edited);
+  assert.equal(live.size,1);
   const drop={upper:route,lower:UTraverse.enable(makeRoute(12,1)),mouth:{i:9}};
   drop.lower.biome=route.biome;drop.lower.biomeOffset=192;
   stage.prepareRamp(drop);
@@ -68,8 +103,13 @@ vm.runInContext(`
   dispatch(pending.at(-1));
   c.disposeLayer(l);
   assert.equal(live.size,0);assert.equal(stage.jobs.size,0);
+  const count=pending.length;
+  c.device.lost=true;stage.prepareRamp(drop);
+  assert.equal(pending.length,count,'no ramp work while the context is lost');
+  c.device.lost=false;c.device.renderPass=null;stage.prepareRamp(drop);
+  assert.equal(pending.length,count);assert.equal(c.staging,null,'retire worker on fallback');
 `,page);
 assert.equal(delayed.length,1);
 delayed.shift()();
 assert(!delayed.length&&!output.length);
-console.log('All 17 title recipes, worker transfer, deferred promotion, stale jobs and interrupted ramp passed.');
+console.log('All 17 title recipes, worker transfer, deferred promotion, atomic biome swaps, stale jobs and interrupted ramp passed.');

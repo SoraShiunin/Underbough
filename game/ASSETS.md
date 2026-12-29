@@ -75,6 +75,6 @@ The hosted game plays eight brief bird recordings at irregular intervals. The so
 
 ## Redwood Hollow
 
-**Twisted Root Sculpture** and **White Trillium Cluster** were generated in Meshy 6 Lite by Safirey. The source meshes are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The root used an original reference image generated via fal. For [the game mesh pack](assets/hollow-passage/mesh-pack.json), the meshes were simplified and adapted to the terrain. The trillium uses a locally authored material.
+**Twisted Root Sculpture** and **White Trillium Cluster** were generated in Meshy 6 Lite by Safirey. The source meshes are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The root used an original reference image generated via fal. The current root and flower follow those references using [runtime geometry](src/spatial-hollow-passage.js). The trillium uses a locally authored material.
 
 The public edition uses the built-in wood and stone materials. Two extra textures made with Nano Banana 3 via fal and a root creak generated in ElevenLabs are omitted. See [Redwood passage](REDWOOD-PASSAGE.md) for the optional file formats.
