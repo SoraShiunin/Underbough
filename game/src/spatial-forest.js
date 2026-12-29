@@ -1,27 +1,29 @@
-/* Scenic anchors must sit on rendered bank triangles, not the continuous
- * collision sampler. One bounded row cache is invalidated on plan edits/descent. */
+/* Scenic anchors sit on the rendered triangles. Sites, foliage and props all
+ * read the same rows. The upper and lower routes can be sampled alternately
+ * without rebuilding each other's rows or retaining discarded routes. */
+const uScenicRows=new WeakMap();
 function uNaturalBank(includeRidge=false){
-  let route,plan,revision,offset,first;
-  const rows=new Map();
-  function row(z,side,ridge=false){
+  const offsets=[0,-2,2,-4,4];
+  function row(rows,z,side,ridge=false){
     const key=z+(side>0?1:0)+(ridge?.5:0);
-    if(!rows.has(key)){
-      if(rows.size>=48)rows.delete(rows.keys().next().value);
-      if(!ridge)rows.set(key,uTrailBanks(z,side));
-      else {
-        // Same columns as uValleySection through the last forest lane.
-        // The inner skirt overlaps the bank and sits 79 cm below the rim.
-        const edge=side<0?52:54;
-        const cols=uValleyColumns(edge,typeof v26DistantLand==='function'&&!!activeRoute.biome);
-        const ridgeRow=[];
-        for(const d of cols){
-          ridgeRow.push(uPoint(z,d*side,uValleyRidge(z,d*side,route.seed)-(d<edge?.79:0)));
-          if(d>=186)break;
-        }
-        rows.set(key,ridgeRow);
+    let points=rows.get(key);
+    if(points)return points;
+    // Keep room for both the current detailed cell and the far proxy pass.
+    if(rows.size>=96)rows.delete(rows.keys().next().value);
+    if(!ridge)points=uTrailBanks(z,side);
+    else {
+      // Same columns as uValleySection through the last forest lane.
+      // The inner skirt overlaps the bank and sits 79 cm below the rim.
+      const edge=side<0?52:54,shore=terrainFloor(z,edge*side);
+      const cols=uValleyColumns(edge,typeof v26DistantLand==='function'&&!!activeRoute.biome);
+      points=[];
+      for(const d of cols){
+        points.push(uPoint(z,d*side,uValleyRidge(z,d*side,activeRoute.seed,shore)-(d<edge?.79:0)));
+        if(d>=186)break;
       }
     }
-    return rows.get(key);
+    rows.set(key,points);
+    return points;
   }
   function triangle(p,a,b,c){
     const u=a[0]-c[0],v=b[0]-c[0],w=a[2]-c[2],q=b[2]-c[2],d=u*q-v*w;
@@ -30,16 +32,19 @@ function uNaturalBank(includeRidge=false){
     return Math.min(f,g,h)>=-1e-7?a[1]*f+b[1]*g+c[1]*h:null;
   }
   function face(p,z,x){
-    const bio=activeRoute.biome;
-    if(route!==activeRoute||plan!==bio||revision!==bio?.rev||offset!==activeRoute.biomeOffset||first!==bio?.epochs?.[0]){
-      rows.clear();route=activeRoute;plan=bio;revision=bio?.rev;offset=route.biomeOffset;first=bio?.epochs?.[0];
+    const bio=activeRoute.biome,offset=activeRoute.biomeOffset;
+    let cache=uScenicRows.get(activeRoute);
+    if(!cache||cache.plan!==bio||cache.revision!==bio?.rev||cache.offset!==offset||cache.first!==bio?.epochs?.[0]){
+      cache={plan:bio,revision:bio?.rev,offset,first:bio?.epochs?.[0],rows:new Map()};
+      uScenicRows.set(activeRoute,cache);
     }
+    const rows=cache.rows;
     const side=x<0?-1:1,base=2*Math.floor(z/2),edge=side>0?54:52;
     // At sharp curves a longitudinal cross-section can shear into the adjacent
     // projected row. Find the visible triangle there instead of floating above it.
     if(Math.abs(x)>=4.31&&Math.abs(x)<=edge+(includeRidge?1.5:.15)){
-      for(const q of [base,base-2,base+2,base-4,base+4]){
-        const a=row(q,side),b=row(q+2,side);
+      for(const delta of offsets){
+        const q=base+delta,a=row(rows,q,side),b=row(rows,q+2,side);
         for(let i=0;i<a.length-1;i++){
           const h=triangle(p,a[i],b[i],b[i+1])??triangle(p,a[i],b[i+1],a[i+1]);
           if(h!==null)return h;
@@ -50,8 +55,9 @@ function uNaturalBank(includeRidge=false){
     // rows, with its triangulation mirrored on the left side of the trail.
     if(includeRidge&&Math.abs(x)>edge-2&&typeof uValleyRidge==='function'){
       const step=uValleyStride(z),start=step*Math.floor(z/step);
-      for(const q of [start,start-uValleyStride(start-1),start+step]){
-        const a=row(q,side,true),b=row(q+uValleyStride(q),side,true);
+      for(let n=0;n<3;n++){
+        const q=n===0?start:n===1?start-uValleyStride(start-1):start+step;
+        const a=row(rows,q,side,true),b=row(rows,q+uValleyStride(q),side,true);
         for(let i=0;i<a.length-1;i++){
           const j=side>0?i:i+1,k=j+side;
           const h=triangle(p,a[j],b[j],b[k])??triangle(p,a[j],b[k],a[k]);

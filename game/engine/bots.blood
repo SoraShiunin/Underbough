@@ -100,6 +100,11 @@ priv fn observe(mut b: [f64], s: [f64], w: [f64], count: u64, curve: f64, ahead:
 @export("ub_drive")
 pub fn drive(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide: i32,
              curve: f64, ahead: f64) -> i32 {
+    drive_tick(mut s,mut b,mut w,count,decide,curve,ahead)
+}
+
+priv fn drive_tick(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide: i32,
+                   curve: f64, ahead: f64) -> i32 {
     if s.len() != RIDER || b.len() != BRAIN || w.len() != WINDOW || count.to_u64() > CONTACTS { return -1 }
     if !curve.is_finite() || !ahead.is_finite() || s[EXPLORE] != 0.0 { return -2 }
     if s[COMPLETE] != 0.0 { return 1 }
@@ -122,6 +127,35 @@ pub fn drive(mut s: [f64], mut b: [f64], mut w: [f64], count: u32, decide: i32,
     0
 }
 
+/// Advance one independent rival through all ticks due this frame. Stop
+/// before a decision in a new section so the host can repack its hazards.
+/// A positive result is the number of ticks used. Zero means finished.
+@budget(max_heap_allocs: 0)
+@export("ub_drive_ticks")
+pub fn drive_ticks(mut s: [f64], mut b: [f64], mut w: [f64], profile: [f64],
+                   count: u32, section: f64, phase: u32, ticks: u32) -> i32 {
+    if s.len() != RIDER || b.len() != BRAIN || w.len() != WINDOW || profile.len() != 15 ||
+       phase >= 4 || ticks == 0 || ticks > 600 || count.to_u64() > CONTACTS { return -1 }
+    for i in 0..ticks.to_u64() {
+        let decide = (i+phase.to_u64())%4 == 0
+        let curve = 0.0
+        let ahead = 0.0
+        if decide {
+            let z = s[Z]
+            if (z/SECTION).floor() != section {
+                if i == 0 { return -2 }
+                return i.to_i32()
+            }
+            if s[HOP] <= 0.0 { curve = plain_curve(profile, z) }
+            ahead = (plain_slope(profile,z+14.0)-plain_slope(profile,z+5.0))/9.0
+        }
+        let result = drive_tick(mut s, mut b, mut w, count, if decide { 1 } else { 0 }, curve, ahead)
+        if result < 0 { return result }
+        if result == 1 { return 0 }
+    }
+    ticks.to_i32()
+}
+
 @export("ub_bot_ticks")
 pub fn bot_ticks(mut elapsed: [f64], dt: f64) -> i32 {
     if elapsed.len() != 1 || !(elapsed[0] >= 0.0 && elapsed[0] < 0.009) { return -1 }
@@ -131,6 +165,19 @@ pub fn bot_ticks(mut elapsed: [f64], dt: f64) -> i32 {
     let ticks = ((elapsed[0] + 1e-10) / slice).floor()
     elapsed[0] = std.f64.max(0.0, elapsed[0] - ticks * slice)
     ticks.to_i32()
+}
+
+test "steering kernel refreshes rival contacts at the same decision tick" {
+    let b: [f64; 13] = [0.0; 13]
+    let s: [f64; 24] = [0.0; 24]
+    let w: [f64; 121] = [0.0; 121]
+    let r: [f64; 15] = [0.0; 15]
+    assert competitor(mut b,137,0,1,29.0) == 0
+    assert start(mut s,0,179.98,0.0,0.0,28.0,0.0,0.0) == 0
+    assert drive_ticks(mut s,mut b,mut w,r,0,0.0,0,8) == 4
+    assert drive_ticks(mut s,mut b,mut w,r,0,0.0,0,4) == -2
+    assert drive_ticks(mut s,mut b,mut w,r,0,1.0,0,4) == 4
+    assert drive_ticks(mut s,mut b,mut w,r,0,1.0,0,601) < 0
 }
 
 test "competitors avoid a mouth without reading a human" {

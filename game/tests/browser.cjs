@@ -48,16 +48,33 @@ function observe(lighting){
   c.enabled=true;
   if(lighting){
     const submit=UBRenderPass.prototype.renderList;
-    c.sun={frames:0,depth:0,travel:0,maxSpeed:0,retained:0,minLead:1,maxLead:0};
+    c.sun={frames:0,depth:0,farDepth:0,maxFarOnlyM:0,travel:0,maxSpeed:0,retained:0,minLead:1,maxLead:0};
     UBRenderPass.prototype.renderList=function(list,scene){
-      if(!scene){
-        const {lightCenter,lightFrame}=this.params,data=this.view.gpuView;
-        if(list!==this.casters||!lightCenter.value.every((v,i)=>v===data[i+33])||
-           !lightFrame.value.every((v,i)=>v===Math.fround(data[i+36])))
-          throw Error('Sun pass used stale or partial frame data');
-        c.sun.depth++;
+      const p=this.params,data=this.view.gpuView,far=!scene&&list===this.farCasters;
+      const matches=(u,k)=>u.value.every((v,i)=>Math.fround(v)===Math.fround(data[k+i]));
+      if(!matches(p.lightCenter,far?54:33)||!matches(p.lightFrame,far?57:36))
+        throw Error('Sun pass used stale or partial frame data');
+      if(scene){
+        if(!matches(p.farLightCenter,54)||!matches(p.farLightFrame,57)||!matches(p.farLightSnap,66)||
+           data[68]!== (this.small?512:1024))throw Error('Incorrect far shadow uniforms');
+        return submit.call(this,list,scene);
       }
-      return submit.call(this,list,scene);
+      if(!far){
+        if(list!==this.casters||c.sun.depth!==c.sun.farDepth)throw Error('Unexpected near shadow pass');
+        c.sun.depth++;
+        this.nearSerial=this.api.serial;
+        return this.nearCount=submit.call(this,list,scene);
+      }
+      if(++c.sun.farDepth!==c.sun.depth||this.nearSerial===this.api.serial)throw Error('Far shadow pass was not refreshed');
+      // Sample actual opaque draws after packet culling, excluding shared casters.
+      const shared=new Set(this.casters.map(e=>e.t.center)),centers=this.farOnly=[],issue=this.api.issue;
+      this.api.issue=function(...args){
+        const t=args[4];
+        if(args[6]>0&&!t.transparent&&!t.sphere&&!shared.has(t.center))centers.push(t.center);
+        return issue.apply(this,args);
+      };
+      try{return this.farCount=submit.call(this,list,scene)}
+      finally{this.api.issue=issue}
     };
   }
   const draw=SpatialCourse.prototype.draw,cue=ForestSound.prototype.hit,flight=UFreecam.prototype.draw;
@@ -65,23 +82,32 @@ function observe(lighting){
     const ret=draw.apply(this,a);
     const s=a[3];
     if(lighting){
+      window.shadowCourse=this;
       const sun=c.sun;
       sun.frames++;sun.travel=Math.max(sun.travel,s.z);sun.maxSpeed=Math.max(sun.maxSpeed,s.speed);
       sun.retained=Math.max(sun.retained,this.layer.rearCasters.size);
-      if(sun.frames!==sun.depth||this.device.stats.shadowReused||!this.device.stats.shadowDraws)
-        throw Error('Expected one current sun pass per rendered view');
+      const pass=this.device.renderPass,stats=this.device.stats;
+      if(sun.frames!==sun.depth||sun.frames!==sun.farDepth||stats.shadowReused||
+         stats.farShadowDraws!==pass.farCount||stats.shadowDraws!==pass.nearCount+pass.farCount)
+        throw Error('Expected both current shadow passes per rendered view');
       if(!this.flight&&!a[5]&&!a[6]&&a[4]>0){
-        const {view:v,params:p}=this.device.renderPass,lead=this.layer.view.lead;
+        const {view:v,params:p}=pass,lead=this.layer.view.lead,ball=this.lastCamera.ball;
+        if(!pass.nearCount)throw Error('Missing near ride shadows');
+        for(const center of pass.farOnly)
+          sun.maxFarOnlyM=Math.max(sun.maxFarOnlyM,center.reduce((d,x,i)=>d+(x-ball[i])*v.f[i],0));
         if(!(lead>=0&&lead<=1&&v.lead===lead))throw Error('Ride and sun lead diverged');
         sun.minLead=Math.min(sun.minLead,lead);sun.maxLead=Math.max(sun.maxLead,lead);
-        const frame=p.lightFrame.value,snap=p.lightSnap.value,near=(x,y)=>Math.abs(x-y)<1e-5;
-        for(let j=0;j<2;j++)if(!near(64*Math.hypot(frame[j],frame[j+3],frame[j+6]),1))
-          throw Error('Shadow span changed at speed');
-        // Undo the texel offset using both light axes, each scaled by 1/64.
-        for(let i=0;i<3;i++){
-          const shift=64*64*(frame[3*i]*snap[0]+frame[3*i+1]*snap[1]);
-          if(!near(p.lightCenter.value[i]-shift,this.lastCamera.ball[i]+v.f[i]*(11.5+6*lead)))
-            throw Error('Sun focus left its ball-relative anchor');
+        const near=(x,y)=>Math.abs(x-y)<1e-5;
+        for(const [span,depth,ahead,center,axes,offset] of [
+          [64,176,11.5+6*lead,p.lightCenter,p.lightFrame,p.lightSnap],
+          [192,384,54+12*lead,p.farLightCenter,p.farLightFrame,p.farLightSnap]]){
+          const frame=axes.value,snap=offset.value;
+          for(let j=0;j<3;j++)if(!near((j===2?depth:span)*Math.hypot(frame[j],frame[j+3],frame[j+6]),1))
+            throw Error('Shadow span or depth changed at speed');
+          for(let i=0;i<3;i++){
+            const shift=span*span*(frame[3*i]*snap[0]+frame[3*i+1]*snap[1]);
+            if(!near(center.value[i]-shift,ball[i]+v.f[i]*ahead))throw Error('Sun focus left its ball-relative anchor');
+          }
         }
         if(this.device.grove){
           const focus=p.shadeFocus.value,at=(i,d=22+6*lead)=>v.eye[i]+v.f[i]*d;
@@ -122,6 +148,51 @@ function observe(lighting){
   };
   return {renderer:world.dataset.renderer,pipeline:world.dataset.pipeline,active:typeof UBlood==='object',
     wasm:atob(UNDERBOUGH_WASM).length,boot:performance.now(),save:localStorage.getItem('underbough.biomes.v3')};
+}
+// One diagnostic draw after timing. Sample the live atlas on the actual
+// ground triangles in a strip ahead of the ball, independent of fog and
+// surface paint. Count only receivers with zero close-tile contribution.
+function shadowReceivers(){
+  const course=window.shadowCourse,pass=course.device.renderPass,r=pass.api,g=r.gl;
+  const w=160,h=320,texels=new Uint8Array(w*h*4),target=r.target('probe');
+  const source=globalThis.ubLightQuality;
+  const shader=r.compile('shadow receivers',`
+    precision highp float;
+    in vec3 pos;
+    uniform vec3 offset,probeBall,eye,forward;
+    out vec3 wp; out float depth;
+    void main(){
+      wp=pos+offset;
+      vec3 delta=wp-probeBall;
+      depth=dot(wp-eye,forward);
+      gl_Position=vec4(delta.x/32.,delta.z/80.-1.,0.,1.);
+    }`,`
+    precision highp float;
+    in vec3 wp; in float depth; uniform vec3 sun;
+    out vec4 pixel;
+    ${source.slice(0,source.indexOf('float regionWeight'))}
+    ${source.slice(source.indexOf('float sunWeight'),source.indexOf('vec3 scannedNormal'))}
+    void main(){
+      float weight=sunWeight(lightFrame*(wp-lightCenter),lightSnap);
+      pixel=vec4(1.-sunVisibility(),weight,1.,1.);
+    }`);
+  try{
+    const u={...pass.params,probeBall:{value:course.lastCamera.ball}};
+    target.size(w,h);r.targetPass(target,2);
+    for(const mesh of course.layer.cells.values()){
+      if(mesh.floorCount)r.issue(shader,u,4,mesh.geometry,{offset:course.layer.offset},0,mesh.floorCount);
+    }
+    g.readPixels(0,0,w,h,g.RGBA,g.UNSIGNED_BYTE,texels);
+    if(g.getError()!==g.NO_ERROR)throw Error('Shadow receiver readback failed');
+    let remote=0,shaded=0,maxZ=0;
+    for(let i=0;i<w*h;i++){
+      const z=(Math.floor(i/w)+.5)*160/h;
+      if(z<=80||texels[i*4+2]<250||texels[i*4+1]>0)continue;
+      remote++;
+      if(texels[i*4]>=26){shaded++;maxZ=Math.max(maxZ,z)}
+    }
+    return {remote,shaded,maxZ};
+  }finally{r.targetPass(null);target.dispose();shader.dispose()}
 }
 async function inspect(browser,url,label){
   const viewport=mobile?{width:390,height:740}:{width:640,height:360};
@@ -187,6 +258,12 @@ async function inspect(browser,url,label){
       assert(run.sun.frames>=samples&&run.sun.maxSpeed>24&&run.sun.retained>0&&run.sun.retained<=4,
         'Use at least 16 frames to cross a streaming boundary at speed');
       assert(run.sun.maxLead>run.sun.minLead,'Shadow lead did not respond to acceleration');
+      if(selected===0&&samples>=20)assert(run.sun.maxFarOnlyM>80,'No far-only opaque shadow draw beyond 80 m');
+      if(has('--receivers')){
+        const probe=await page.evaluate(shadowReceivers);
+        console.log('Far ground',JSON.stringify(probe));
+        if(selected===0&&samples>=20)assert(probe.shaded>0,'Missing distant shadows on the ground');
+      }
     }
     const pause=async()=>{await key('Escape',true);await key('Escape',false);await tick();assert.equal(await page.locator('#shell').getAttribute('data-view'),'paused')};
     await pause();

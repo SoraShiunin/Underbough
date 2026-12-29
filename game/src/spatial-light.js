@@ -1,9 +1,11 @@
 // Blood supplies per-view radiance. GLSL shades each visible fragment.
 globalThis.ubLightQuality=`
   uniform highp sampler2DShadow lightDepth;
-  uniform mat3 lightFrame;
-  uniform vec3 lightCenter;
-  uniform vec2 lightSnap;
+  uniform mat3 lightFrame,farLightFrame;
+  uniform vec3 lightCenter,farLightCenter;
+  uniform vec2 lightSnap,farLightSnap;
+  // XY atlas width fractions, distant height fraction, distant texel step.
+  uniform vec4 shadowAtlas;
   uniform float shadowStep,shadowAspect;
   uniform sampler2D reflectionSky;
   // climateA = directness, penumbra, canopy closure, wind
@@ -23,37 +25,72 @@ globalThis.ubLightQuality=`
     return 1.-shade*(.12+.30*realmLight.z+.15*climateB.y)*(1.-marine.x*.73);
   }
 
-  float sunVisibility(){
-    // Bias from the receiver plane. Painted micro-normals can face away
-    // from the geometric surface, producing black pinholes on steep walls.
-    vec3 face=cross(dFdx(wp),dFdy(wp));
-    face*=inversesqrt(max(1.e-19,dot(face,face)));
-    vec3 n=face*sign(dot(face,sun));
+  float sunWeight(vec3 relative,vec2 snap){
+    // Fade about the continuously moving focus, sample on the snapped grid.
+    // The guard band keeps all comparisons within the selected atlas tile.
+    vec3 reach=abs(relative+vec3(snap,0.));
+    return (1.-smoothstep(.31,.475,max(reach.x,reach.y)))*(1.-smoothstep(.37,.48,reach.z));
+  }
+  float closeSun(vec3 relative,vec3 n,float slope,float footprint){
     vec3 local=lightFrame*n;
-    // In shadow space the receiving plane has a different depth at each
-    // filter tap. Project that slope before widening the penumbra.
     vec2 gradient=clamp(local.xy*(shadowAspect/max(.00068,-local.z)),vec2(-1.),vec2(1.));
-    float pixelWidth=max(length(dFdx(wp)),length(dFdy(wp)));
-    vec3 pos=lightFrame*(wp-lightCenter)+.5;
-    // Stabilise the samples on the world grid while the penumbra at
-    // the boundary follows the continuous focus over 10.56 metres.
-    vec3 reach=abs(pos-.5+vec3(lightSnap,0.));
-    float fade=(1.-smoothstep(.31,.475,max(reach.x,reach.y)))*(1.-smoothstep(.37,.48,reach.z));
-    if(fade<=.001)return 1.;
-    float slope=1.-abs(dot(n,sun));
+    vec3 pos=relative+.5;
     pos.z-=.000082+.00025*slope;
-    // Convert the receiver offset from texels using SUN_SPAN in optics.blood.
     pos+=local*((.58+.86*slope)*64.*shadowStep);
-    float radius=shadowStep*(1.+.82*climateA.y+1.23*smoothstep(.04,.31,pixelWidth));
+    float radius=shadowStep*(1.+.82*climateA.y+1.23*footprint);
     vec2 d=vec2(.41,1.08)*radius,ortho=vec2(-d.y,d.x);
     vec3 a=vec3(d,dot(gradient,d)),b=vec3(ortho,dot(gradient,ortho));
+    // Project the depth slope in tile coordinates before scaling the UVs.
+    pos.x*=shadowAtlas.x;a.x*=shadowAtlas.x;b.x*=shadowAtlas.x;
     float lit=texture(lightDepth,pos-a)+texture(lightDepth,pos+a)+texture(lightDepth,pos-b)+texture(lightDepth,pos+b);
     if(realmLight.w<.5&&ecology.w>.5){
       vec3 c=(a+b)*.91,e=(a-b)*.91;
       lit+=.71*(texture(lightDepth,pos-c)+texture(lightDepth,pos+c)+texture(lightDepth,pos-e)+texture(lightDepth,pos+e));
-      lit=(lit+1.42*texture(lightDepth,pos))/8.26;
-    }else lit*=.25;
-    return mix(1.,lit,fade*mix(.58,1.,climateA.x));
+      return (lit+1.42*texture(lightDepth,pos))/8.26;
+    }
+    return lit*.25;
+  }
+  float distantSun(vec3 relative,vec3 n,float slope){
+    // 192 m span and 384 m depth. The comparison sampler already blends
+    // four neighbouring depths per tap, so use a narrower filter out here.
+    vec3 local=farLightFrame*n;
+    vec2 gradient=clamp(local.xy*(.25/max(.000312,-local.z)),vec2(-1.),vec2(1.));
+    vec3 pos=relative+.5;
+    pos.z-=.00010+.00028*slope;
+    pos+=local*((.50+.78*slope)*192.*shadowAtlas.w);
+    vec2 d=vec2(.31,.65)*shadowAtlas.w*(1.+.38*climateA.y),ortho=vec2(-d.y,d.x);
+    vec3 a=vec3(d*shadowAtlas.yz,dot(gradient,d));
+    pos.xy=pos.xy*shadowAtlas.yz+vec2(shadowAtlas.x,0.);
+    float lit=texture(lightDepth,pos-a)+texture(lightDepth,pos+a);
+    if(realmLight.w>.5)return lit*.5;
+    vec3 b=vec3(ortho*shadowAtlas.yz,dot(gradient,ortho));
+    return (lit+texture(lightDepth,pos-b)+texture(lightDepth,pos+b))*.25;
+  }
+  float sunVisibility(){
+    // Evaluate screen derivatives before taking divergent tile branches.
+    vec3 dx=dFdx(wp),dy=dFdy(wp);
+    vec3 inner=lightFrame*(wp-lightCenter);
+    float closeWeight=sunWeight(inner,lightSnap);
+    vec3 outer=vec3(0.);
+    float farWeight=0.;
+    if(closeWeight<.999&&shadowAtlas.w>0.){
+      outer=farLightFrame*(wp-farLightCenter);
+      // Keep the grazing-sun reach inside the populated scenery corridor.
+      float horizon=1.-smoothstep(118.,158.,depth);
+      farWeight=(1.-closeWeight)*sunWeight(outer,farLightSnap)*horizon;
+    }
+    if(closeWeight+farWeight<=.001)return 1.;
+    vec3 face=cross(dx,dy);
+    face*=inversesqrt(max(1.e-19,dot(face,face)));
+    vec3 n=face*sign(dot(face,sun));
+    float slope=1.-abs(dot(n,sun)),shade=0.;
+    if(closeWeight>.001){
+      float footprint=smoothstep(.04,.31,sqrt(max(dot(dx,dx),dot(dy,dy))));
+      shade=closeWeight*(1.-closeSun(inner,n,slope,footprint));
+    }
+    // Complementary weights keep a shared caster from darkening twice.
+    if(farWeight>.001)shade+=farWeight*(1.-distantSun(outer,n,slope));
+    return 1.-shade*mix(.58,1.,climateA.x);
   }
 
   vec3 scannedNormal(vec3 axis,float height){

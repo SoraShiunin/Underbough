@@ -4,6 +4,7 @@ globalThis.UBGPU=(()=>{
   'use strict';
   const locations={pos:0,corner:0,norm:1,color:2,uv:3,material:4,iModel:5,iNormal:8,iOffset:11,iTint:12};
   const perObject=new Set(['model','normalMat','offset','tint','instanced','opacity','lodWeight','shadow','waterPatch']);
+  const instanceAttributes=new Set(['model','normalMat','offset','tint']);
   const zero=[0,0,0,0];
   const unitMatrix=[1,0,0,0,1,0,0,0,1];
 
@@ -82,7 +83,7 @@ globalThis.UBGPU=(()=>{
     }
     bind(g){
       if(this.disposed)throw Error('Stale GPU mesh');
-      if(!this.vao)this.upload(g);
+      if(!this.vao)return this.upload(g); // Upload leaves this VAO bound with the latest data.
       g.bindVertexArray(this.vao);
       if(this.dirty){
         if(this.parent){
@@ -173,6 +174,9 @@ globalThis.UBGPU=(()=>{
         else (perObject.has(key)?this.draw:this.scene).push(u);
       }
       assignUnits(this.samplers,this.device.textureSlots);
+      // Both the sun and surface vertices read placement from the instance
+      // buffer. Keep the instanced selector and fragment uniforms live.
+      this.batchDraw=this.draw.filter(u=>!instanceAttributes.has(u.key));
       this.linked=true;
     }
     dropStages(){
@@ -192,6 +196,24 @@ globalThis.UBGPU=(()=>{
         default:throw Error('Unsupported shader uniform '+uniform.key);
       }
     }
+    // Uniforms persist on their linked program. Camera and weather arrays
+    // may be mutated in place or recreated, so compare the actual GPU values.
+    sceneBinding(x,value){
+      if(typeof value==='object'){
+        let last=x.previous;
+        if(!last||last.length!==value.length)last=x.previous=new Float32Array(value.length);
+        else{
+          let i=0;
+          while(i<last.length&&Object.is(last[i],Math.fround(value[i])))i++;
+          if(i===last.length)return;
+        }
+        last.set(value);
+        this.binding(x,last);
+      }else if(!Object.is(x.previous,value)){
+        x.previous=value;
+        this.binding(x,value);
+      }
+    }
     apply(u,serial,force){
       this.link();
       const g=this.g,d=this.device,switching=d.current!==this;
@@ -201,11 +223,12 @@ globalThis.UBGPU=(()=>{
         for(const x of this.scene){
           const value=u[x.key]?.value;
           if(value==null)throw Error(this.name+' lacks '+x.key);
-          this.binding(x,value);
+          this.sceneBinding(x,value);
         }
         this.serial=serial;
       }
-      if(switching||changed){
+      // A shader switch alone does not disturb the device's texture units.
+      if(changed||this.textureSerial!==d.textureSerial||this.samplerSource!==u){
         for(let i=0;i<this.samplers.length;i++){
           const x=this.samplers[i],texture=u[x.key]?.value;
           if(!texture)throw Error(this.name+' lacks sampler '+x.key);
@@ -213,10 +236,11 @@ globalThis.UBGPU=(()=>{
           if(!this.samplerSlots)g.uniform1i(x.loc,x.slot);
         }
         this.samplerSlots=true;
+        this.samplerSource=u;this.textureSerial=d.textureSerial;
       }
     }
     object(t,instanced,light){
-      for(const u of this.draw){
+      for(const u of instanced?this.batchDraw:this.draw){
         let value;
         switch(u.key){
           case 'model':value=t.m||unitMatrix;break;
@@ -229,10 +253,11 @@ globalThis.UBGPU=(()=>{
           case 'shadow':value=t.shadow?1:0;break;
           case 'waterPatch':value=t.pool||zero;break;
         }
-        if(u.previous===value&&this.drawSerial===this.serial)continue;
-        u.previous=value;this.binding(u,value);
+        // A batch may precede the first ordinary draw of the new frame.
+        // Track the last write per field so a reused matrix is refreshed.
+        if(u.previous===value&&(u.serial===this.serial||typeof value!=='object'))continue;
+        u.previous=value;u.serial=this.serial;this.binding(u,value);
       }
-      this.drawSerial=this.serial;
     }
     dispose(){
       if(this.dead)return;
@@ -309,7 +334,7 @@ globalThis.UBGPU=(()=>{
       this.anisotropy=this.ext?Math.min(8,g.getParameter(this.ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)):1;
       this.parallel=g.getExtension('KHR_parallel_shader_compile');
       this.programs=new Set();this.targets=new Set();this.textures=new Set();
-      this.bound=[];this.serial=0;this.state=-1;
+      this.bound=[];this.textureSerial=0;this.serial=0;this.state=-1;
       this.textureSlots=g.getParameter(g.MAX_TEXTURE_IMAGE_UNITS);
       this.maxTextureSize=g.getParameter(g.MAX_TEXTURE_SIZE);
       this.samples=g.getParameter(g.SAMPLES);
@@ -342,6 +367,7 @@ globalThis.UBGPU=(()=>{
       if(this.bound[i]===t)return;
       const g=this.gl;
       g.activeTexture(g.TEXTURE0+i);g.bindTexture(g.TEXTURE_2D,t);this.bound[i]=t;
+      this.textureSerial++;
     }
     texture(source,opt={}){
       const g=this.gl,t=g.createTexture(),m=g.TEXTURE_2D;
@@ -379,6 +405,7 @@ globalThis.UBGPU=(()=>{
       if(!this.textures.delete(tex))return;
       if(!this.gl.isContextLost())this.gl.deleteTexture(tex);
       for(let i=0;i<this.bound.length;i++)if(this.bound[i]===tex)this.bound[i]=null;
+      this.textureSerial++;
     }
     targetPass(dest,clear=0){
       const g=this.gl;
@@ -389,6 +416,11 @@ globalThis.UBGPU=(()=>{
         g.depthMask(true);g.colorMask(true,true,true,true);
         g.clear(clear===1?g.DEPTH_BUFFER_BIT:g.DEPTH_BUFFER_BIT|g.COLOR_BUFFER_BIT);
       }
+    }
+    shadowTile(x,size){
+      // Same framebuffer and pipeline, a different light view.
+      this.serial++;
+      this.gl.viewport(x,0,size,size);
     }
     pipeline(id){
       const next=this.pipelines[id];

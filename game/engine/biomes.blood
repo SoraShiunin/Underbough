@@ -41,6 +41,10 @@ pub fn which_epoch(plan: [f64], z: f64) -> i32 {
 
 @export("ub_biome_field")
 pub fn biome_field(plan: [f64], mut dst: [f64], z: f64, span: f64, seam: f64) -> i32 {
+    field_at(plan,mut dst,z,span,seam)
+}
+
+priv fn field_at(plan: [f64], mut dst: [f64], z: f64, span: f64, seam: f64) -> i32 {
     if !valid_plan(plan, z, span) || dst.len() != 3 || !(seam > 0.0) { return -1 }
     let k = epoch_at(plan, z)
     let slot = (std.f64.max(0.0, z - plan[k]) / span).floor()

@@ -57,16 +57,29 @@ setRoute(makeRoute(18101));
 // One immutable profile per active layer. Nearby samples and the lower
 // entry can temporarily switch layers without owning a Wasm allocation.
 const UProfile=UBlood.block(15),UBanks=UBlood.block(2);
-let profileOwner;
+let profileOwner,turnLand;
+function routeProfile(r,u=UProfile){
+  const a=u.view();
+  for(let i=0;i<3;i++)a.set(r.waves[i],i*3);
+  a[9]=r.base;a[10]=r.pitch;a[11]=r.period;a[12]=r.step;a[13]=r.gradePhase;a[14]=r.depth;
+  if(u===UProfile)profileOwner=r;
+  return u;
+}
 function routeSample(z,axis){
-  const r=activeRoute,u=UProfile;
-  if(profileOwner!==r){
-    const a=u.view();
-    for(let i=0;i<3;i++)a.set(r.waves[i],i*3);
-    a[9]=r.base;a[10]=r.pitch;a[11]=r.period;a[12]=r.step;a[13]=r.gradePhase;a[14]=r.depth;
-    profileOwner=r;
-  }
+  const r=activeRoute,u=profileOwner===r?UProfile:routeProfile(r);
   return UBlood.e.ub_profile(u.p,u.n,z,r.biome?biomeWarp(r,z,axis):0,axis);
+}
+// Four longitudinal samples per physics slice. Pass the same world recipe
+// to Blood once without adding transient wheel positions to the art cache.
+function routeSteering(state,axis){
+  const r=activeRoute,p=r.biome,u=profileOwner===r?UProfile:routeProfile(r);
+  if(!p)return UBlood.e.ub_route_steer(u.p,u.n,u.p,0,u.p,0,state.z,0,0,0,0,axis,state.speed,state.hop);
+  if(!turnLand){
+    turnLand=UBlood.block(BIOMES.length);
+    turnLand.view().set(BIOMES.map(b=>b.land[0]));
+  }
+  return UBlood.e.ub_route_steer(u.p,u.n,UEpochs.load(p),p.epochs.length*19,turnLand.p,turnLand.n,
+    state.z,r.biomeOffset,(r.seed%3199)*.0203,BIOME_SPAN,BIOME_SEAM,axis,state.speed,state.hop);
 }
 function center(z){return routeSample(z,0)}
 function slopeX(z){return (center(z+.08)-center(z-.08))/.16}

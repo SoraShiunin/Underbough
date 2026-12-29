@@ -282,7 +282,7 @@ globalThis.UBRenderPass=(()=>{
     }
     init(d,source){
       const r=this.api;
-      this.serial=0;this.commands=[];this.casters=[];this.translucent=[];
+      this.serial=0;this.commands=[];this.casters=[];this.farCasters=[];this.translucent=[];
       this.clipped=[];this.clippedLight=[];this.clippedBlend=[];this.grouped=[];
       this.ops=UBlood.block(4); // Eight 32-bit pass IDs
       const small=this.small=UBlood.small;
@@ -298,16 +298,32 @@ globalThis.UBRenderPass=(()=>{
         maps.noiseAtlas=r.texture(UBRender.noise(d.cloudData),{width:256,height:256,repeat:true,mips:true});
       this.cloud=r.texture(d.cloudData,{width:128,height:128,repeat:true});
       this.maps=maps;
-      this.res=Math.min(r.maxTextureSize,small?1024:2048);
-      this.target=r.target('light');this.target.size(this.res,this.res);
-      const depth=this.target.depth;
-      this.lightSnap=new Float32Array(2);
+      // Two squares in one depth texture leave the material sampler budget
+      // intact. Retry at the phone size if a large framebuffer cannot fit.
+      this.target=r.target('light');
+      const allocate=(near,far)=>{
+        this.target.size(near+far,near);
+        this.res=near;this.farRes=far;
+      };
+      const size=small||r.maxTextureSize<3072?1024:2048;
+      try{allocate(size,size/2)}
+      catch(err){
+        try{
+          if(size===1024)throw err;
+          allocate(1024,512);
+        }catch(_){allocate(1024,0)}
+      }
+      const depth=this.target.depth,width=this.res+this.farRes;
+      const shadowAtlas=[this.res/width,this.farRes/width,this.farRes/this.res,this.farRes?1/this.farRes:0];
+      this.lightSnap=new Float32Array(2);this.farSnap=new Float32Array(2);
       this.frame=new Float32Array(9);this.center=[0,0,0];
+      this.farFrame=new Float32Array(9);this.farCenter=[0,0,0];
       const u=this.params=uniforms({...maps,reflectionSky:this.cloud,instanced:false,model:null,normalMat:null,offset:null,tint:null,eye:null,right:null,up:null,
         forward:null,sun:null,projection:null,opacity:1,lodWeight:1,shadow:0,waterPatch:[0,0,0,0],time:0,inside:0,rain:0,
         groundWet:0,opening:0,marine:null,ambientTone:null,keyTone:null,lightingPhase:null,desertLight:0,
         keyLight:null,ambientLight:null,bedLight:null,fillLight:null,horizonLight:null,zenithLight:null,lampLight:null,
         poolHorizon:null,poolZenith:null,groveTile:null,shadeFocus:null,floodTile:null,lightDepth:depth,lightFrame:this.frame,
+        farLightCenter:this.farCenter,farLightFrame:this.farFrame,farLightSnap:this.farSnap,shadowAtlas,
         lightCenter:this.center,lightSnap:this.lightSnap,shadowStep:0,shadowAspect:0,breeze:null,contactBall:null,trailInk:null,beading:0,ecology:null,climateA:null,climateB:null,realmLight:null,cloudDeck:null,
         realmBed:null,realmEdge:null,realmFilm:null,realmAccent:null,realmHaze:null,realmFill:null,
         bounceLow:new Float32Array(4),bounceHigh:new Float32Array(4),directColor:new Float32Array(4),
@@ -409,7 +425,7 @@ globalThis.UBRenderPass=(()=>{
           for(const target of this.gleam)target.dispose();
         }
       }
-      this.commands.length=this.translucent.length=this.casters.length=0;
+      this.commands.length=this.translucent.length=this.casters.length=this.farCasters.length=0;
       const u=this.params,l=c.weather;
       if(grove!==this.grove){
         this.grove=grove;
@@ -418,7 +434,9 @@ globalThis.UBRenderPass=(()=>{
       const art=l.world,neutral=[0,0,0];
       if(this.regions&&art){
         if(art.a===art.b&&this.home!==art.a&&this.regions.has(art.a))Object.assign(this,this.regions.get(art.a));
-        if(art.b!==this.home)this.prepareRegion(art.b);
+        // A driver without background compilation can block on all three
+        // optional variants. The shared program already covers the full ride.
+        if(art.b!==this.home&&(!riding||this.api.parallel))this.prepareRegion(art.b);
       }
       this.panView=art?.a===16&&art.b===16&&!art.canopy&&c.marine[0]===0;
       this.atHome=!!this.local&&(!art||(art.a===this.home&&art.b===this.home))&&(this.home===13||c.marine[0]===0);
@@ -465,6 +483,11 @@ globalThis.UBRenderPass=(()=>{
       for(let i=0;i<9;i++)this.frame[i]=data[i+36];
       u.shadowStep.value=data[49];u.shadowAspect.value=data[50];
       this.lightSnap[0]=data[52];this.lightSnap[1]=data[53];
+      if(this.farRes){
+        for(let i=0;i<3;i++)this.farCenter[i]=data[i+54];
+        for(let i=0;i<9;i++)this.farFrame[i]=data[i+57];
+        this.farSnap[0]=data[66];this.farSnap[1]=data[67];
+      }
     }
     submit(h,t,z,visible){
       const entry={h,t,z};
@@ -472,12 +495,20 @@ globalThis.UBRenderPass=(()=>{
       if(visible)(t.transparent?this.translucent:this.commands).push(entry);
       if(t.noCaster||t.shadow||t.pool||t.alpha<.995||t.radius>115)return;
       if(t.cast===false||t.cast===undefined&&!this.canShade(t))return;
+      let caster=entry;
       if(t.sphere){
-        // Cast the ball once, with its real radius and centre. Pigment seams,
-        // glaze chips and rotating paint do not change a sphere's silhouette.
+        // One true silhouette. Paint seams never enter either sun volume.
         const shell=this.ballDepth??=this.makeBallDepth(t.sphere);
-        this.casters.push({h,z,geometry:shell.geometry,t:{...t,m:shell.model,count:shell.count}});
-      }else this.casters.push(entry);
+        caster={h,z,geometry:shell.geometry,t:{...t,m:shell.model,count:shell.count}};
+      }
+      const tiles=t.sunTiles??2;
+      if(tiles&2)this.casters.push(caster);
+      if(!(tiles&4))return;
+      // Retain full tree and landmark silhouettes. Tiny ground plants form
+      // the tail of the detail buffer and only need the close projection.
+      if(h.understory!=null&&h.understory<t.from+t.count){
+        if(t.from<h.understory)this.farCasters.push({h,z,t:{...t,count:h.understory-t.from}});
+      }else this.farCasters.push(caster);
     }
     makeBallDepth(radius){
       const mesh=UBRender.orb(radius);
@@ -497,14 +528,14 @@ globalThis.UBRenderPass=(()=>{
         const {h,t}=entry;
         // Custom silhouettes and partial packet views have their own
         // triangle order. Their indices must never be treated as packets.
-        if(!h.groups||!(t.stationary||t.fixed)||entry.geometry||(!light&&t.nearest>110)){out.push(entry);continue;}
+        if(!h.groups||!(t.stationary||t.fixed)||entry.geometry||(light===2&&t.farInside)||(!light&&t.nearest>110)){out.push(entry);continue;}
         const state=h.geometry.userData;
         let batch;
         if(t.fixed){
           // A single plant mesh has many placements. Keep the fully visible
           // ones in the original instance batch. Reserve separate index
           // views only for placements with substantial off-screen geometry.
-          const pool=state.clusters??=[];
+          const pool=state[light===2?'farClusters':'clusters']??=[];
           if(pool.frame!==this.serial){pool.frame=this.serial;pool.used=0;}
           if(pool.used>=16){out.push(entry);continue;}
           batch=pool[pool.used]??={ends:new Uint16Array(h.groups.length/6+1)};
@@ -512,7 +543,7 @@ globalThis.UBRenderPass=(()=>{
           if(batch.total===h.count){out.push(entry);continue;}
           if(batch.total)pool.used++;
         }else{
-          batch=state[light?'lightPackets':'packets']??={ends:new Uint16Array(h.groups.length/6+1)};
+          batch=state[light===2?'farPackets':light?'lightPackets':'packets']??={ends:new Uint16Array(h.groups.length/6+1)};
           if(batch.frame!==this.serial){
             batch.frame=this.serial;batch.offset=t.offset;
             this.visibility(batch,h,t.offset,light);
@@ -535,7 +566,7 @@ globalThis.UBRenderPass=(()=>{
       const c=this.view,eye=light?this.params.lightCenter.value:c.eye;
       const frame=light?this.params.lightFrame.value:null;
       const ends=batch.ends,size=h.packetSize;
-      const total=batch.total=UBRender.packets(h,offset,eye,c,frame,model,batch);
+      const total=batch.total=UBRender.packets(h,offset,eye,c,frame,model,batch,light===2);
       if(!total||total===h.count||!batch.last)return;
       if(!batch.geometry)batch.geometry=this.indexView(h.geometry,new Uint16Array(h.count));
       const array=batch.geometry.index;
@@ -567,7 +598,7 @@ globalThis.UBRenderPass=(()=>{
         if(!count)continue;
         const entry=list[i];
         if(count===1){ready.push(entry);continue}
-        const source=entry.h.geometry,side=a[i*4+1];
+        const source=entry.h.geometry,side=light===2?3:a[i*4+1];
         const bins=source.userData.batches??=[];
         const group=bins[side]??=new UBGPU.Geometry(null,source,source.index,true);
         const last=group.last??=[],data=group.instances;
@@ -587,7 +618,8 @@ globalThis.UBRenderPass=(()=>{
     }
     renderList(list,sky){
       if(sky)this.hidden=0;
-      const solid=this.group(this.clip(list,sky?this.clipped:this.clippedLight,!sky),!sky);
+      const light=sky?0:list===this.farCasters?2:1;
+      const solid=this.group(this.clip(list,sky?this.clipped:this.clippedLight,light),light);
       const end=solid.length;
       if(sky)for(const e of this.clip(this.translucent,this.clippedBlend))solid.push(e);
       const n=solid.length,queue=UBRender.plan.reserve(26*n+4),data=queue.view();
@@ -626,11 +658,25 @@ globalThis.UBRenderPass=(()=>{
       // allocation during a draw can grow the heap and invalidate its view.
       const graph=this.graph??=new Int32Array(8);
       graph.set(new Int32Array(UBlood.e.memory.buffer,ops.p,n));
-      let shadows=0;
+      let shadows=0,farShadows=0;
       for(let i=0;i<n;i++){
         const op=graph[i];
         switch(op){
-          case 4:r.targetPass(this.target,1);shadows=this.renderList(this.casters,false);break;
+          case 4:{
+            // Clear once. Redraw both tiles with the same time and sun,
+            // then restore the close projection before the scene samples it.
+            r.targetPass(this.target,1);
+            if(this.farRes)r.shadowTile(0,this.res);
+            shadows=this.renderList(this.casters,false);
+            if(this.farRes){
+              const {lightFrame,lightCenter}=this.params;
+              r.shadowTile(this.res,this.farRes);
+              lightCenter.value=this.farCenter;lightFrame.value=this.farFrame;
+              try{farShadows=this.renderList(this.farCasters,false)}
+              finally{lightCenter.value=this.center;lightFrame.value=this.frame}
+            }
+            break;
+          }
           case 5:
             r.targetPass(post?this.beauty:null,2);
             stats.draws=this.renderList(this.commands,true);break;
@@ -649,7 +695,8 @@ globalThis.UBRenderPass=(()=>{
       }
       stats.contactOcclusion=!!post;
       stats.visibleTriangles=stats.triangles-this.hidden/3;
-      stats.shadowDraws=shadows;stats.shadowSize=this.res;stats.shadowReused=false;
+      stats.shadowDraws=shadows+farShadows;stats.farShadowDraws=farShadows;
+      stats.shadowSize=this.res;stats.farShadowSize=this.farRes;stats.shadowReused=false;
     }
     dispose(){
       if(this.retired)return;

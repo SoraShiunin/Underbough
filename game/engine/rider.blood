@@ -190,6 +190,10 @@ pub fn race(mut s: [f64], dt: f32, axis: f32, gas: f32) -> i32 {
 
 @export("ub_steer")
 pub fn steering(x: f64, curve: f64, speed: f64, hop: f64) -> f64 {
+    steer_at(x,curve,speed,hop)
+}
+
+priv fn steer_at(x: f64, curve: f64, speed: f64, hop: f64) -> f64 {
     let drift = if hop > 0.0 { 0.0 } else { bound(-curve * speed * speed * 0.010, -0.23, 0.23) }
     bound(x + drift, -1.0, 1.0)
 }

@@ -51,7 +51,7 @@ pub fn packet_bounds(raw: [f32], mut dst: [f32], packet: u32) -> i32 {
 /// of the GPU index buffer. Fully accepted/rejected views leave it resident.
 @budget(max_heap_allocs: 0)
 @export("ub_packets")
-pub fn packet_clip(mut a: [f64], bounds: [f32], mut ends: [u16], count: u32, packet: u32, flags: i32) -> i32 {
+pub fn packet_clip(mut a: [f64], bounds: [f32], mut ends: [u16], count: u32, packet: u32, flags: i32, camera: [f64]) -> i32 {
     let size = packet.to_u64()
     let len = count.to_u64()
     if a.len() != 34 || len > 65535 || size == 0 || bounds.len()%6 != 0 { return -1 }
@@ -59,6 +59,11 @@ pub fn packet_clip(mut a: [f64], bounds: [f32], mut ends: [u16], count: u32, pac
     let light = (flags & 1) != 0
     let fixed = (flags & 2) != 0
     let box = (flags & 4) != 0
+    // For unrotated scenery, the existing bounds also describe the box
+    // relative to the camera. Slots 27..29 hold its origin on sun passes.
+    let sweep = light && !fixed && camera.len() == VIEW_SIZE
+    let far = (flags & 8) != 0
+    let pad = if far { 2.0 } else { 1.0 }
     let planes: [f64; 40] = [0.0; 40]
     let n: u64 = 0
     let limit: u64 = if light { 3 } else { 5 }
@@ -85,7 +90,7 @@ pub fn packet_clip(mut a: [f64], bounds: [f32], mut ends: [u16], count: u32, pac
         planes[n+7] = 0.55*(u.abs()+v.abs()+w.abs())+(if light { 0.5 } else { 0.0 })
         n += 8
     }
-    if n == 0 { return count.to_i32() }
+    if n == 0 && !sweep { return count.to_i32() }
     let total: u64 = 0
     let prior: u64 = 0
     let first = ends.len()
@@ -101,9 +106,12 @@ pub fn packet_clip(mut a: [f64], bounds: [f32], mut ends: [u16], count: u32, pac
                          planes[p+6]*bounds[j+5].to_f64()+planes[p+7]
             if (if light { mid.abs() } else { -mid }) > radius { break false }
         } else { true }
+        let reaches = inside && (!sweep || sun_reaches(camera,
+            a[27]+bounds[j].to_f64(),a[28]+bounds[j+1].to_f64(),a[29]+bounds[j+2].to_f64(),
+            pad+bounds[j+3].to_f64(),pad+bounds[j+4].to_f64(),pad+bounds[j+5].to_f64(),far))
         let start = total
         let old_end = ends[i+1].to_u64()
-        if inside { total += if len-i*size < size { len-i*size } else { size } }
+        if reaches { total += if len-i*size < size { len-i*size } else { size } }
         // A newly visible packet may restore the old end count after
         // another disappears. Compare both endpoints before reuse.
         if start != prior || total != old_end {
@@ -154,6 +162,7 @@ pub fn render_scale(mut s: [f64], height: f64, elapsed: f64) -> f64 {
 
 test "packet kernel preserves the prefix and a rejoined suffix" {
     let c: [f64; 34] = [0.0; 34]
+    let c2: [f64; 1] = [0.0]
     c[18] = 1.0
     // First, third and fourth are visible, replacing only the second
     // of three previously drawn packets. One complete packet stays out.
@@ -162,11 +171,31 @@ test "packet kernel preserves the prefix and a rejoined suffix" {
                             2.0,0.0,0.0,0.0,0.0,0.0,
                             2.0,0.0,0.0,0.0,0.0,0.0]
     let ends: [u16; 5] = [0,480,960,960,1440]
-    assert packet_clip(mut c, boxes, mut ends, 1920, 480, 0) == 1440
+    assert packet_clip(mut c, boxes, mut ends, 1920, 480, 0, c2) == 1440
     assert ends[1] == 480 && ends[2] == 480 && ends[3] == 960 && ends[4] == 1440
     assert c[0] == 1.0 && c[1] == 3.0
     c[0] = 0.0
     c[1] = 0.0
-    assert packet_clip(mut c, boxes, mut ends, 1920, 480, 0) == 1440
+    assert packet_clip(mut c, boxes, mut ends, 1920, 480, 0, c2) == 1440
     assert c[1] == 0.0
+}
+
+test "render kernel keeps a grazing caster and rejects an unreachable one" {
+    let camera: [f64; 69] = [0.0; 69]
+    camera[5] = 1.0
+    camera[12] = 1.0
+    assert render_view(mut camera, 640.0, 640.0, 0.0, 0.0, 90.0,0.12,1140.0,1024.0) == 0
+    assert sun_reaches(camera,40.0,0.0,12.0,2.0,2.0,2.0,true)
+    assert !sun_reaches(camera,-40.0,0.0,12.0,2.0,2.0,2.0,true)
+    assert !sun_reaches(camera,0.0,0.0,184.0,2.0,2.0,2.0,true)
+    camera[68] = 512.0
+    // This ray can only shade the close core. A low axial sun can reach
+    // past the end of that same core, so the distant tile must retain it.
+    assert !sun_reaches(camera,8.0,0.0,15.0,2.0,2.0,2.0,true)
+    assert sun_reaches(camera,8.0,0.0,15.0,2.0,2.0,2.0,false)
+    camera[5] = 1.0
+    camera[12] = 0.0
+    camera[14] = -1.0
+    assert render_view(mut camera,640.0,640.0,0.0,0.0,90.0,0.12,1140.0,1024.0) == 0
+    assert sun_reaches(camera,0.0,0.0,15.0,2.0,2.0,2.0,true)
 }

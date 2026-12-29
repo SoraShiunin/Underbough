@@ -108,8 +108,8 @@
     }
     return UBRender.transform(handle,opts);
   }
-  function camera(w,h,c,res){
-    const fixed=UBRender.camera(w,h,c,res);
+  function camera(w,h,c,res,farRes){
+    const fixed=UBRender.camera(w,h,c,res,farRes);
     const weather=c.weather||CLEAR_SKY;
     fixed.weather=weather;fixed.skySun=weather.sun||fixed.sun;
     return Object.assign(fixed,{
@@ -1522,7 +1522,7 @@
       this.handles.delete(h);h.data=null;h.shade=null;h.groups=null;h.buffer=null;h.disposed=true;this.stats.meshCount=this.handles.size;
     }
     begin(w,h,cam={}){
-      w=Math.max(1,w|0);h=Math.max(1,h|0);this.cam=camera(w,h,cam,this.renderPass?.res);
+      w=Math.max(1,w|0);h=Math.max(1,h|0);this.cam=camera(w,h,cam,this.renderPass?.res,this.renderPass?.farRes);
       this.grove=groveMask(this.cam,this.grove,!!this.renderPass);
       this.transparent.length=0;this.stats.draws=this.stats.triangles=this.stats.visibleTriangles=0;
       if(this.lost)return;

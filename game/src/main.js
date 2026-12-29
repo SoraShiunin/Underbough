@@ -447,8 +447,7 @@
         if(land)landOnLower(land);
       }else{
         const oldZ=state.z,oldX=state.x,oldTime=state.time,wasAirborne=state.hop>0;
-        const curve=(slopeX(state.z+4)-slopeX(state.z-4))*.125;
-        sim.step(d,UBlood.e.ub_steer(steer,curve,state.speed,state.hop),throttle);readState();
+        sim.step(d,routeSteering(state,steer),throttle);readState();
         progress(0,state.z-oldZ,state.time-oldTime);
         refreshContacts(route,state.z);
         if(!sim.get(6))detect(oldZ,oldX,wasAirborne);
@@ -544,9 +543,19 @@
       if(flight)requestFrame();return;
     }
     if(mode==='warming'||(mode==='title'&&begin.disabled)){
+      // Build the common material during trail preparation when the
+      // selected route can change biome or starts outside the menu preset.
+      const pass=course.device.renderPass;
+      const order=journey?.epochs?.[0]?.order;
+      const shared=mode==='warming'&&pass&&(multi?.run||order?.length>1||
+        (order?.[0]??0)!==pass.home||(journey&&book.auto&&book.meter[0]>=450));
+      if(shared)pass.warmRegions?.();
       course.streamAround(course.layer,state.z,false,state.speed);
       if(!course.canStart(state.z)||(mode==='title'&&course.layer.last===null)){requestFrame();return;}
       if(mode==='warming'){
+        if(shared&&pass.preparingRegions){
+          pass.preparingRegions.then(requestFrame);return;
+        }
         multi?.warmed();
         const delay=multi?.startDelay()||0;
         if(delay>0){description.textContent=multi.warmStatus();requestFrame();return;}
@@ -554,7 +563,6 @@
         beginPreparedRun();
       }
       else {
-        const pass=course.device.renderPass;
         if(pass?.preparingRegions&&route.menuBiome!==pass.home){
           pass.preparingRegions.then(requestFrame);return;
         }

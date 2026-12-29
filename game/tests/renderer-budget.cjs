@@ -212,34 +212,73 @@ for(let i=0;i<600;i++){
   assert.equal(lamp.casters.pop().geometry,cast.geometry,'different finishes reuse one light mesh');
 }
 
-// A moving camera must draw the whole sun volume once before colour, at
-// both resolutions. Include a dense stationary crown and moving leaves.
+// A moving camera refreshes both tiles in one atlas before colour. A small
+// device can fall back to one tile if the atlas cannot be allocated.
 const shadow=Object.create(UBRenderPass.prototype),log=[],info={};
 const crown=fixed(0),tree=fixed(1),wind=fixed(2);
 crown.h={count:crown.t.count,leafCount:8000};
 wind.t.coverage=.8;
 Object.assign(shadow,{
-  params:{projection:{value:[1,1,1,1]}},target:{},casters:[crown,tree,wind],
+  params:{projection:{value:[1,1,1,1]},lightCenter:{},lightFrame:{}},
+  frame:[1],farFrame:[2],farCenter:[0,0,50],target:{},casters:[crown,tree,wind],farCasters:[tree,wind],
   ops:runtime.block(4),postU:{finishArt:{value:[0]},projection:{}},
   api:{targetPass(target,clear){if(clear===1){assert.equal(target,shadow.target);log.push('clear')}},
-    screen(){}},
+    shadowTile(x,size){log.push([x,size])},screen(){}},
   beauty:{resolve(){}},gleam:[{},{}],gleamU:{colorMap:{},spread:{},extractLight:{}},
   renderList(list,scene){
+    const far=list===this.farCasters;
+    assert.equal(this.params.lightFrame.value,far?this.farFrame:this.frame);
+    assert.equal(this.params.lightCenter.value,far?this.farCenter:this.center);
     if(scene){log.push('eye');return 0}
-    assert.equal(list,this.casters);log.push('sun');return list.length;
+    if(!far)assert.equal(list,this.casters);
+    log.push(far?'far':'sun');return list.length;
   }
 });
 for(const post of [true,false]){
   shadow.small=!post;shadow.res=post?2048:1024;shadow.usePost=post;
   for(const z of [0,.45,.98,1.52,2.1,15.9,16.3,36.8]){
-    shadow.center=[0,0,z];log.length=0;
+    shadow.farRes=z===0?0:shadow.res/2;
+    shadow.params.lightCenter.value=shadow.center=[0,0,z];
+    shadow.params.lightFrame.value=shadow.frame;log.length=0;
     shadow.renderFrame(info);
-    assert.deepEqual(log,['clear','sun','eye']);
+    assert.deepEqual(log,shadow.farRes?['clear',[0,shadow.res],'sun',[shadow.res,shadow.farRes],'far','eye']:['clear','sun','eye']);
     assert.equal(info.shadowReused,false);
-    assert.equal(info.shadowDraws,3);
+    assert.equal(info.farShadowDraws,shadow.farRes?2:0);
+    assert.equal(info.shadowDraws,shadow.farRes?5:3);
   }
 }
 shadow.ops.dispose();
+
+// Packets from a distant caster must survive independent of the close tile.
+// Keep big crowns while skipping the optional fine ground-cover suffix.
+{
+  const c=vm.runInContext('UBRender.camera(360,640,{eye:[0,0,0],target:[0,0,1],sun:[0,1,0],lead:1,ball:[0,0,4]},1024,512)',context);
+  d.cam=c;pass.serial++;
+  Object.assign(pass,{view:c,commands:[],casters:[],farCasters:[],translucent:[]});
+  h.understory=h.count-72;
+  d.draw(h,{offset:[0,0,104]});
+  assert.equal(pass.casters.length,0);
+  assert.equal(pass.farCasters.length,1);
+  assert.equal(pass.farCasters[0].t.count,h.understory);
+  assert.equal(pass.commands[0].t.count,h.count);
+  assert.equal(pass.farCasters[0].t.farInside,true);
+  d.draw(h,{offset:[0,0,104],from:h.understory,count:72});
+  assert.equal(pass.farCasters.length,1);
+  delete h.understory;
+  const entry={h,t:{stationary:true,from:0,count:h.count,offset,nearest:8}};
+  pass.params={lightCenter:{value:[0,0,8]},lightFrame:{value:[.02,0,0,0,.02,0,0,0,.006]}};
+  // At noon the right bank cannot shade the narrow portrait view.
+  pass.params.lightCenter.value=[32,0,8];
+  assert.equal(pass.clip([entry],[],2).length,0);
+  // A wide eye sees both banks. Their two light views must stay independent.
+  pass.view=vm.runInContext('UBRender.camera(1920,360,{eye:[0,0,0],target:[0,0,1],sun:[0,1,0],fov:1.6},2048,1024)',context);
+  pass.serial++;pass.params.lightCenter.value=[0,0,8];
+  const close=pass.clip([entry],[],1)[0].geometry;
+  pass.params.lightCenter.value=[32,0,8];
+  const distant=pass.clip([entry],[],2)[0].geometry;
+  assert.notEqual(close,distant);
+  assert.notEqual(close.index[0],distant.index[0]);
+}
 
 // Retained geometry can straddle the camera after a bend. It belongs in
 // the sun pass only, including during its final partial-coverage fade.

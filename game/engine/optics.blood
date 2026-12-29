@@ -1,9 +1,12 @@
 /// World coordinates are +Z forward. All matrices use column-major layout.
 /// Each view stores eye, forward, right, up, sun, lens, four side planes,
-/// snapped shadow centre and light frame, then the clip projection.
+/// near centre and light frame, clip projection, then the distant grid.
+/// Both volumes share the sun axes, each with a separate world texel grid.
 namespace underbough
 
-priv const VIEW_SIZE: u64 = 54
+priv const VIEW_SIZE: u64 = 69
+priv const VISTA_SPAN: f64 = 192.0
+priv const VISTA_DEPTH: f64 = 384.0
 priv const SUN_SPAN: f64 = 64.0
 priv const SUN_DEPTH: f64 = 176.0
 
@@ -32,35 +35,45 @@ priv fn shadow_grid(mut c: [f64], res: f64) {
         up[1] = 0.0
         up[2] = -y
     }
-    let a: f64 = 0.0
-    let b: f64 = 0.0
     // On entry the centre slots hold the world-space ball and the first
     // two frame slots hold the ride flag and eased speed. Read them before
     // writing the projection. No previous frame axis can equal the flag.
     let riding = c[36] == 1.0 && c[37].is_finite() &&
         c[33].is_finite() && c[34].is_finite() && c[35].is_finite()
-    // Keep the entire ball inside the 0.31 * 64 m full-strength region.
-    // Moving the focus instead of scaling the map preserves texel spacing.
-    let ahead = if riding { 11.5 + 6.0*bound(c[37], 0.0, 1.0) } else { 15.0 }
-    for i in 0..3 {
-        let origin = if riding { c[33+i] } else { c[i] }
-        let v = origin + c[3+i]*ahead
-        c[33+i] = v
-        a += v*right[i]
-        b += v*up[i]
-    }
-    let stride = SUN_SPAN/res
-    a = (a/stride + 0.5).floor()*stride - a
-    b = (b/stride + 0.5).floor()*stride - b
-    // Lock depth sampling to texels, but keep the edge fade on the true
-    // moving focus. These are signed offsets in normalised light space.
-    c[52] = a/SUN_SPAN
-    c[53] = b/SUN_SPAN
-    for i in 0..3 {
-        c[33+i] += right[i]*a + up[i]*b
-        c[36+i*3] = narrow(right[i]/SUN_SPAN)
-        c[37+i*3] = narrow(up[i]/SUN_SPAN)
-        c[38+i*3] = narrow(-c[12+i]/SUN_DEPTH)
+    let lead = if riding { bound(c[37], 0.0, 1.0) } else { 0.0 }
+    // Place the distant tile first, before replacing the ball inputs.
+    // The full-strength inner tile always contains the entire marble.
+    let first: u64 = if c[68] > 0.0 { 0 } else { 1 }
+    for tile in first..2 {
+        let near = tile == 1
+        let ahead = if near {
+            if riding { 11.5+6.0*lead } else { 15.0 }
+        } else { if riding { 54.0+12.0*lead } else { 50.0 } }
+        let at: u64 = if near { 33 } else { 54 }
+        let snap: u64 = if near { 52 } else { 66 }
+        let span = if near { SUN_SPAN } else { VISTA_SPAN }
+        let depth = if near { SUN_DEPTH } else { VISTA_DEPTH }
+        let stride = span/(if near { res } else { c[68] })
+        let a: f64 = 0.0
+        let b: f64 = 0.0
+        for i in 0..3 {
+            let origin = if riding { c[33+i] } else { c[i] }
+            let v = origin + c[3+i]*ahead
+            c[at+i] = v
+            a += v*right[i]
+            b += v*up[i]
+        }
+        // Keep both fades continuous as the sample grids cross texel edges.
+        a = (a/stride + 0.5).floor()*stride - a
+        b = (b/stride + 0.5).floor()*stride - b
+        c[snap] = a/span
+        c[snap+1] = b/span
+        for i in 0..3 {
+            c[at+i] += right[i]*a + up[i]*b
+            c[at+3+i*3] = narrow(right[i]/span)
+            c[at+4+i*3] = narrow(up[i]/span)
+            c[at+5+i*3] = narrow(-c[12+i]/depth)
+        }
     }
 }
 
@@ -144,43 +157,69 @@ pub fn model_frame(mut a: [f64]) -> i32 {
 
 /// Conservative clip against the view, then intersect a swept sun ray
 /// with all four side planes. Off-screen trees can still shade the trail.
-priv fn sun_reaches(c: [f64], a: [f64], x: f64, y: f64, z: f64) -> bool {
+priv fn sun_reaches(c: [f64], x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, far: bool) -> bool {
     let first = -2.0
-    let last = SUN_DEPTH + 2.0
-    let w = a[3]+0.95
-    let h = a[4]+0.95
-    let d = a[5]+0.95
-    for j in 0..4 {
+    let last = VISTA_DEPTH + 2.0
+    // Intersect all intervals on the same ray. A caster behind the rider
+    // still matters if its ray enters the view before the last receiver.
+    let planes: u64 = if far { 5 } else { 4 }
+    for j in 0..planes {
         let k = 21+j*3
-        let r = c[k]
-        let s = c[k+1]
-        let t = c[k+2]
+        let r = if j == 4 { -c[3] } else { c[k] }
+        let s = if j == 4 { -c[4] } else { c[k+1] }
+        let t = if j == 4 { -c[5] } else { c[k+2] }
         let ksun = r*c[12]+s*c[13]+t*c[14]
-        let end = r*x+s*y+t*z+r.abs()*w+s.abs()*h+t.abs()*d
+        let end = r*x+s*y+t*z+r.abs()*w+s.abs()*h+t.abs()*d+(if j == 4 { 158.0 } else { 0.0 })
         if ksun > 0.0 { last = std.f64.min(last, end/ksun) }
         else if ksun < 0.0 { first = std.f64.max(first, end/ksun) }
         else if end < 0.0 { return false }
         if first > last { return false }
     }
-    true
-}
-
-priv fn hits_light(c: [f64], a: [f64], box: bool) -> bool {
-    let x = a[0]-c[33]
-    let y = a[1]-c[34]
-    let z = a[2]-c[35]
-    for j in 0..3 {
-        let u = c[36+j]
-        let v = c[39+j]
-        let w = c[42+j]
-        let span = if box { u.abs()*a[3]+v.abs()*a[4]+w.abs()*a[5] }
-            else if j == 2 { a[6]/SUN_DEPTH } else { a[6]/SUN_SPAN }
-        if (u*x+v*y+w*z).abs() > 0.5+span { return false }
+    // Sun rays keep the same light-plane X and Y. If the entire padded
+    // shadow lands inside the close tile's solid core, the shader gives
+    // the outer sample zero weight. Test the whole feasible depth interval
+    // as well, so dawn and dusk never lose long shadows through this hole.
+    if far && c[68] > 0.0 && last-first < 0.72*SUN_DEPTH {
+        let q = x+(c[0]-c[33])
+        let p = y+(c[1]-c[34])
+        let r = z+(c[2]-c[35])
+        let axial = q*c[12]+p*c[13]+r*c[14]
+        let extent = w*c[12].abs()+h*c[13].abs()+d*c[14].abs()
+        if first-axial-extent > -0.36*SUN_DEPTH && last-axial+extent < 0.36*SUN_DEPTH {
+            for j in 0..2 {
+                let u = c[36+j]
+                let v = c[39+j]
+                let k = c[42+j]
+                let side = (u*q+v*p+k*r).abs()+u.abs()*w+v.abs()*h+k.abs()*d
+                if side >= 0.30 { return true }
+            }
+            return false
+        }
     }
     true
 }
 
-/// Return bit 0 for camera coverage and bit 1 for shadow coverage.
+/// Outside = 0, intersects = 1, completely enclosed = 2.
+priv fn sun_box(c: [f64], a: [f64], box: bool, at: u64, span: f64, depth: f64) -> i32 {
+    let enclosed = box
+    let x = a[0]-c[at]
+    let y = a[1]-c[at+1]
+    let z = a[2]-c[at+2]
+    for j in 0..3 {
+        let u = c[at+3+j]
+        let v = c[at+6+j]
+        let w = c[at+9+j]
+        let r = if box { u.abs()*a[3]+v.abs()*a[4]+w.abs()*a[5] }
+            else if j == 2 { a[6]/depth } else { a[6]/span }
+        let distance = (u*x+v*y+w*z).abs()
+        if distance > 0.5+r { return 0 }
+        if distance+r > 0.5 { enclosed = false }
+    }
+    if enclosed { 2 } else { 1 }
+}
+
+/// Bits 0, 1 and 2 mark the camera, near and far sun tiles. Bit 3 lets
+/// the far pass bypass packet copies when the padded box is fully inside.
 /// Scratch 7..11 stores camera-relative position, depth and near extent.
 @export("ub_project")
 pub fn project_object(c: [f64], mut a: [f64], box: i32, shadows: i32) -> i32 {
@@ -192,16 +231,17 @@ pub fn project_object(c: [f64], mut a: [f64], box: i32, shadows: i32) -> i32 {
     let radius = a[6]
     let extent = if box != 0 { c[3].abs()*a[3]+c[4].abs()*a[4]+c[5].abs()*a[5] } else { radius }
     let visible = d+extent >= c[17] && d-extent <= c[18]
+    let enclosed = visible && box != 0 && d+extent <= 158.0
     if visible && box != 0 {
         for j in 0..4 {
             let k = 21+j*3
             let u = c[k]
             let v = c[k+1]
             let w = c[k+2]
-            if u*x+v*y+w*z+u.abs()*a[3]+v.abs()*a[4]+w.abs()*a[5] < 0.0 {
-                visible = false
-                break
-            }
+            let side = u*x+v*y+w*z
+            let half = u.abs()*a[3]+v.abs()*a[4]+w.abs()*a[5]
+            if side < half { enclosed = false }
+            if side < -half { visible = false; break }
         }
     } else if visible {
         visible = (x*c[6]+y*c[7]+z*c[8]).abs()*c[15] <= d+radius*c[19] &&
@@ -213,14 +253,26 @@ pub fn project_object(c: [f64], mut a: [f64], box: i32, shadows: i32) -> i32 {
     a[10] = d
     a[11] = d-extent
     let flags: i32 = if visible { 1 } else { 0 }
-    if shadows != 0 && radius <= 115.0 && (shadows == 2 || hits_light(c,a,box != 0)) && sun_reaches(c,a,x,y,z) {
-        flags += 2
+    if shadows != 0 && radius <= 115.0 {
+        let near = shadows == 2 || sun_box(c,a,box != 0,33,SUN_SPAN,SUN_DEPTH) > 0
+        // Skip details smaller than a distant texel. Keep a tree outside
+        // the eye frustum if a grazing sun can sweep it across the trail.
+        let far = if shadows == 1 && c[68] > 0.0 && 2.0*radius*c[68] >= VISTA_SPAN {
+            sun_box(c,a,box != 0,54,VISTA_SPAN,VISTA_DEPTH)
+        } else { 0 }
+        // A visible box already intersects all four side half-spaces.
+        let pad = if far > 0 { 2.0 } else { 0.95 }
+        if (near || far > 0) && ((visible && d-extent <= 158.0) ||
+            sun_reaches(c,x,y,z,a[3]+pad,a[4]+pad,a[5]+pad,!near)) {
+            if near { flags += 2 }
+            if far > 0 { flags += if far == 2 && enclosed && !near { 12 } else { 4 } }
+        }
     }
     flags
 }
 
 test "render view preserves clipped casters and rejects a sphere behind camera" {
-    let c: [f64; 54] = [0.0; 54]
+    let c: [f64; 69] = [0.0; 69]
     c[5] = 1.0
     c[12] = 1.0
     assert render_view(mut c, 800.0, 800.0, 0.0, 0.0, 90.0, 0.12, 180.0, 2048.0) == 0
@@ -243,7 +295,7 @@ test "render shadow fade follows the camera across texel boundaries" {
         let stride = SUN_SPAN/res
         for i in 0..2 {
             let x = stride*(0.49+0.02*i.to_f64())
-            let c: [f64; 54] = [0.0; 54]
+            let c: [f64; 69] = [0.0; 69]
             c[0] = x
             c[2] = x-15.0
             c[5] = 1.0
@@ -261,7 +313,7 @@ test "render shadow lead follows the ball without moving the texel lattice" {
     // A translated ball with a vertical sun makes both light-plane axes
     // observable. Check the continuous focus and the snapped storage grid.
     for i in 0..5 {
-        let c: [f64; 54] = [0.0; 54]
+        let c: [f64; 69] = [0.0; 69]
         c[5] = 1.0
         c[13] = 1.0
         c[33] = -3.147
@@ -280,5 +332,38 @@ test "render shadow lead follows the ball without moving the texel lattice" {
         // A subsequent non-ride view must never inherit the old ball.
         shadow_grid(mut c, 1024.0)
         assert c[33] == 0.0 && c[35] == 15.0
+    }
+}
+
+test "render kernel covers the distant trail at both speeds and resolutions" {
+    for device in 0..2 {
+        let res = if device == 0 { 1024.0 } else { 2048.0 }
+        for speed in 0..2 {
+            let c: [f64; 69] = [0.0; 69]
+            c[2] = 90000.127
+            c[5] = c[2]+1.0
+            c[13] = 1.0
+            c[35] = c[2]+4.0
+            c[36] = 1.0
+            c[37] = speed.to_f64()
+            c[68] = res*0.5
+            assert render_view(mut c, 540.0, 960.0, 0.0, 0.0, 75.0, 0.09, 1140.0, res) == 0
+            let focus = c[56]+VISTA_SPAN*c[67]-c[2]-4.0
+            assert (focus-54.0-12.0*speed.to_f64()).abs() < 0.000001
+            let grid = c[56]*c[68]/VISTA_SPAN
+            assert grid == grid.floor()
+            let a: [f64; 12] = [0.0; 12]
+            for j in 3..7 { a[j] = 1.0 }
+            a[2] = c[2]+4.0
+            assert project_object(c,mut a,1,1) == 7
+            a[2] += 100.0
+            assert project_object(c,mut a,1,1) == 13
+            a[2] += 75.0
+            assert project_object(c,mut a,1,1) == 1
+            // A slim trunk outside the phone view can shade the trail.
+            a[2] = c[2]+88.0
+            a[1] = 74.0
+            assert project_object(c,mut a,1,1) == 4
+        }
     }
 }

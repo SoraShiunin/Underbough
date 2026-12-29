@@ -30,32 +30,30 @@ class MultiBotRace {
       return {id:'bot-'+(i+1),name:MULTI_BOT_FIELD[i][0],color:MULTI_BOT_FIELD[i][1],
         surface,brain,actual,sweep,startX:x,finished:false};
     });
+    // Rivals share a seeded centreline but keep their own obstacle windows.
+    this.profile=routeProfile(this.riders[0].surface,UBlood.block(15));
   }
   dispose(){
     for(const r of this.riders){r.actual.dispose();r.sweep.dispose();r.brain.dispose()}
-    this.elapsed.dispose();this.riders.length=0;
+    this.profile.dispose();this.elapsed.dispose();this.riders.length=0;
   }
-  _drive(r,decide){
-    const s=r.actual.slot,b=r.brain;
-    let curve=0,ahead=0;
-    if(decide){
-      const z=s.view()[0];
-      refreshContacts(r.surface,z);
-      // The centreline is evaluated by the same geometry sampler as the track.
-      withRoute(r.surface,()=>{
-        curve=(slopeX(z+4)-slopeX(z-4))*.125;
-        ahead=(slopeX(z+14)-slopeX(z+5))/9;
-      });
+  _drive(r,ticks){
+    const s=r.actual.slot,b=r.brain,p=this.profile;
+    for(let used=0;used<ticks;){
+      const phase=(this.tick+used)&3;
+      if(!phase)refreshContacts(r.surface,s.view()[0]);
+      const list=r.surface.contacts,w=r.sweep.update(list);
+      const n=UBlood.check(UBlood.e.ub_drive_ticks(s.p,s.n,b.p,b.n,w.p,w.n,p.p,p.n,
+        list.length,r.surface.window,phase,ticks-used));
+      if(!n){r.finished=true;return}
+      used+=n;
     }
-    const list=r.surface.contacts,w=r.sweep.update(list);
-    r.finished=!!UBlood.check(UBlood.e.ub_drive(s.p,s.n,b.p,b.n,w.p,w.n,list.length,+decide,curve,ahead));
   }
   step(dt,_progress,_player){
     if(this.riders.some(r=>!r.finished)){
       const u=this.elapsed,slices=UBlood.check(UBlood.e.ub_bot_ticks(u.p,u.n,dt));
-      for(let i=0;i<slices;i++,this.tick++){
-        for(const rider of this.riders)if(!rider.finished)this._drive(rider,(this.tick&3)===0);
-      }
+      if(slices)for(const rider of this.riders)if(!rider.finished)this._drive(rider,slices);
+      this.tick+=slices;
     }
     return this.riders.map(r=>{
       const s=r.actual.slot.view();

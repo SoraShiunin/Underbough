@@ -173,7 +173,13 @@ class BiomePlan {
     }
     return found;
   }
-  trim(z){while(this.epochs.length>2&&this.epochs[1].start<z-174)this.epochs.shift();}
+  trim(z){
+    const first=this.epochs[0];
+    while(this.epochs.length>2&&this.epochs[1].start<z-174)this.epochs.shift();
+    // Blood and the tread cache follow the retained plan, even when a
+    // camera or sample looks back past its new first transition.
+    if(first!==this.epochs[0])this.samples.clear();
+  }
 }
 function biomeId(route,z){return route.biome?route.biome.id(route.biomeOffset+z):0;}
 function biomeField(route,z){return route.biome?route.biome.blend(route.biomeOffset+z):null;}

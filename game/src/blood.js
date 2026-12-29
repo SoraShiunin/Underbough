@@ -111,10 +111,10 @@ const UBRender=(()=>{
   const input=new Stream(Float32Array),shape=new Stream(Float32Array),shade=new Stream(Float32Array);
   const index=new Stream(Uint16Array),outIndex=new Stream(Uint16Array);
   const plan=new Stream(Float64Array),batch=new Stream(Int32Array);
-  const view=block(54),model=block(41),project=block(12),light=block(90),meta=block(8),clips=block(34);
+  const view=block(69),model=block(41),project=block(12),light=block(90),meta=block(8),clips=block(34);
   const neutral=[0,0,0],white=[1,1,1];
   let active;
-  function camera(w,h,c,res){
+  function camera(w,h,c,res,farRes=0){
     const eye=c.eye||neutral,ball=c.ball;
     const a=view.view();
     a.set(eye,0);a.set(c.target||[0,0,1],3);
@@ -123,7 +123,7 @@ const UBRender=(()=>{
     const ride=Number.isFinite(c.lead)&&ball&&Number.isFinite(ball[0])&&Number.isFinite(ball[1])&&Number.isFinite(ball[2]);
     const lead=ride?Math.min(1,Math.max(0,c.lead)):0;
     if(ride){a[33]=ball[0];a[34]=ball[1];a[35]=ball[2]}
-    a[36]=ride?1:0;a[37]=lead;
+    a[36]=ride?1:0;a[37]=lead;a[68]=farRes;
     check(e.ub_view(view.p,view.n,w,h,c.bank||0,c.seaGrade||0,c.fov||1.02,c.near||.12,c.far||185,res||2048));
     const data=Array.from(a);
     const v=at=>data.slice(at,at+3);
@@ -160,7 +160,7 @@ const UBRender=(()=>{
     if(t.box)a.set(t.box,3);else a.fill(t.radius,3,6);
     a[6]=t.radius;
     const flags=check(e.ub_project(view.p,view.n,project.p,project.n,+!!t.box,shadows));
-    t.nearest=a[11];t.cast=!!(flags&2);
+    t.nearest=a[11];t.sunTiles=flags&6;t.cast=!!t.sunTiles;t.farInside=!!(flags&8);
     return flags;
   }
   function inputBounds(size){
@@ -197,20 +197,25 @@ const UBRender=(()=>{
     const count=check(e.ub_orb(shape.p,shape.n,outIndex.p,outIndex.n,radius));
     return {count,data:shape.view().slice(),index:outIndex.view().slice()};
   }
-  function packets(h,offset,eye,c,frame,m,batch){
+  function packets(h,offset,eye,c,frame,m,batch,far){
     const a=clips.view();
     for(let i=0;i<3;i++)a[i]=offset[i]-eye[i];
     if(m)a.set(m,3);
     if(h.box){a.set(h.center,12);a.set(h.box,15)}
+    const sweep=frame&&!m&&c.gpuView;
     if(frame){
       for(let i=0;i<3;i++)for(let j=0;j<3;j++)a[18+3*i+j]=frame[i+3*j];
+      if(sweep){
+        if(c!==active){view.view().set(c.gpuView);active=c}
+        for(let i=0;i<3;i++)a[27+i]=offset[i]-c.eye[i];
+      }
     }else{
       for(let i=0;i<4;i++)a.set(c.planes[i],18+3*i);
       a.set(c.f,30);a[33]=c.near;
     }
     input.set(h.groups);outIndex.set(batch.ends);
     const total=check(e.ub_packets(clips.p,clips.n,input.p,input.n,outIndex.p,outIndex.n,h.count,h.packetSize,
-      (frame?1:0)|(m?2:0)|(h.box?4:0)));
+      (frame?1:0)|(m?2:0)|(h.box?4:0)|(far?8:0),view.p,sweep?view.n:0));
     if(total&&total<h.count){
       const changed=clips.view();
       batch.first=changed[0];batch.last=changed[1];

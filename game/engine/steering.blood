@@ -1,0 +1,62 @@
+/// Sampling each side of the wheelbase in one call keeps the 120 Hz
+/// controller independent of the renderer's working set of biome rows.
+namespace underbough
+
+priv fn plain_slope(profile: [f64], z: f64) -> f64 {
+    (profile_at(profile, z+0.08, 0.0, 0)-profile_at(profile, z-0.08, 0.0, 0))/0.16
+}
+
+priv fn plain_curve(profile: [f64], z: f64) -> f64 {
+    (plain_slope(profile,z+4.0)-plain_slope(profile,z-4.0))*0.125
+}
+
+/// Do not collapse the two finite differences, round the station or use
+/// one biome for both ends. A single axle can straddle a region seam.
+priv fn ride_center(profile: [f64], plan: [f64], land: [f64], z: f64,
+                    offset: f64, theta: f64, span: f64, seam: f64) -> f64 {
+    let field: [f64; 3] = [0.0; 3]
+    if field_at(plan, mut field, offset+z, span, seam) < 0 { return 0.0 }
+    let a = field[0].to_u64()
+    let b = field[1].to_u64()
+    let warp = if a == 0 && b == 0 { 0.0 }
+        else { warp_at(z, theta, mix(land[a], land[b], field[2]), 0) }
+    profile_at(profile, z, warp, 0)
+}
+
+priv fn ride_slope(profile: [f64], plan: [f64], land: [f64], z: f64,
+                   offset: f64, theta: f64, span: f64, seam: f64) -> f64 {
+    let left = ride_center(profile, plan, land, z+0.08, offset, theta, span, seam)
+    let right = ride_center(profile, plan, land, z-0.08, offset, theta, span, seam)
+    (left-right)/0.16
+}
+
+@budget(max_heap_allocs: 0)
+@export("ub_route_steer")
+pub fn route_steer(profile: [f64], plan: [f64], land: [f64], z: f64, offset: f64,
+                   theta: f64, span: f64, seam: f64, axis: f64, speed: f64, hop: f64) -> f64 {
+    if hop > 0.0 || profile.len() != 15 { return steer_at(axis, 0.0, speed, hop) }
+    if plan.len() == 0 { return steer_at(axis, plain_curve(profile,z), speed, hop) }
+    if land.len() != REGIONS { return steer_at(axis, 0.0, speed, hop) }
+    let ahead = ride_slope(profile, plan, land, z+4.0, offset, theta, span, seam)
+    let behind = ride_slope(profile, plan, land, z-4.0, offset, theta, span, seam)
+    steer_at(axis, (ahead-behind)*0.125, speed, hop)
+}
+
+test "steering kernel preserves the trial curve, seams and airborne controls" {
+    let r: [f64; 15] = [0.0; 15]
+    r[0] = 4.5
+    r[1] = 0.034
+    let empty: [f64; 0] = []
+    let plan: [f64; 19] = [0.0; 19]
+    plan[1] = 2.0
+    plan[3] = 1.0
+    let land: [f64; 17] = [0.0; 17]
+    land[1] = 1.05
+    let curve = plain_curve(r,75.0)
+    assert route_steer(r,empty,empty,75.0,0.0,0.0,0.0,0.0,0.23,31.0,0.0) == steering(0.23,curve,31.0,0.0)
+    assert route_steer(r,plan,land,75.0,0.0,0.2,1344.0,36.0,0.23,31.0,0.0) == steering(0.23,curve,31.0,0.0)
+    let z = 1296.0
+    let expected = route_profile(r,z,route_warp(z,0.2,0.525,0),0)
+    assert ride_center(r,plan,land,z,48.0,0.2,1344.0,36.0) == expected
+    assert route_steer(r,plan,land,z,48.0,0.2,1344.0,36.0,0.2,28.0,0.1) == 0.2
+}

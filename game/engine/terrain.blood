@@ -9,6 +9,10 @@ pub fn decor(s: u32) -> u32 { s * 1664525 + 1013904223 }
 
 @export("ub_warp")
 pub fn route_warp(z: f64, theta: f64, amount: f64, axis: i32) -> f64 {
+    warp_at(z,theta,amount,axis)
+}
+
+priv fn warp_at(z: f64, theta: f64, amount: f64, axis: i32) -> f64 {
     if axis == 0 { amount*(1.76*(z*0.038+theta).sin()+0.91*(z*0.081-theta*0.53).sin()) }
     else { amount*(0.49*(z*0.056+theta).sin()+0.22*(z*0.132-theta*0.81).sin()) }
 }
@@ -27,6 +31,10 @@ priv fn ridge_at(z: f64, x: f64, theta: f64, strength: f64, shape: f64, depth: f
 
 @export("ub_profile")
 pub fn route_profile(r: [f64], z: f64, warp: f64, axis: i32) -> f64 {
+    profile_at(r,z,warp,axis)
+}
+
+priv fn profile_at(r: [f64], z: f64, warp: f64, axis: i32) -> f64 {
     if r.len() != 15 { return 0.0 }
     let lower = r[14] != 0.0
     if axis == 0 {
