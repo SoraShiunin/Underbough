@@ -46,6 +46,10 @@ pub fn widen(x: f64, side: f64, strength: f64, cut: f64, detour: f64) -> f64 {
 
 @export("ub_channel")
 pub fn channel(strength: f64, side: f64, z: f64, x: f64) -> f64 {
+    channel_at(strength,side,z,x)
+}
+
+priv fn channel_at(strength: f64, side: f64, z: f64, x: f64) -> f64 {
     if strength == 0.0 { return 0.0 }
     let side_height: f64 = if x * side > 0.0 { -0.44 } else { 0.66 }
     strength * (side_height * smooth(0.0, 1.48, x.abs()) +
@@ -55,6 +59,11 @@ pub fn channel(strength: f64, side: f64, z: f64, x: f64) -> f64 {
 @export("ub_rise")
 pub fn rise(y: f64, d: f64, x: f64, side: f64, lip: f64, jump: f64,
             bank: f64, turn: f64) -> f64 {
+    rise_at(y,d,x,side,lip,jump,bank,turn)
+}
+
+priv fn rise_at(y: f64, d: f64, x: f64, side: f64, lip: f64, jump: f64,
+                bank: f64, turn: f64) -> f64 {
     let height = y
     if jump != 0.0 && lip.abs() < 12.0 {
         height += jump * smooth(-10.0, 0.0, lip) * (1.0 - smooth(0.0, 7.0, lip)) *

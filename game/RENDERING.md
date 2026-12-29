@@ -48,9 +48,9 @@ The graph and command generator live in `engine/draws.blood`. The binding in `sr
 
 ## Reducing rendering work
 
-`SpatialCourse.uploadScenery` marks the larger, immobile scenery meshes. Between 3,600 and 65,535 input vertices, the renderer bounds consecutive groups of 24 triangles in their original order. Within 92 m, it tests each group against the camera, with 55 cm of extra space for motion. When at least 384 vertex references are outside the view it compacts the surviving index ranges. A prefix table maps both limits of a partial draw to the new range. The colour and depth passes use the same result. The light pass still has the full mesh.
+`SpatialCourse.uploadScenery` marks the larger, immobile scenery meshes. Between 3,600 and 65,535 input vertices, the renderer bounds consecutive groups of 24 triangles in their original order. Within 110 m, Blood tests each group against the camera, allowing 55 cm for motion on each axis. The shadow pass tests the light volume independently so an off-screen tree can still cast a shadow. For a stationary mesh, at least 384 vertex references must fall outside the view before the renderer compacts the surviving index ranges. A table of cumulative counts maps both ends of a partial draw into the compacted buffer. Blood compares the old and new counts at both ends of each group. When the counts line up again, the renderer can reuse the unchanged tail. WebGL uploads only the span from the first changed index through the last.
 
-Repeated, fully opaque models share vertex and index data. One draw can supply up to 64 instance records with their own transform, inverse transpose, position and tint. The renderer keeps separate lists for close objects, distant ones and casters. Fades, partial ranges, surplus instances and transparent surfaces keep their individual draws. The original command list remains available to the fallback renderer.
+Repeated, fully opaque models share vertex and index data. One draw can supply up to 64 instance records with their own transform, inverse transpose, position and tint. The renderer keeps separate lists for close objects, distant ones and casters. Each list tracks which transform records changed since its last draw and uploads the affected span in one call. Fades, partial ranges, surplus instances and transparent surfaces keep their individual draws. The original command list remains available to the fallback renderer.
 
 Each WebGL2 frame renders one fresh shadow map before the colour pass. The camera, sun, wind and moving geometry are shared by both passes. During a ride, Blood aims the map 11.5 to 17.5 m ahead of the ball along the viewing direction as speed rises. The ball stays inside the full-strength region. Blood locks the depth samples to the texel grid and fades the outer 10.56 m continuously around the unsnapped centre. Desktop and touch devices use the same pass order. There is no second depth map to copy.
 
@@ -97,12 +97,15 @@ The client embeds five additional 1K maps. See [the terrain credits](ASSETS.md) 
 
 | Source | Responsibility |
 | --- | --- |
-| `engine/terrain.blood` | Route profiles, creek edges, relief, trail wear and tread heights |
+| `engine/terrain.blood` | Route profiles, relief and batched tread and bank samples for each row |
+| `engine/corridor.blood` | Speed-dependent terrain and lighting distances, limited by ready ground |
+| `engine/canopy.blood` | Canopy, trunk and marsh lighting masks |
+| `engine/rain.blood` | Rain motion, impact clipping and triangle queries shared with Freecam |
 | `engine/ceramic.blood` | Sphere tessellation, paint bands, earned enamel and firing |
 | `engine/optics.blood` | View basis, off-screen casters, clip planes and model transforms |
-| `engine/surfaces.blood` | Vertex welding, compressed streams, material classification and sphere shadow |
+| `engine/surfaces.blood` | Vertex welding, combined material classification and stream packing, sphere shadow |
 | `engine/cover.blood` | Bank projection and conservative occlusion |
-| `engine/packets.blood` | Mesh bounds, packet culling and scene resolution |
+| `engine/packets.blood` | Mesh bounds, visible packet ranges, changed index spans and scene resolution |
 | `engine/radiance.blood` | Light mixing and procedural relief texture |
 | `engine/draws.blood` | Stable instance grouping, prepass selection, transparent ordering and frame graph |
 
@@ -114,4 +117,4 @@ Browser-only work includes image decoding, GPU allocation, WebGL calls, asset pl
 
 Run `python -B build-multi.py` for a standalone page. Run `python -B build-multi.py --compile` after changing the engine. See README.md for the pinned compiler. The client loads the engine directly from the page.
 
-Use `node tests/renderer-budget.cjs` to check clipping, shadow pass order, scale policy, batching and buffer lifetimes. With Chrome and Playwright installed, `node tests/browser.cjs --gl --pixels` checks the standalone WebGL2 path. Set CHROME to the local executable if needed. After a Sites build, run `node tests/browser.cjs --http --gl --lighting` for a short accelerated descent with one depth pass per frame. Use 20 frames or more. Add `--phone` to exercise touch and the smaller shadow map. Add `--compare <original-client>` for a seeded comparison against the original published pre-migration page. Pixel readback stalls the GPU, so skip `--pixels` for timing measurements. The harness keeps samples in memory.
+Run `blood test -k kernel` from `engine/` for the focused math checks. From the project root, run `node tests/canopy.cjs` and `node tests/rain.cjs` for lighting masks and rain contact. Use `node tests/renderer-budget.cjs` to check clipping, shadow pass order, scale policy, batching and buffer lifetimes. With Chrome and Playwright installed, `node tests/browser.cjs --gl --pixels` checks the standalone WebGL2 path. Set CHROME to the local executable if needed. After a Sites build, run `node tests/browser.cjs --http --gl --lighting` for a short accelerated descent with one depth pass per frame. Use 20 frames or more. Add `--phone` to exercise touch and the smaller shadow map. Add `--compare <original-client>` for a seeded comparison against the original published pre-migration page. Pixel readback stalls the GPU, so skip `--pixels` for timing measurements. The harness keeps samples in memory.

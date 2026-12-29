@@ -48,7 +48,7 @@ globalThis.UBGPU=(()=>{
       this.children=new Set();
       this.userData={};
       this.disposed=false;
-      this.dirty=0;
+      this.dirty=0;this.dirtyFrom=0;
       if(parent){
         parent.children.add(this);
         this.shape=parent.shape;this.shade=parent.shade;
@@ -73,16 +73,23 @@ globalThis.UBGPU=(()=>{
       this.parent=null;
     }
     dispose(){this.retire()}
+    // Element offsets internally, byte offsets at the WebGL boundary.
+    // Merge edits until a draw actually binds this view, even across frames.
+    markChanged(first,end){
+      if(first>=end)return;
+      this.dirtyFrom=this.dirty?Math.min(first,this.dirtyFrom):first;
+      this.dirty=Math.max(this.dirty,end);
+    }
     bind(g){
       if(this.disposed)throw Error('Stale GPU mesh');
       if(!this.vao)this.upload(g);
       g.bindVertexArray(this.vao);
       if(this.dirty){
-        if(this.instances){
-          g.bindBuffer(g.ARRAY_BUFFER,this.transforms);
-          g.bufferSubData(g.ARRAY_BUFFER,0,this.instances,0,this.dirty);
-        }else if(this.parent){
-          g.bufferSubData(g.ELEMENT_ARRAY_BUFFER,0,this.index,0,this.dirty);
+        if(this.parent){
+          const first=this.dirtyFrom,src=this.instances||this.index;
+          const target=this.instances?g.ARRAY_BUFFER:g.ELEMENT_ARRAY_BUFFER;
+          if(this.instances)g.bindBuffer(target,this.transforms);
+          g.bufferSubData(target,first*src.BYTES_PER_ELEMENT,src,first,this.dirty-first);
         }else{
           g.bindBuffer(g.ARRAY_BUFFER,this.vertices);
           g.bufferSubData(g.ARRAY_BUFFER,0,this.shape,0,this.dirty);

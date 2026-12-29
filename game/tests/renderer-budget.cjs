@@ -42,6 +42,33 @@ for(const eye of [0,32,-32,0,97,0]){
   fragments(1023,h.count-1023,eye);
 }
 
+// A pan swaps two adjacent packets, restoring the old prefix count for
+// all later triangles. Observe actual WebGL offset units through bind().
+const sent=[];
+const gl={ELEMENT_ARRAY_BUFFER:1,ARRAY_BUFFER:2,bindVertexArray(){},bindBuffer(){},
+  bufferSubData(target,byteOffset,src,first,len){sent.push([target,byteOffset,first,len])}};
+{
+  const patch=new UMesh();
+  for(let n=0;n<60;n++){
+    // Both culled positions clear the wind padding on the frustum planes.
+    const x=n===20?-7:n===21?10:n<40?0:32;
+    for(let i=0;i<24;i++)patch.tri([x,0,8],[x+1,0,8],[x,1,8],1);
+  }
+  const bank=d.upload(patch,true);
+  const look=x=>{
+    pass.serial++;pass.view.eye[0]=x;
+    return pass.clip([{h:bank,t:{stationary:true,from:0,count:bank.count,offset,nearest:8}}],[])[0].geometry;
+  };
+  const page=look(0),saved=page.index.slice();
+  page.vao={};page.dirty=0;
+  assert.equal(look(4),page);page.bind(gl);
+  assert.deepEqual(sent.splice(0),[[1,20*72*2,20*72,72]]);
+  saved.set(bank.index.subarray(21*72,22*72),20*72);
+  assert.deepEqual(page.index,saved);
+  look(4).bind(gl);assert.equal(sent.length,0);
+  page.vao=null;pass.view.eye[0]=0;d.dispose(bank);
+}
+
 // The compressed stream must round-trip on both context restore paths.
 // Check every source vertex, including index seams and high emissive paint.
 {
@@ -50,6 +77,13 @@ for(const eye of [0,32,-32,0,97,0]){
     [1,2,3,.134,2],[0,2,3,.103,3],.371,shade);
   const src=new Float32Array(paint.vertices),r=d.upload(paint),idx=r.index;
   assert(idx&&r.shade.BYTES_PER_ELEMENT===2);
+  const flags=({materials,leafCount,solidView,solidLight,scenery,timber,landCount,panCount})=>
+    [materials,leafCount,solidView,solidLight,scenery,timber,landCount,panCount];
+  const initial=flags(r);
+  // Reusing the f64 builder or Wasm scratch must leave resident data intact.
+  paint.vertices.fill(0);
+  const other=d.upload(mesh,true);
+  d.dispose(other);
   const shape=r.data,tones=r.shade;
   assert(shape.byteLength+tones.byteLength+idx.byteLength<src.byteLength);
   const old=Object.assign(Object.create(UDevice.prototype),{gl:{
@@ -66,6 +100,7 @@ for(const eye of [0,32,-32,0,97,0]){
   r.buffer=r.indexBuffer=null;
   d._send(r);
   assert.deepEqual(r.data,shape);assert.deepEqual(r.shade,tones);assert.equal(r.index,idx);
+  assert.deepEqual(flags(r),initial,'restore preserves material classification');
   d.dispose(r);assert(!r.data&&!r.shade&&!r.index);
   const bright=new UMesh().tri([1,0,0],[0,1,1],[0,2,1],7,[10.125,.34,.23]);
   const lamp=d.upload(bright);
@@ -124,6 +159,14 @@ assert.equal(commands.length,71);
 const first=groups[0].geometry;
 assert.notEqual(first,pass.group(commands,true)[0].geometry);
 assert.equal(first,pass.group(commands,false)[0].geometry);
+first.vao={};first.dirty=0;
+commands[23]=fixed(99);pass.group(commands,false);first.bind(gl);
+assert.deepEqual(sent.splice(0),[[2,23*24*4,23*24,24]]);
+// Two changes before the next bind must both reach the GPU.
+commands[9]=fixed(98);pass.group(commands,false);
+commands[5]=fixed(97);pass.group(commands,false);first.bind(gl);
+assert.deepEqual(sent.splice(0),[[2,5*24*4,5*24,5*24]]);
+first.vao=null;
 // A caster can sit outside the camera and still darken the trail. Keep
 // anything whose shadow can cross the viewing volume, including low light.
 const blocker={center:[18,0,7],box:[.2,.3,.2],radius:.5};

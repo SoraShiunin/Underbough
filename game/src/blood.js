@@ -163,29 +163,31 @@ const UBRender=(()=>{
     t.nearest=a[11];t.cast=!!(flags&2);
     return flags;
   }
-  function bounds(data,size){
-    input.set(data);
-    shape.reserve(Math.ceil(data.length/(size*12))*6);
+  function inputBounds(size){
+    shape.reserve(Math.ceil(input.n/(size*12))*6);
     check(e.ub_bounds(input.p,input.n,shape.p,shape.n,size));
     return shape.view().slice();
   }
+  function bounds(data,size){input.set(data);return inputBounds(size)}
   function pack(h){
     if(h.shade)return;
-    const len=h.data.length/12;
-    let used=len;
+    // Convert the builder's f64 coordinates directly into one reusable
+    // Wasm f32 stream. Bounds, welding, draw flags and paint read it here.
     input.set(h.data);
-    index.reserve(0);
-    if(!h.streaming&&!h.index&&len>=288&&len<=65535){
+    if(h.packetSize&&!h.groups)h.groups=inputBounds(h.packetSize);
+    const len=input.n/12,restored=!!h.index;
+    let used=len;
+    if(restored)index.set(h.index);
+    else if(!h.streaming&&len>=288&&len<=65535){
       index.reserve(len);
       used=check(e.ub_weld(input.p,input.n,index.p,index.n));
       if(used<len)h.index=index.view().slice();else index.reserve(0);
-    }
+    }else index.reserve(0);
     shape.reserve(used*6);shade.reserve(used*6);
-    const wide=check(e.ub_pack(input.p,input.n,index.p,index.n,shape.p,shape.n,shade.p,shade.n));
+    const wide=check(e.ub_pack(input.p,input.n,index.p,index.n,shape.p,shape.n,shade.p,shade.n,
+      meta.p,meta.n,h.floorCount||0,+restored));
     h.data=shape.view().slice();
     h.shade=wide?shade.view().slice():new Int16Array(shade.view());
-    index.set(h.index);
-    check(e.ub_materials(shape.p,shape.n,index.p,index.n,meta.p,meta.n,h.floorCount||0));
     const flags=meta.view();
     h.materials=flags[0]|0;h.leafCount=flags[1];h.solidView=!!flags[2];h.solidLight=!!flags[3];
     h.scenery=!!flags[4];h.timber=!!flags[5];h.landCount=flags[6];h.panCount=flags[7];
@@ -195,7 +197,7 @@ const UBRender=(()=>{
     const count=check(e.ub_orb(shape.p,shape.n,outIndex.p,outIndex.n,radius));
     return {count,data:shape.view().slice(),index:outIndex.view().slice()};
   }
-  function packets(h,offset,eye,c,frame,m,ends){
+  function packets(h,offset,eye,c,frame,m,batch){
     const a=clips.view();
     for(let i=0;i<3;i++)a[i]=offset[i]-eye[i];
     if(m)a.set(m,3);
@@ -206,9 +208,15 @@ const UBRender=(()=>{
       for(let i=0;i<4;i++)a.set(c.planes[i],18+3*i);
       a.set(c.f,30);a[33]=c.near;
     }
-    input.set(h.groups);outIndex.reserve(ends.length);
-    return check(e.ub_packets(clips.p,clips.n,input.p,input.n,outIndex.p,outIndex.n,h.count,h.packetSize,
+    input.set(h.groups);outIndex.set(batch.ends);
+    const total=check(e.ub_packets(clips.p,clips.n,input.p,input.n,outIndex.p,outIndex.n,h.count,h.packetSize,
       (frame?1:0)|(m?2:0)|(h.box?4:0)));
+    if(total&&total<h.count){
+      const changed=clips.view();
+      batch.first=changed[0];batch.last=changed[1];
+      if(batch.last)batch.ends.set(outIndex.view());
+    }
+    return total;
   }
   // The tier floor is shared. Each layer owns its eased lighting and fade
   // distances. Copy out of the scratch block before a possible memory.grow.
@@ -241,16 +249,43 @@ const UBRender=(()=>{
   // Crown groups are immutable once a scenery cell is promoted. Only the
   // rear fade changes. Weak keys release the axes with the cell.
   const crownAxes=new WeakMap(),crowns=new Stream(Float64Array),canopyPixels=new Stream(Uint8Array);
-  function canopy(layer,sx,sz,tx,tz,dest){
-    let n=0;
-    for(const group of layer.crowns.values())n+=group.length*8;
-    crowns.reserve(n);canopyPixels.reserve(dest.length);
+  const trunks=new Stream(Float64Array),waterStamps=new Stream(Float64Array);
+  const trunkPixels=new Stream(Uint8Array),canopyRGBA=new Stream(Uint8Array);
+  let lastPacked;
+  function canopy(layer,sx,sz,tx,tz,pixels,priorWater){
+    const {data,ground,packed,floodTile}=pixels;
+    const wet=floodTile[3]&&!priorWater;
+    let n=0,wood=0,water=0;
+    for(const group of layer.crowns.values()){
+      n+=group.length*8;
+      if(ground)wood+=(group.wood?.length??0)*9;
+      if(wet)water+=(group.length+(group.wood?.length??0)+(group.wetFeet?.length??0)+(group.breakers?.length??0))*5;
+    }
+    // Reserve all streams before taking any views across memory growth.
+    crowns.reserve(n);canopyPixels.reserve(data.length);canopyRGBA.reserve(packed.length);
+    if(wood){trunks.reserve(wood);trunkPixels.reserve(data.length)}
+    if(water)waterStamps.reserve(water);
+    const stems=wood&&trunks.view(),stamps=water&&waterStamps.view();
+    let ws=0,ts=0;
+    function stamp(v,r,channel,weight){
+      stamps[ws++]=v[0];stamps[ws++]=v[2];stamps[ws++]=r;stamps[ws++]=channel;stamps[ws++]=weight;
+    }
     const rows=crowns.view();
     let at=0;
     for(const group of layer.crowns.values()){
+      const weight=group.shadowWeight??1,len=group.length*8;
+      if(wood&&group.wood)for(const t of group.wood){
+        for(let j=0;j<3;j++){stems[ts+j]=t[0][j];stems[ts+3+j]=t[1][j]}
+        stems[ts+6]=t[2];stems[ts+7]=t[3];stems[ts+8]=weight;ts+=9;
+      }
+      if(water){
+        for(const v of group)stamp(v,Math.max(v[4],v[6])*1.13,3,weight);
+        if(group.wood)for(const t of group.wood)stamp(t[0],1.29+t[2],2,weight);
+        if(group.wetFeet)for(const t of group.wetFeet)stamp(t[0],1.21+t[1],2,weight);
+        if(group.breakers)for(const t of group.breakers)stamp(t[0],t[1]*2.56,2,weight);
+      }
       if(!group.length)continue;
       let axes=crownAxes.get(group);
-      const weight=group.shadowWeight??1,len=group.length*8;
       if(!axes||axes.length!==len){
         for(let i=0,p=at;i<group.length;i++,p+=8){
           const c=group[i];
@@ -265,10 +300,20 @@ const UBRender=(()=>{
       }
       at+=len;
     }
-    const o=layer.offset;
-    canopyPixels.view().fill(255);
-    check(e.ub_canopy(crowns.p,n,canopyPixels.p,dest.length,o[0],o[1],o[2],sx,sz,tx,tz));
-    dest.set(canopyPixels.view());
+    const o=layer.offset,c=canopyPixels,g=wood?trunkPixels:c,r=canopyRGBA;
+    c.view().fill(255);
+    check(e.ub_canopy(crowns.p,n,c.p,c.n,o[0],o[1],o[2],sx,sz,tx,tz));
+    if(wood){
+      g.view().set(c.view());
+      check(e.ub_canopy_wood(trunks.p,wood,c.p,c.n,g.p,g.n,o[0],o[1],o[2],sx,sz,tx,tz));
+    }
+    // The projected water stays resident in the high bytes. Restore it
+    // from the owner only if another view used the shared scratch tile.
+    if(priorWater&&priorWater!==lastPacked)r.view().set(priorWater);
+    check(e.ub_canopy_pack(c.p,c.n,g.p,g.n,r.p,r.n/4,+!!priorWater));
+    if(water)check(e.ub_canopy_water(waterStamps.p,water,r.p,r.n,o[0],o[2],floodTile[0],floodTile[1]));
+    data.set(c.view());if(ground)ground.set(g.view());
+    packed.set(r.view());lastPacked=packed;
   }
   function radiance(u){
     const a=light.view();
@@ -294,5 +339,5 @@ const UBRender=(()=>{
       return dest.bytes().slice();
     }finally{dest.dispose();f.dispose()}
   }
-  return {camera,transform,projectObject,project,bounds,pack,orb,packets,outIndex,corridor,lookahead,canopy,radiance,noise,plan,batch,Stream};
+  return {camera,transform,projectObject,project,bounds,pack,orb,packets,corridor,lookahead,canopy,radiance,noise,plan,batch,Stream};
 })();

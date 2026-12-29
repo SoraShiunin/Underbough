@@ -535,24 +535,19 @@ globalThis.UBRenderPass=(()=>{
       const c=this.view,eye=light?this.params.lightCenter.value:c.eye;
       const frame=light?this.params.lightFrame.value:null;
       const ends=batch.ends,size=h.packetSize;
-      const total=batch.total=UBRender.packets(h,offset,eye,c,frame,model,ends);
-      if(!total||total===h.count)return;
-      const next=UBRender.outIndex.view();
-      let changed=!batch.geometry;
-      for(let j=1;j<ends.length;j++)if(ends[j]!==next[j]){changed=true;break}
-      if(!changed)return;
-      ends.set(next);
+      const total=batch.total=UBRender.packets(h,offset,eye,c,frame,model,batch);
+      if(!total||total===h.count||!batch.last)return;
       if(!batch.geometry)batch.geometry=this.indexView(h.geometry,new Uint16Array(h.count));
       const array=batch.geometry.index;
-      for(let k=0;k<ends.length-1;k++){
+      for(let k=batch.first;k<batch.last;k++){
         if(ends[k+1]===ends[k])continue;
-        let first=k;
-        while(k+2<ends.length&&ends[k+2]!==ends[k+1])k++;
+        const first=k;
+        while(k+1<batch.last&&ends[k+2]!==ends[k+1])k++;
         const start=first*size,end=Math.min(h.count,(k+1)*size);
         if(h.index)array.set(h.index.subarray(start,end),ends[first]);
         else for(let j=start,i=ends[first];j<end;j++)array[i++]=j;
       }
-      batch.geometry.dirty=total;
+      batch.geometry.markChanged(ends[batch.first],ends[batch.last]);
     }
     group(list,light){
       const ready=this.grouped,table=UBRender.batch.reserve(list.length*8);
@@ -582,7 +577,7 @@ globalThis.UBRenderPass=(()=>{
           last[j]=t;
           const at=j*24;
           data.set(t.m,at);data.set(t.n,at+9);data.set(t.offset,at+18);data.set(t.tint,at+21);
-          group.dirty=count*24;
+          group.markChanged(at,at+24);
         }
         last.length=count;group.instanceCount=count;
         ready.push({h:entry.h,t:entry.t,geometry:group});

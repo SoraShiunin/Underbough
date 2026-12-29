@@ -1,0 +1,254 @@
+/// Rain and Freecam share the exact triangles at the top of each terrain
+/// mesh. Groups of eight consecutive faces share an XZ bounding rectangle.
+/// Retain the original f32 vertices and evaluate each height in f64.
+namespace underbough
+
+priv const NO_FLOOR: f64 = -1.0e300
+priv const DROP: u64 = 15
+priv const RAIN_CAMERA: u64 = 21
+
+@budget(max_heap_allocs: 0)
+@export("ub_floor_mesh")
+pub fn floor_mesh(raw: [f32], index: [u16], mut packed: [f32], stride: u32) -> i32 {
+    let step = stride.to_u64()
+    if !(step == 6 || step == 12) || raw.len()%step != 0 { return -1 }
+    let count = if index.len() > 0 { index.len() } else { raw.len()/step }
+    if count%3 != 0 || packed.len() != count*3+4*((count+23)/24) { return -2 }
+    let box: u64 = 0
+    let at: u64 = 0
+    for j in 0..count {
+        let v = (if index.len() > 0 { index[j].to_u64() } else { j })*step
+        if v+2 >= raw.len() { return -3 }
+        let x = raw[v]
+        let z = raw[v+2]
+        if j%24 == 0 {
+            box = at
+            packed[box] = x
+            packed[box+1] = z
+            packed[box+2] = x
+            packed[box+3] = z
+            at += 4
+        } else {
+            if x < packed[box] { packed[box] = x }
+            if z < packed[box+1] { packed[box+1] = z }
+            if x > packed[box+2] { packed[box+2] = x }
+            if z > packed[box+3] { packed[box+3] = z }
+        }
+        packed[at] = x
+        packed[at+1] = raw[v+1]
+        packed[at+2] = z
+        at += 3
+    }
+    0
+}
+
+/// Points are X, Z and the highest floor found across all resident cells.
+/// No projected triangle in a hollow means the initial sentinel survives.
+@budget(max_heap_allocs: 0)
+@export("ub_floor_sample")
+pub fn floor_sample(mesh: [f32], mut points: [f64], cx: f64, cz: f64, rx: f64, rz: f64) -> i32 {
+    let tail = mesh.len()%76
+    if points.len()%3 != 0 || (tail != 0 && (tail < 13 || (tail-4)%9 != 0)) { return -1 }
+    for i in 0..points.len()/3 {
+        let x = points[i*3]
+        let z = points[i*3+1]
+        if (x-cx).abs() > rx || (z-cz).abs() > rz { continue }
+        let high = points[i*3+2]
+        for j in 0..(mesh.len()+75)/76 {
+            let b = j*76
+            if x < mesh[b].to_f64() || z < mesh[b+1].to_f64() ||
+               x > mesh[b+2].to_f64() || z > mesh[b+3].to_f64() { continue }
+            let n = if b+76 <= mesh.len() { 8 } else { (tail-4)/9 }
+            for k in 0..n {
+                let v = b+4+k*9
+                let az = mesh[v+2].to_f64()
+                let bz = mesh[v+5].to_f64()
+                let gz = mesh[v+8].to_f64()
+                if (z < az && z < bz && z < gz) || (z > az && z > bz && z > gz) { continue }
+                let ax = mesh[v].to_f64()
+                let bx = mesh[v+3].to_f64()
+                let gx = mesh[v+6].to_f64()
+                if (x < ax && x < bx && x < gx) || (x > ax && x > bx && x > gx) { continue }
+                let d = (ax-gx)*(bz-gz)-(bx-gx)*(az-gz)
+                if d.abs() < 1.0e-8 { continue }
+                let u = ((x-gx)*(bz-gz)-(z-gz)*(bx-gx))/d
+                let t = ((z-gz)*(ax-gx)-(x-gx)*(az-gz))/d
+                if u >= -1.0e-6 && t >= -1.0e-6 && u+t <= 1.000001 {
+                    high = std.f64.max(high, mesh[v+1].to_f64()*u+mesh[v+4].to_f64()*t+mesh[v+7].to_f64()*(1.0-u-t))
+                }
+            }
+        }
+        points[i*3+2] = high
+    }
+    0
+}
+
+/// Immutable seeded drop, cached floor, then the current visible sample.
+/// Wrapping is in world space so the camera never drags rain uphill.
+@budget(max_heap_allocs: 0)
+@export("ub_rain_seed")
+pub fn rain_seed(mut rows: [f64], seed: u32, length: f64, variation: f64) -> i32 {
+    if rows.len()%DROP != 0 || rows.len()/DROP > 2048 { return -1 }
+    let r = seed ^ 83983
+    for i in 0..rows.len()/DROP {
+        let j = i*DROP
+        rows[j] = random(mut r)*32.0
+        rows[j+1] = random(mut r)*32.0
+        rows[j+2] = random(mut r)*12.0
+        rows[j+3] = 6.4+random(mut r)*3.8
+        rows[j+4] = 0.48+0.52*random(mut r)
+        rows[j+5] = length+variation*random(mut r)
+        rows[j+6] = 0.006+0.006*random(mut r)
+        rows[j+7] = NO_FLOOR
+        rows[j+8] = NO_FLOOR
+        rows[j+9] = NO_FLOOR
+        rows[j+13] = -1.0
+    }
+    0
+}
+
+/// Camera = eye, forward, right, up, lens XY, time, wind, clearance and
+/// a four-scalar footprint. Return the number of floor points to resolve.
+@budget(max_heap_allocs: 0)
+@export("ub_rain_prepare")
+pub fn rain_prepare(mut rows: [f64], mut c: [f64], mut hits: [f64]) -> i32 {
+    if c.len() != RAIN_CAMERA || rows.len()%DROP != 0 || hits.len() != rows.len()/DROP*6 { return -1 }
+    c[17] = 1.0e300
+    c[18] = 1.0e300
+    c[19] = NO_FLOOR
+    c[20] = NO_FLOOR
+    let n: u64 = 0
+    for i in 0..rows.len()/DROP {
+        let j = i*DROP
+        rows[j+13] = -1.0
+        let x = rows[j]+32.0*((c[0]-rows[j])/32.0+0.5).floor()
+        let z = rows[j+1]+32.0*((c[2]-rows[j+1])/32.0+0.5).floor()
+        let h = rows[j+2]-c[14]*rows[j+3]-c[1]
+        let dy = h-12.0*(h/12.0+0.5).floor()
+        let dx = x-c[0]
+        let dz = z-c[2]
+        let r2 = dx*dx+dy*dy+dz*dz
+        if r2 >= 225.0 || dy.abs() >= 5.95 { continue }
+        let ahead = dx*c[3]+dy*c[4]+dz*c[5]
+        if ahead < 2.0 || (dx*c[6]+dy*c[7]+dz*c[8]).abs()*c[12] > ahead+1.0+c[12] ||
+           (dx*c[9]+dy*c[10]+dz*c[11]).abs()*c[13] > ahead+1.0+c[13] { continue }
+        rows[j+10] = dx
+        rows[j+11] = dy
+        rows[j+12] = dz
+        rows[j+13] = r2
+        rows[j+14] = -1.0
+        if rows[j+7] == x && rows[j+8] == z { continue }
+        // The higher of the impact and the upwind sample protects a
+        // rolled lip. Keep the two tests separate for an actual opening.
+        hits[n] = x
+        hits[n+1] = z
+        hits[n+2] = NO_FLOOR
+        hits[n+3] = x-0.54
+        hits[n+4] = z-0.16
+        hits[n+5] = NO_FLOOR
+        c[17] = std.f64.min(c[17], x-0.54)
+        c[18] = std.f64.min(c[18], z-0.16)
+        c[19] = std.f64.max(c[19], x)
+        c[20] = std.f64.max(c[20], z)
+        rows[j+14] = n.to_f64()
+        n += 6
+    }
+    (n/3).to_i32()
+}
+
+priv fn rain_vertex(mut dst: [f32], at: u64, step: u64, x: f64, y: f64, z: f64, alpha: f64) {
+    dst[at] = x.to_f32()
+    dst[at+1] = y.to_f32()
+    dst[at+2] = z.to_f32()
+    dst[at+step-3] = alpha.to_f32()
+}
+
+/// Write only positions and opacity, preserving the uploaded material.
+/// Return a vertex count for a single streaming draw on either renderer.
+@budget(max_heap_allocs: 0)
+@export("ub_rain_emit")
+pub fn rain_emit(mut rows: [f64], c: [f64], hits: [f64], mut dst: [f32], stride: u32) -> i32 {
+    let step = stride.to_u64()
+    if c.len() != RAIN_CAMERA || rows.len()%DROP != 0 || !(step == 6 || step == 12) ||
+       dst.len()%(step*6) != 0 || hits.len()%6 != 0 { return -1 }
+    let at: u64 = 0
+    for i in 0..rows.len()/DROP {
+        let j = i*DROP
+        let r2 = rows[j+13]
+        if r2 < 0.0 { continue }
+        if rows[j+14] >= 0.0 {
+            if rows[j+14]+5.0 >= hits.len().to_f64() { return -2 }
+            let k = rows[j+14].to_u64()
+            rows[j+7] = hits[k]
+            rows[j+8] = hits[k+1]
+            rows[j+9] = std.f64.max(hits[k+2],hits[k+5])
+        }
+        if at >= dst.len() || rows[j+9] == NO_FLOOR { continue }
+        let dy = rows[j+11]
+        let height = c[1]+dy-rows[j+9]
+        if !height.is_finite() || height <= c[16] { continue }
+        let fall = 0.54/(0.54+height*c[15])
+        let drift = height*c[15]*fall
+        let x = rows[j+10]-drift
+        let z = rows[j+12]-drift*0.29
+        let depth = x*c[3]+dy*c[4]+z*c[5]
+        if (x*c[6]+dy*c[7]+z*c[8]).abs()*c[12] > depth+0.18*c[12]+0.16 ||
+           (x*c[9]+dy*c[10]+z*c[11]).abs()*c[13] > depth+0.18*c[13]+0.16 { continue }
+        let alpha = rows[j+4]*smooth(2.9,5.7,depth)*smooth(c[16],0.81,height)*
+            (1.0-smooth(112.0,225.0,r2))*(1.0-smooth(4.35,5.95,dy.abs()))
+        if alpha < 0.012 { continue }
+        let length = std.f64.min(rows[j+5],0.029*depth/c[13])
+        let width = std.f64.min(rows[j+6],0.0034*depth/c[13])
+        let lean = c[15]*fall*fall
+        let wx = c[6]*width
+        let wz = c[8]*width
+        for side in 0..2 {
+            let end = (if side == 0 { 0.82 } else { -0.18 })*length
+            rain_vertex(mut dst, at, step, x-lean*end, dy+end, z-0.29*lean*end, 0.0)
+            rain_vertex(mut dst, at+step, step, x-wx, dy, z-wz, alpha)
+            rain_vertex(mut dst, at+2*step, step, x+wx, dy, z+wz, alpha)
+            at += 3*step
+        }
+    }
+    (at/step).to_i32()
+}
+
+test "kernel floor preserves indexed hits and an open shaft" {
+    let raw: [f32; 18] = [0.0; 18]
+    raw[6] = 2.0
+    raw[7] = 4.0
+    raw[14] = 2.0
+    let order: [u16; 3] = [2,0,1]
+    let mesh: [f32; 13] = [0.0; 13]
+    assert floor_mesh(raw, order, mut mesh, 6) == 0
+    let pts: [f64; 6] = [0.5,0.5,NO_FLOOR,1.9,1.9,NO_FLOOR]
+    assert floor_sample(mesh, mut pts, 1.0,1.0,2.0,2.0) == 0
+    assert pts[2] == 1.0 && pts[5] == NO_FLOOR
+    order[2] = 3
+    assert floor_mesh(raw, order, mut mesh, 6) == -3
+}
+
+test "kernel rain caches impacts and never emits below the trail" {
+    let rows: [f64; 15] = [0.0; 15]
+    assert rain_seed(mut rows, 137, 0.068, 0.075) == 0
+    rows[0] = 0.0
+    rows[1] = 7.0
+    rows[2] = 2.0
+    let c: [f64; 21] = [0.0; 21]
+    c[1] = 2.0
+    c[5] = 1.0
+    c[6] = 1.0
+    c[10] = 1.0
+    c[12] = 1.0
+    c[13] = 1.0
+    c[16] = 0.13
+    let hits: [f64; 6] = [0.0; 6]
+    let dst: [f32; 36] = [0.0; 36]
+    assert rain_prepare(mut rows, mut c, mut hits) == 2
+    hits[2] = 0.0
+    assert rain_emit(mut rows, c, hits, mut dst, 6) == 6
+    assert dst[1] > 0.0 && dst[19] < 0.0 && dst[9] > 0.0
+    assert rain_prepare(mut rows, mut c, mut hits) == 0
+    rows[9] = 3.0
+    assert rain_emit(mut rows, c, hits, mut dst, 6) == 0
+}

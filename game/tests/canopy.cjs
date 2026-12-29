@@ -67,6 +67,16 @@ assert.ok(Math.abs(waterB.floodTile[0]+waterB.focus[2]-2.5001)<1e-8);
 const wetIndex=4*(Math.floor((12-waterB.floodTile[1])*3.2)*size+Math.floor(-waterB.floodTile[0]*3.2));
 const wetSignal=m=>m.packed[wetIndex+2]+255-m.packed[wetIndex+3];
 const full=wetSignal(waterB);
+// A second view can borrow the same Blood scratch tile while the first
+// is paused. Only the projected shadows should move with the sun on return.
+groveMask(timberCam,null,true);
+const resumed=groveMask({...marshCam,eye:[2.5001,0,0],sun:[-.38,.8,.21]},waterB);
+assert.notEqual(resumed,waterB);
+for(let i=2;i<waterB.packed.length;i+=4){
+  assert.equal(resumed.packed[i],waterB.packed[i]);
+  assert.equal(resumed.packed[i+1],waterB.packed[i+1]);
+}
+assert.notDeepEqual(resumed.data,waterB.data);
 reeds.shadowWeight=.5;marshCam.grove.shadeRevision=1;
 const taper=move(2.5001,waterB);
 assert.ok(wetSignal(taper)>0&&wetSignal(taper)<full);

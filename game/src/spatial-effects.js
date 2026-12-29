@@ -333,23 +333,17 @@ const UHabitatFX=(()=>{
   // invisible margins wrap. Moving the camera never lifts a drop up a hill.
   const rainStyle={samples:352,coarse:208,software:96,limit:112,
     length:.068,variation:.075,opacity:.50,wind:.078,clearance:.13};
+  // A single observer owns the live weather pass. Re-entering a layer
+  // reconstructs the same field from its seed and clock. No per-drop JS
+  // objects, per-layer Wasm allocation or per-vertex host calls.
+  let rainPool;
   function rainField(course){
-    const d=course.device,cfg=rainStyle,r=stream(course.layer.route.seed^83983);
+    const d=course.device,cfg=rainStyle;
     const count=d.mode==='software'?cfg.software:course.worldCoarse?cfg.coarse:cfg.samples;
-    const drops=Array.from({length:count},()=>({
-      x:r()*32,z:r()*32,y:r()*12,speed:6.4+r()*3.8,light:.48+.52*r(),
-      length:cfg.length+cfg.variation*r(),width:.006+.006*r(),hitX:NaN,hitZ:NaN
-    }));
-    // Two tapered halves per visible drop. The material reads opacity from U.
-    // These bounds enclose the entire stream in eye-relative coordinates.
     const mesh=new UMesh(cfg.limit*2);
     for(let i=0;i<cfg.limit;i++)mesh.quad([0,6,0,0,0],[-16,0,-16,1,0],
       [0,-6,0,0,0],[16,0,16,1,0],8);
-    return {drops,handle:d.upload(mesh,'stream')};
-  }
-  function rainVertex(data,i,stride,x,y,z,alpha){
-    data[i]=x;data[i+1]=y;data[i+2]=z;data[i+stride-3]=alpha;
-    return i+stride;
+    return {count,handle:d.upload(mesh,'stream'),id:Symbol()};
   }
   function rain(course,light,wet){
     const {layer,device:d}=course,cfg=rainStyle;
@@ -357,50 +351,30 @@ const UHabitatFX=(()=>{
       if(layer.rain){d.dispose(layer.rain.handle);layer.rain=null}
       return;
     }
-    const {drops,handle}=layer.rain??=rainField(course);
-    const {eye,right,up,f,fy,fx}=d.cam,o=layer.offset;
-    const ex=eye[0]-o[0],ey=eye[1]-o[1],ez=eye[2]-o[2];
-    const wind=clamp((light.world?.wind??.55)*cfg.wind,0,.18);
-    const data=handle.data,stride=handle.shade?6:12;
-    let at=0;
-    for(const q of drops){
-      const x=q.x+32*Math.round((ex-q.x)/32),z=q.z+32*Math.round((ez-q.z)/32);
-      const h=q.y-course.clock*q.speed-ey,dy=h-12*Math.round(h/12);
-      const dx=x-ex,dz=z-ez,r2=dx*dx+dy*dy+dz*dz;
-      if(r2>=225||Math.abs(dy)>=5.95)continue;
-      const ahead=dx*f[0]+dy*f[1]+dz*f[2];
-      if(ahead<2||Math.abs(dx*right[0]+dy*right[1]+dz*right[2])*fx>ahead+1+fx||
-        Math.abs(dx*up[0]+dy*up[1]+dz*up[2])*fy>ahead+1+fy)continue;
-      // Measure the impact and the upwind end only on entering a new patch.
-      // Keep the higher sample at a curled rim. An open mouth has no impact.
-      if(q.hitX!==x||q.hitZ!==z||q.rev!==layer.bioRev){
-        q.hitX=x;q.hitZ=z;q.rev=layer.bioRev;
-        q.floor=Math.max(uFloorHeight(layer,x,z),uFloorHeight(layer,x-.54,z-.16));
-      }
-      const height=ey+dy-q.floor;
-      if(!Number.isFinite(height)||height<=cfg.clearance)continue;
-      const fall=.54/(.54+height*wind),drift=height*wind*fall,px=dx-drift,pz=dz-drift*.29;
-      const depth=px*f[0]+dy*f[1]+pz*f[2];
-      if(Math.abs(px*right[0]+dy*right[1]+pz*right[2])*fx>depth+.18*fx+.16||
-        Math.abs(px*up[0]+dy*up[1]+pz*up[2])*fy>depth+.18*fy+.16)continue;
-      const alpha=q.light*smooth(2.9,5.7,depth)*smooth(cfg.clearance,.81,height)*
-        (1-smooth(112,225,r2))*(1-smooth(4.35,5.95,Math.abs(dy)));
-      if(alpha<.012)continue;
-      // Limit angular size at a narrow Freecam zoom or close to the lens.
-      const len=Math.min(q.length,.029*depth/fy),w=Math.min(q.width,.0034*depth/fy);
-      const lean=wind*fall*fall;
-      const wx=right[0]*w,wz=right[2]*w;
-      for(let side=0;side<2;side++){
-        const end=(side?-.18:.82)*len;
-        at=rainVertex(data,at,stride,px-lean*end,dy+end,pz-.29*lean*end,0);
-        at=rainVertex(data,at,stride,px-wx,dy,pz-wz,alpha);
-        at=rainVertex(data,at,stride,px+wx,dy,pz+wz,alpha);
-      }
-      if(at>=data.length)break;
+    const field=layer.rain??=rainField(course);
+    const {handle}=field,stride=handle.shade?6:12;
+    const pool=rainPool??={rows:new UBRender.Stream(Float64Array),hits:new UBRender.Stream(Float64Array),
+      out:new UBRender.Stream(Float32Array),cam:UBlood.block(21)};
+    const {rows,hits,out,cam}=pool;
+    if(pool.id!==field.id||pool.rev!==layer.bioRev||out.n!==handle.data.length){
+      rows.reserve(field.count*15);hits.reserve(field.count*6);
+      out.set(handle.data);
+      UBlood.check(UBlood.e.ub_rain_seed(rows.p,rows.n,layer.route.seed,cfg.length,cfg.variation));
+      pool.id=field.id;pool.rev=layer.bioRev;
     }
-    if(!at)return;
+    const {eye,right,up,f,fy,fx}=d.cam,o=layer.offset,c=cam.view();
+    c[0]=eye[0]-o[0];c[1]=eye[1]-o[1];c[2]=eye[2]-o[2];
+    c.set(f,3);c.set(right,6);c.set(up,9);
+    c[12]=fx;c[13]=fy;c[14]=course.clock;
+    c[15]=clamp((light.world?.wind??.55)*cfg.wind,0,.18);c[16]=cfg.clearance;
+    const n=UBlood.check(UBlood.e.ub_rain_prepare(rows.p,rows.n,cam.p,cam.n,hits.p,hits.n));
+    if(n)UFloor.sample(layer,hits,n,c[17],c[18],c[19],c[20]);
+    // Sampling a fresh floor can grow memory, so reacquire the output view.
+    const count=UBlood.check(UBlood.e.ub_rain_emit(rows.p,rows.n,cam.p,cam.n,hits.p,n*3,out.p,out.n,stride));
+    if(!count)return;
+    handle.data.set(out.view().subarray(0,count*stride));
     const hue=light.world?mix([.72,.81,.89],light.world.haze,.24):[.72,.81,.89];
-    d.drawStream(handle,{offset:eye,count:at/stride,opacity:wet*cfg.opacity,tint:hue});
+    d.drawStream(handle,{offset:eye,count,opacity:wet*cfg.opacity,tint:hue});
   }
   function ambient(course,s,light){
     const world=light.world,track=course.layer.route,off=course.layer.offset,d=course.device;

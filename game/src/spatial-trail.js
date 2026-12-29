@@ -10,10 +10,10 @@ function uTreadHeight(z,x){
 }
 function uTrailEdge(z,side){return UBlood.e.ub_verge(z,side)}
 function uTrailWear(z,x){return UBlood.e.ub_wear(z,x)}
-function uTrailHeartTint(z,x){
-  const wear=uTrailWear(z,x), side=smooth(2.6,4.8,Math.abs(x));
+function uTrailHeartTint(z,x,wear=uTrailWear(z,x),damp=uTrailHabitat(z,Math.sign(x)||1)){
+  const side=smooth(2.6,4.8,Math.abs(x));
   const film=smooth(.02,.58,wear+.29*side), tone=.96+.11*wear-.085*side;
-  const pocket=uTrailHabitat(z,Math.sign(x)||1)*smooth(2.35,4.7,Math.abs(x));
+  const pocket=damp*smooth(2.35,4.7,Math.abs(x));
   const rgb=[tone*(1-.18*film)*(1-.59*pocket),tone*(.98-.07*film)*(1-.37*pocket),tone*(.93-.14*film)*(1-.63*pocket)];
   if(!activeRoute.biome)return rgb;
   const [a,b,t]=biomeField(activeRoute,z);
@@ -24,15 +24,19 @@ function uTrailHeartTint(z,x){
 // than forming two continuous stripes. The worn center stays open and legible.
 function uTrailHabitat(z,side){return UBlood.e.ub_habitat(z,side)}
 function uTrailVertex(z,x,height){
+  const across=(uTreadHeight(z,x+.18)-uTreadHeight(z,x-.18))/.36;
+  const along=(altitude(z+.18)+uTreadHeight(z+.18,x)-altitude(z-.18)-uTreadHeight(z-.18,x))/.36;
+  const turn=slopeX(z);
+  return uTrailFrame(z,x,height,across,along,turn,1/Math.hypot(1,turn));
+}
+function uTrailFrame(z,x,height,across,along,turn,f){
   const p=uPoint(z,x,height);
   // The new scan is tileable in both axes; sample in local trail coordinates.
   const meander=.28*Math.sin(z*.19)+.17*Math.sin(z*.39+.73);
   p[3]=(x+meander)*.153;p[4]=z*.126+.019*x;
   // Consistent analytical-frame normals across each pair of tread triangles.
   // Geometry and collision samples stay at exactly the same positions.
-  const across=(uTreadHeight(z,x+.18)-uTreadHeight(z,x-.18))/.36;
-  const along=(altitude(z+.18)+uTreadHeight(z+.18,x)-altitude(z-.18)-uTreadHeight(z-.18,x))/.36;
-  const turn=slopeX(z), f=1/Math.hypot(1,turn), n=1/Math.hypot(1,across,along);
+  const n=1/Math.hypot(1,across,along);
   p[5]=-(across+along*turn)*f*n;p[6]=n;p[7]=(across*turn-along)*f*n;
   return p;
 }
@@ -119,7 +123,7 @@ function uMouthColor(o,z,side,x,f,lipX){
 // Width (metres) of the uneven transition, in biome order. A value affects
 // only the surface finish. Driving, holes and contacts use the same tread.
 const U_VERGE_WIDTH=[2.42,2.88,2.32,3.22,2.72,2.91,2.52,2.61,2.67,2.98,2.67,2.91,2.92,2.68,2.91,2.66,2.61];
-function uTrailMargin(z,x,edge){
+function uTrailMargin(z,x,edge,damp){
   const side=x<0?-1:1,dist=Math.abs(edge)-Math.abs(x);
   if(dist<=1e-6)return 1;
   if(dist>=4.03)return 0;
@@ -127,7 +131,7 @@ function uTrailMargin(z,x,edge){
   const span=f?bm(U_VERGE_WIDTH[f[0]],U_VERGE_WIDTH[f[1]],f[2]):U_VERGE_WIDTH[0];
   // One side can gather drift while the other wears back to bare ground.
   const sweep=.61*Math.sin(z*.131+side*2.7)+.29*Math.sin(z*.41-side*3.1);
-  const reach=span+(sweep+.68*(uTrailHabitat(z,side)-.5))*clamp(span-1.86,.72,1);
+  const reach=span+(sweep+.68*((damp??uTrailHabitat(z,side))-.5))*clamp(span-1.86,.72,1);
   return Math.max(0,1-dist/Math.min(4.02,reach));
 }
 function uBackwaterShore(z){return -8.2-.66*Math.sin(z*.264)}
@@ -140,9 +144,9 @@ function uBackwaterRoot(z,x){
   return x< -12.8 ? -19.55+.42*(x+12.8) :
     shore+.44+.33*Math.sin(1.7*x+.67*z)+.28*uTrailHabitat(z,-1);
 }
-function uTrailBorder(z,side){
+function uTrailBorder(z,side,damp=uTrailHabitat(z,side),grain=uTrailNoise(.46*z,side*5)){
   const f=activeRoute.biome?biomeField(activeRoute,z):null;
-  const damp=uTrailHabitat(z,side),tone=.94+.15*uTrailNoise(.46*z,side*5);
+  const tone=.94+.15*grain;
   const c=[(.65-.13*damp)*tone,(.61+.03*damp)*tone,(.46-.11*damp)*tone];
   return f?biomeTint(c,f,'soil',.63):c;
 }
@@ -157,36 +161,59 @@ function uTrailTint(rgb,factor){
 function uTrailFaceColors(mesh,a,b,c,d,material,ac,bc,cc,dc){
   mesh.tri(a,b,c,material,ac,bc,cc);mesh.tri(a,c,d,material,ac,cc,dc);
 }
-function uTrailTop(mesh,z0,z1,hole){
-  const length=hole?(hole.length??2.9)*U_TRAIL_HOLE_SCALE:0;
-  const middleAt=z=>hole&&Math.abs(z-hole.z)<=length+1e-8?hole.x:0;
-  const slate=hole&&typeof uSinkSlate!=='undefined'&&uSinkSlate&&uPassageMouth(activeRoute,hole);
-  const layer=typeof v26FaceType==='function'?v26FaceType((z0+z1)*.5,true):0;
-  for(const side of [-1,1]){
-    const inner0=middleAt(z0)+(hole?uTrailLipOffset(hole,z0,side):0);
-    const inner1=middleAt(z1)+(hole?uTrailLipOffset(hole,z1,side):0);
-    const edge0=side*uTrailEdge(z0,side),edge1=side*uTrailEdge(z1,side);
-    const point=(z,x,f,edge)=>{
-      const p=uMouthVertex(hole,z,side,x,f),margin=uTrailMargin(z,x,edge);
-      if(layer)return v26Stamp(p,z,x,layer,true,margin);
-      p[8]=margin;
-      return p;
-    };
-    const tint=(z,x,f)=>f===1?uTrailBorder(z,side):
-      uMouthColor(hole,z,side,x,f,slate?(z===z0?inner0:inner1):undefined);
-    let p0=point(z0,inner0,0,edge0),p1=point(z1,inner1,0,edge1);
-    let ta=tint(z0,inner0,0),tb=tint(z1,inner1,0);
-    const fractions=hole?[.035,.10,.19,.33,.53,.74,1]:[.25,.5,.75,1];
-    for(const f of fractions){
-      const x0=f===1?edge0:inner0+(edge0-inner0)*f,x1=f===1?edge1:inner1+(edge1-inner1)*f;
-      const q0=point(z0,x0,f,edge0),q1=point(z1,x1,f,edge1);
-      const tc=tint(z1,x1,f),td=tint(z0,x0,f);
-      const material=layer||((activeRoute.biome||activeRoute.trailheadArt)?2.33:2);
-      if(side>0)uTrailFaceColors(mesh,p0,p1,q1,q0,material,ta,tb,tc,td);
-      else uTrailFaceColors(mesh,q0,q1,p1,p0,material,td,tc,tb,ta);
-      p0=q0;p1=q1;ta=td;tb=tc;
+const uMouthFractions=[0,.035,.10,.19,.33,.53,.74,1];
+const uTreadStations=UBlood.block(21),uTreadSamples=UBlood.block(60);
+function uTrailRow(z,hole,layer,slate){
+  const width=hole?uMouthFractions.length:5;
+  const points=new Array(width*2),colors=new Array(width*2);
+  let samples,turn,facing;
+  if(!hole){
+    if(activeRoute.expedition)UTraverse.riseRow(activeRoute,z,uTreadStations);
+    else uTreadStations.view().fill(0);
+    turn=slopeX(z);facing=1/Math.hypot(1,turn);
+    UBlood.check(UBlood.e.ub_tread_row(uTreadStations.p,uTreadStations.n,uTreadSamples.p,uTreadSamples.n,
+      z,altitude(z+.18),altitude(z-.18)));
+    samples=uTreadSamples.view();
+  }
+  const middle=hole&&Math.abs(z-hole.z)<=(hole.length??2.9)*U_TRAIL_HOLE_SCALE+1e-8?hole.x:0;
+  for(let base=0;base<width*2;base+=width){
+    const side=base===0?-1:1;
+    const inner=hole?middle+uTrailLipOffset(hole,z,side):0;
+    const edge=hole?side*uTrailEdge(z,side):samples[(base+4)*6];
+    for(let j=0;j<width;j++){
+      const i=base+j,k=i*6;
+      let x,p,damp;
+      if(hole){
+        // The angular lip uses its own profile and narrower normal stencil.
+        const f=uMouthFractions[j];
+        x=j===0?inner:f===1?edge:inner+(edge-inner)*f;
+        p=uMouthVertex(hole,z,side,x,f);
+        colors[i]=f===1?uTrailBorder(z,side):uMouthColor(hole,z,side,x,f,slate?inner:undefined);
+      }else{
+        // Blood emits x, height, both derivatives, wear or edge grain, damp.
+        x=samples[k];damp=samples[k+5];
+        p=uTrailFrame(z,x,samples[k+1],samples[k+2],samples[k+3],turn,facing);
+        colors[i]=j===4?uTrailBorder(z,side,damp,samples[k+4]):uTrailHeartTint(z,x,samples[k+4],damp);
+      }
+      const margin=uTrailMargin(z,x,edge,damp);
+      if(layer)p=v26Stamp(p,z,x,layer,true,margin);
+      else p[8]=margin;
+      points[i]=p;
     }
   }
+  return {points,colors,width,layer};
+}
+function uTrailTop(mesh,z0,z1,hole,last){
+  const slate=hole&&typeof uSinkSlate!=='undefined'&&uSinkSlate&&uPassageMouth(activeRoute,hole);
+  const layer=typeof v26FaceType==='function'?v26FaceType((z0+z1)*.5,true):0;
+  const material=layer||((activeRoute.biome||activeRoute.trailheadArt)?2.33:2);
+  // Only consecutive intervals within one cell share a row. A change of
+  // surface family needs an independent material stamp at the same seam.
+  const a=last?.layer===layer?last:uTrailRow(z0,hole,layer,slate),b=uTrailRow(z1,hole,layer,slate);
+  const p=a.points,q=b.points,c=a.colors,d=b.colors;
+  for(let i=1;i<a.width;i++)uTrailFaceColors(mesh,p[i],q[i],q[i-1],p[i-1],material,c[i],d[i],d[i-1],c[i-1]);
+  for(let i=a.width+1;i<p.length;i++)uTrailFaceColors(mesh,p[i-1],q[i-1],q[i],p[i],material,c[i-1],d[i-1],d[i],c[i]);
+  return b;
 }
 function uTrailHollow(mesh,o,z0,z1){
   const length=(o.length??2.9)*U_TRAIL_HOLE_SCALE;
@@ -334,6 +361,9 @@ const uWestSpans=[0,.38,.7,.85,1,1.3,1.61,2,2.38,2.65,3,3.54,4,5,6,7];
 function uPanHeight(z,x,lip,lump){
   return lip-.039+.093*lump+.047*Math.sin(z*.29+x*.79);
 }
+// A bank has at most 16 lanes. Only the current synchronous row uses these
+// two blocks. Projected points own their values after this function returns.
+const uBankInputs=UBlood.block(21),uBankSamples=UBlood.block(66);
 function uTrailBanks(z,side){
   const [a,b]=uTrailCreek(z),mid=(a+b)*.5,back=side<0?uEstuaryBackchannel(z):0;
   const xs=side<0?[-52,-32,-19,-12,uBackwaterShore(z),-6.57-.35*Math.cos(z*.47),-5.43,-4.40]:
@@ -341,7 +371,8 @@ function uTrailBanks(z,side){
   const newBanks=typeof v26Rill==='function'&&activeRoute.biome;
   const rill=newBanks?v26Rill(z):1,dry=1-smooth(.09,.30,rill);
   const buried=newBanks?v26EarthAmount(z):0;
-  const field=newBanks?biomeField(activeRoute,z):null,coast=uCoastRatio(field);
+  const land=activeRoute.biome?biomeField(activeRoute,z):null;
+  const field=newBanks?land:null,coast=uCoastRatio(field);
   const weight=k=>field?bm(+(field[0]===k),+(field[1]===k),field[2]):0;
   const wetland=weight(5)+weight(11),salt=weight(16),dune=weight(14);
   const earth=buried>.001,edge=uTrailEdge(z,side),lip=uTreadHeight(z,edge*side);
@@ -363,48 +394,61 @@ function uTrailBanks(z,side){
   const tangent=salt===1?0:clamp((lip-uTreadHeight(z,side*(edge-.43)))/.43,-.32,.42);
   const spring=dune>.98&&side<0?uDuneSpring(z,activeRoute.seed):null;
   const west=side<0&&newBanks?uWestSpans:null;
-  const row=(west||xs).map((value,k)=>{
-    const i=west?value:k,x=west?bm(xs[Math.floor(i)],xs[Math.ceil(i)],i%1):value;
+  const lanes=west||xs,inputs=uBankInputs.view();
+  // Match biomeMass and biomeWater, mixing the ridge profile only once.
+  if(land&&(land[0]||land[1])){
+    const lo=BIOMES[land[0]].land,hi=BIOMES[land[1]].land;
+    inputs[0]=(activeRoute.seed%997)*.0123;
+    for(let j=0;j<3;j++)inputs[1+j]=bm(lo[j],hi[j],land[2]);
+    inputs[4]=side>0?biomeWater(activeRoute,z):0;
+  }else inputs.fill(0,0,5);
+  if(west)for(let j=0;j<west.length;j++){
+    const band=west[j];
+    inputs[5+j]=bm(xs[Math.floor(band)],xs[Math.ceil(band)],band%1);
+  }else inputs.set(xs,5);
+  UBlood.check(UBlood.e.ub_bank_row(uBankInputs.p,5+lanes.length,uBankSamples.p,uBankSamples.n,
+    z,side,mid,edge,+earth,+(salt===1),dry,back));
+  const samples=uBankSamples.view(),depth=samples[0],cut=samples[1];
+  const altered=typeof v26BankRoll==='function'&&activeRoute.biome;
+  const rock=weight(3)+weight(6)+weight(12)+weight(15);
+  const mud=.76*wetland+.19*weight(10),leeward=weight(7)+dune;
+  const row=lanes.map((value,k)=>{
+    const i=west?value:k,x=inputs[5+k],j=2+4*k;
     if(i===inset)return uBankEdge(z,side);
     const offset=Math.abs(x)-edge;
-    const lump=earth?.59*uTrailNoise(z*.73,side*3.1)+.41*uTrailNoise(z*.31,side*2.7+x*.73):0;
+    const lump=samples[j+1];
     // Inside the playa both blend factors below are one. Skip calculating
     // the riverbed, buried soil and bank profile that the crust replaces.
     if(earth&&salt===1&&offset>=.65&&Math.abs(x)<=28){
       const p=uPoint(z,x,uPanHeight(z,x,lip,lump));
       p.insideBank=x;p.bankLane=i;return p;
     }
-    const bed=terrainFloor(z,x);
-    let bowl=false;
-    const under=1-smooth(5.15,6.68,Math.abs(x));
-    const shape=side<0?smooth(5.9,8.0,Math.abs(x))*(1-smooth(14,32,Math.abs(x)))*
-      (.54+.37*Math.sin(z*.171+.38*x)+.15*Math.cos(z*.47+x*.69)):
-      smooth(0,4,x-b)*(1-smooth(5,16,x-b))*(.32+.41*Math.sin(z*.233+x*.64));
-    const altered=typeof v26BankRoll==='function'&&activeRoute.biome;
-    const depth=1.30+.24*uTrailNoise(z,side);
-    const roll=altered?v26BankRoll(z,x):0;
-    let y=bed+shape-under*depth+roll;
-    if(back>0&&i>=2&&i<=4){
-      const cut=terrainFloor(z,-13.1)-1.11;
-      y=bm(y,cut+(i===2?.07:0),back*.92);
-    }
-    if(side>0&&i>=4&&i<=8)y=terrainFloor(z,mid)+.044+(altered?-.055*Math.sin(z*.67+i)*Math.max(0,.22-v26Rill(z)):0);
-    if(side>0&&(i===3||i===9))y=terrainFloor(z,mid)+.066+.023*uTrailNoise(z,x);
-    if(side>0&&dry>.001&&i>=3&&i<=9){
-      const frac=(x-xs[2])/(xs[10]-xs[2]);
-      const fill= bm(terrainFloor(z,xs[2]),terrainFloor(z,xs[10]),clamp(frac,0,1))
-        -.11+.126*uTrailNoise(z*.9,x)+roll*.30;
-      y=bm(y,fill,dry*.93);
+    const bed=samples[j],grain=samples[j+2],channel=side>0&&i>=3&&i<=9;
+    const roll=altered&&(!channel||dry>0)?v26BankRoll(z,x):0;
+    let bowl=false,y;
+    if(channel){
+      y=i===3||i===9?bed+.066+.023*grain:
+        bed+.044+(altered?-.055*Math.sin(z*.67+i)*Math.max(0,.22-rill):0);
+      if(dry>.001){
+        const frac=(x-xs[2])/(xs[10]-xs[2]);
+        const fill=bm(samples[2+4*2],samples[2+4*10],clamp(frac,0,1))-.11+.126*samples[j+3]+roll*.30;
+        y=bm(y,fill,dry*.93);
+      }
+    }else{
+      const under=1-smooth(5.15,6.68,Math.abs(x));
+      const shape=side<0?smooth(5.9,8.0,Math.abs(x))*(1-smooth(14,32,Math.abs(x)))*
+        (.54+.37*Math.sin(z*.171+.38*x)+.15*Math.cos(z*.47+x*.69)):
+        smooth(0,4,x-b)*(1-smooth(5,16,x-b))*(.32+.41*Math.sin(z*.233+x*.64));
+      y=bed+shape-under*depth+roll;
+      if(back>0&&i>=2&&i<=4)y=bm(y,cut+(i===2?.07:0),back*.92);
     }
     if(earth){
-      const rock=weight(3)+weight(6)+weight(12)+weight(15);
-      const mud=.76*wetland+.19*weight(10),leeward=weight(7)+dune;
       const shelf=lip+(.17+.75*rag+.31*lump)*(1-.70*mud);
       // The bank and the shoulder meet at grade. Low hummocks break up
       // the long straight shadow line without changing the riding surface.
       const ramp=smooth(-.21,1.53,offset);
-      let soil=bm(lip-.108,shelf,ramp)+(.097*uTrailNoise(z,x)+.165*lump)*ramp;
-      if(side>0&&i>=3&&i<=9){
+      const soil=bm(lip-.108,shelf,ramp)+(.097*grain+.165*lump)*ramp;
+      if(channel&&dry>0){
         // Keep intermittent dry washes connected to the rest of the hillside.
         const fan=bm(soil,roll+.27*lump-.13,smooth(1.1,5.3,offset));
         y=bm(y,fan,dry*buried);
@@ -608,7 +652,7 @@ function uTrailGround(mesh,z0,z1,mouthRows=null){
       if(water){
         if(side>0)mesh.eastWater=Math.max(mesh.eastWater||0,i+1);
         else mesh.westWater=Math.min(mesh.westWater??i,i);
-        const wetTint=(z,band)=>{
+        const waterColor=(z,band)=>{
           const bank=back||band===4||band===8;
           let blue=bank?[.118,.137,.105]:[.137,.186,.158];
           const f=activeRoute.biome?biomeField(activeRoute,z):null;
@@ -627,6 +671,7 @@ function uTrailGround(mesh,z0,z1,mouthRows=null){
           }
           return uTrailTint(blue,.98+.20*uTrailNoise(z*.73,band*1.72));
         };
+        const wetTint=(z,j)=>(z===z0?a:b)[j].waterTint??=waterColor(z,j);
         const wet=(row,j)=>{
           const w=row[j].insideBank,l=back?uWestSpans.indexOf(2):4,h=back?uWestSpans.indexOf(4):8;
           const inward=w-row[l].insideBank,outward=row[h].insideBank-w;
@@ -638,10 +683,10 @@ function uTrailGround(mesh,z0,z1,mouthRows=null){
         }else uTrailFaceColors(mesh,wet(a,i),wet(b,i),wet(b,i+1),wet(a,i+1),5,wetTint(z0,i),wetTint(z1,i),wetTint(z1,i+1),wetTint(z0,i+1));
       }
       if(!water||split){
-        const tint=(z,band)=>{
+        const groundColor=(z,band)=>{
           if(band===(side<0?7:0))return uTrailBorder(z,side);
           const x=(side<0?-1:1)*band*1.4, shade=uTrailNoise(z*.6,x);
-          const damp=smooth(-.44,.63,uTrailWear(z,x));
+          const damp=gravel?0:smooth(-.44,.63,uTrailWear(z,x));
           const base=gravel?[.315,.338,.299]:[.59-.15*damp,.54+.02*damp,.45-.16*damp];
           const c=uTrailTint(base,.83+.17*shade);
           const f=activeRoute.biome?biomeField(activeRoute,z):null;
@@ -656,19 +701,21 @@ function uTrailGround(mesh,z0,z1,mouthRows=null){
           return ground.map((v,k)=>bm(bm(v,[.299+.17*n,.275+.16*n,.177+.137*n][k],w*shore*.74),
             [.27+.14*n,.291+.139*n,.296+.151*n][k],salt*(.12+shore*.68)));
         };
+        // A vertex belongs to up to four faces. The opposite side of a
+        // gravel seam needs its own soil tint at the very same position.
+        const tint=(z,p)=>gravel?(p.gravelTint??=groundColor(z,p.bankLane)):(p.soilTint??=groundColor(z,p.bankLane));
         const mat=ecological;
         if(mouthRows&&(side>0?i===0:i===a.length-2)){
           const k=side>0?i+1:i;
-          uJoinHollowBank(mesh,mouthRows,z0,z1,side,mat,a[k],b[k],tint(z0,a[k].bankLane),tint(z1,b[k].bankLane));
+          uJoinHollowBank(mesh,mouthRows,z0,z1,side,mat,a[k],b[k],tint(z0,a[k]),tint(z1,b[k]));
           continue;
         }
         if(mat){
           const q0=stamp(a[i],z0),q1=stamp(b[i],z1),q2=stamp(b[i+1],z1),q3=stamp(a[i+1],z0);
-          const next=a[i+1].bankLane;
-          if(split)uTaperRill(mesh,mat,flow,[q0,q1,q2,q3],[tint(z0,lane),tint(z1,lane),tint(z1,next),tint(z0,next)],channel,film);
-          else uTrailFaceColors(mesh,q0,q1,q2,q3,mat,tint(z0,lane),tint(z1,lane),tint(z1,next),tint(z0,next));
+          if(split)uTaperRill(mesh,mat,flow,[q0,q1,q2,q3],[tint(z0,a[i]),tint(z1,b[i]),tint(z1,b[i+1]),tint(z0,a[i+1])],channel,film);
+          else uTrailFaceColors(mesh,q0,q1,q2,q3,mat,tint(z0,a[i]),tint(z1,b[i]),tint(z1,b[i+1]),tint(z0,a[i+1]));
         }else uTrailFaceColors(mesh,a[i],b[i],b[i+1],a[i+1],gravel?0:4,
-          tint(z0,lane),tint(z1,lane),tint(z1,a[i+1].bankLane),tint(z0,a[i+1].bankLane));
+          tint(z0,a[i]),tint(z1,b[i]),tint(z1,b[i+1]),tint(z0,a[i+1]));
       }
     }
   }
@@ -918,31 +965,54 @@ function uMouthFragments(mesh,o,index){
     }
   }
 }
-// Highest visible floor in layer coordinates, shared by Freecam and rain.
-// Props are appended after floorCount. A hole without a face returns -Infinity.
-function uFloorHeight(layer,x,z){
-  let high=-Infinity;
-  for(const h of layer.cells.values()){
-    if(!h.floorCount||!h.data)continue;
-    const b=h.box;
-    if(b&&(Math.abs(z-h.center[2])>b[2]||Math.abs(x-h.center[0])>b[0]))continue;
-    const a=h.data,idx=h.index,stride=h.shade?6:12;
-    for(let j=0;j<h.floorCount;j+=3){
-      const i=(idx?idx[j]:j)*stride,k=(idx?idx[j+1]:j+1)*stride,l=(idx?idx[j+2]:j+2)*stride;
-      const az=a[i+2],bz=a[k+2],cz=a[l+2];
-      if((z<az&&z<bz&&z<cz)||(z>az&&z>bz&&z>cz))continue;
-      const ax=a[i],bx=a[k],cx=a[l];
-      if((x<ax&&x<bx&&x<cx)||(x>ax&&x>bx&&x>cx))continue;
-      const d=(ax-cx)*(bz-cz)-(bx-cx)*(az-cz);
-      if(Math.abs(d)<1e-8)continue;
-      const u=((x-cx)*(bz-cz)-(z-cz)*(bx-cx))/d;
-      const v=((z-cz)*(ax-cx)-(x-cx)*(az-cz))/d;
-      if(u>=-1e-6&&v>=-1e-6&&u+v<=1.000001)
-        high=Math.max(high,a[i+1]*u+a[k+1]*v+a[l+1]*(1-u-v));
+// Freecam and rain use the same uploaded floor triangles. Index only cells
+// reached by a sample. Four reusable Wasm slots bound the cache even on a
+// long ride. Weak keys never keep a retired cell or its GPU buffers alive.
+const UFloor=(()=>{
+  let stamp=0,single,raw,index;
+  const slots=[],tickets=new WeakMap();
+  function surface(h){
+    const ticket=tickets.get(h);
+    if(ticket&&ticket.slot.owner===ticket){
+      ticket.slot.used=++stamp;
+      return ticket.slot.faces;
+    }
+    let slot;
+    if(slots.length<4){
+      slots.push(slot={faces:new UBRender.Stream(Float32Array)});
+    }else{
+      slot=slots[0];
+      for(let i=1;i<slots.length;i++)if(slots[i].used<slot.used)slot=slots[i];
+    }
+    const stride=h.shade?6:12,n=h.floorCount,faces=slot.faces;
+    raw??=new UBRender.Stream(Float32Array);
+    index??=new UBRender.Stream(Uint16Array);
+    raw.set(h.index?h.data:h.data.subarray(0,n*stride));
+    index.set(h.index?.subarray(0,n));
+    faces.reserve(n*3+4*Math.ceil(n/24));
+    UBlood.check(UBlood.e.ub_floor_mesh(raw.p,raw.n,index.p,index.n,faces.p,faces.n,stride));
+    slot.owner={slot};slot.used=++stamp;tickets.set(h,slot.owner);
+    return faces;
+  }
+  function sample(layer,pts,count,x0,z0,x1,z1){
+    for(const h of layer.cells.values()){
+      if(!h.floorCount||!h.data)continue;
+      const b=h.box,x=b?h.center[0]:0,z=b?h.center[2]:0,rx=b?b[0]:Infinity,rz=b?b[2]:Infinity;
+      if(x0-x>rx||x-x1>rx||z0-z>rz||z-z1>rz)continue;
+      const a=surface(h);
+      UBlood.check(UBlood.e.ub_floor_sample(a.p,a.n,pts.p,count*3,x,z,rx,rz));
     }
   }
-  return high;
-}
+  function height(layer,x,z){
+    single??=UBlood.block(3);
+    const pt=single.view();
+    pt[0]=x;pt[1]=z;pt[2]=-Infinity;
+    sample(layer,single,1,x,z,x,z);
+    return single.view()[2];
+  }
+  return {sample,height};
+})();
+function uFloorHeight(layer,x,z){return UFloor.height(layer,x,z)}
 
 function uTrailChunk(mesh,index){
   const start=index*U_TRAIL_CELL,end=start+U_TRAIL_CELL,hole=uTrailHole(index);
@@ -954,7 +1024,8 @@ function uTrailChunk(mesh,index){
     for(let i=1;i<rows.length;i++)uTrailHollow(mesh,hole,rows[i-1],rows[i]);
     mesh.shaftRange={from,count:mesh.triangles*3-from};
   }
-  for(let i=1;i<rows.length;i++)uTrailTop(mesh,rows[i-1],rows[i],hole);
+  let last;
+  for(let i=1;i<rows.length;i++)last=uTrailTop(mesh,rows[i-1],rows[i],hole,last);
   for(let z=start;z<end;z+=2)uTrailGround(mesh,z,z+2,hole?rows:null);
   // Only the continuous surface belongs to the camera floor. Leave out
   // the contact props and all subsequent scenery on this upload.
@@ -1067,8 +1138,9 @@ function uTrailDecorChunk(mesh,index,seed){
 // cells. The seam is kept outside a hollow's angular mouth samples.
 function uTrailDistance(mesh,index){
   const first=index*SCENE_CHUNK;
+  let last;
   for(let z=first;z<first+SCENE_CHUNK;z+=8){
-    uTrailTop(mesh,z,z+8,null);
+    last=uTrailTop(mesh,z,z+8,null,last);
     uTrailGround(mesh,z,z+8);
   }
 }

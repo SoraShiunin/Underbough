@@ -7,6 +7,22 @@ for(const name of [...Array.from(files.matchAll(/"([^"]+\.js)"/g),m=>m[1])]){
     vm.runInContext(fs.readFileSync(path.join(root,'src',name),'utf8'),ctx,{filename:name});
 }
 vm.runInContext(`
+// Cross an eight-triangle group boundary. Only the ninth face is the
+// highest floor. The higher decorative triangle must never close a shaft.
+for(const stride of [6,12]){
+  const data=new Float32Array(30*stride);
+  for(let i=0;i<10;i++){
+    data.set([0,i,0],3*i*stride);
+    data.set([2,i,0],(3*i+1)*stride);
+    data.set([0,i,2],(3*i+2)*stride);
+  }
+  const index=stride===6?Uint16Array.from({length:30},(_,i)=>i):null;
+  const terrain={data,index,floorCount:27,shade:stride===6};
+  const layer={cells:new Map([[0,terrain]])};
+  check.equal(uFloorHeight(layer,.5,.5),8);
+  check.equal(uFloorHeight(layer,1,1),8);
+  check.equal(uFloorHeight(layer,1.5,1.5),-Infinity);
+}
 let samples=0,peak=0,wetBiomes=0;
 for(let id=0;id<17;id++){
   const route=makeRoute(137);

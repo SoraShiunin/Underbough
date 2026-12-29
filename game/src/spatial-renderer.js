@@ -123,7 +123,7 @@
   const marsh=id=>id===5||id===11||id===9||id===12;
   function groveMask(cam,previous,lit=false){
     if(!cam.grove?.crowns?.size||cam.inside>.78)return null;
-    const sx=cam.sun[0]/cam.sun[1],sz=cam.sun[2]/cam.sun[1],k=SHADE_SIZE/SHADE_SPAN;
+    const sx=cam.sun[0]/cam.sun[1],sz=cam.sun[2]/cam.sun[1];
     const prior=previous?.layer===cam.grove&&previous.lit===lit?previous:null;
     // Follow the sun map's advance while keeping wetland reflections close.
     const ahead=22+6*(cam.lead??0);
@@ -153,55 +153,10 @@
     focus[0]=x-tileX;focus[1]=z-tileZ;focus[2]=waterX-surfaceX;focus[3]=waterZ-surfaceZ;
     if(reuse)return prior;
     floodTile[0]=surfaceX;floodTile[1]=surfaceZ;floodTile[3]=+flood;
-    const offset=cam.grove.offset;
-    UBRender.canopy(cam.grove,sx,sz,tileX,tileZ,data);
-    // The light map already resolves the trunks. Only fallbacks need the
-    // projected bole mask. Keep canopy fill and wetland reflections separate.
+    // Blood projects the crowns, fallback trunks and wetland stamps into
+    // one RGBA tile. Real depth shadows never receive the fallback trunks.
+    UBRender.canopy(cam.grove,sx,sz,tileX,tileZ,pixels,sameWater?prior.packed:null);
     const ground=lit?data:pixels.ground;
-    if(!lit)ground.set(data);
-    if(!lit)for(const crowns of cam.grove.crowns.values())for(const [a,b,r0,r1] of (crowns.wood||[])){
-      const ax=(a[0]+offset[0]-sx*(a[1]+offset[1])-tileX)*k-.5,az=(a[2]+offset[2]-sz*(a[1]+offset[1])-tileZ)*k-.5;
-      const bx=(b[0]+offset[0]-sx*(b[1]+offset[1])-tileX)*k-.5,bz=(b[2]+offset[2]-sz*(b[1]+offset[1])-tileZ)*k-.5;
-      const dx=bx-ax,dz=bz-az,len=dx*dx+dz*dz,margin=(Math.max(r0,r1)+.95)*k;
-      const x0=Math.max(0,Math.floor(Math.min(ax,bx)-margin)),x1=Math.min(SHADE_SIZE-1,Math.ceil(Math.max(ax,bx)+margin));
-      const z0=Math.max(0,Math.floor(Math.min(az,bz)-margin)),z1=Math.min(SHADE_SIZE-1,Math.ceil(Math.max(az,bz)+margin));
-      for(let z=z0;z<=z1;z++)for(let x=x0;x<=x1;x++){
-        const f=clip(((x-ax)*dx+(z-az)*dz)/(len||1),0,1);
-        const radial=Math.hypot(x-ax-f*dx,z-az-f*dz),width=(r0+(r1-r0)*f)*k;
-        const penumbra=.60+.38*f,edge=clip((width+penumbra-radial)/(2*penumbra),0,1);
-        const i=x+z*SHADE_SIZE;
-        ground[i]=Math.min(ground[i],Math.round(data[i]*(1-.93*(crowns.shadowWeight??1)*edge*edge*(3-2*edge))));
-      }
-    }
-    if(sameWater)packed.set(prior.packed);
-    for(let i=0;i<data.length;i++){
-      packed[4*i]=data[i];packed[4*i+1]=ground[i];
-      if(!sameWater){packed[4*i+2]=0;packed[4*i+3]=255;}
-    }
-    if(flood&&!sameWater){
-      const f=SHADE_SIZE/40;
-      function stamp(x,z,radius,channel,weight){
-        const cx=(x+offset[0]-surfaceX)*f-.5,cz=(z+offset[2]-surfaceZ)*f-.5;
-        const rad=radius*f;
-        if(cx+rad<0||cz+rad<0||cx-rad>=SHADE_SIZE||cz-rad>=SHADE_SIZE)return;
-        const x0=Math.max(0,Math.floor(cx-rad)),x1=Math.min(SHADE_SIZE-1,Math.ceil(cx+rad));
-        const z0=Math.max(0,Math.floor(cz-rad)),z1=Math.min(SHADE_SIZE-1,Math.ceil(cz+rad));
-        for(let j=z0;j<=z1;j++)for(let i=x0;i<=x1;i++){
-          const a=(i-cx)/rad,b=(j-cz)/rad,dist=a*a+b*b;
-          if(dist>=1)continue;
-          const index=(j*SHADE_SIZE+i)*4+channel;
-          if(channel===2)packed[index]=Math.max(packed[index],Math.round(255*weight*(1-Math.sqrt(dist))));
-          else packed[index]=Math.round(packed[index]*(1-.79*weight*(1-dist*dist)));
-        }
-      }
-      for(const set of cam.grove.crowns.values()){
-        const weight=set.shadowWeight??1;
-        for(const [x,,z,,w,,d] of set)stamp(x,z,Math.max(w,d)*1.13,3,weight);
-        for(const [p,,r] of set.wood||[])stamp(p[0],p[2],1.29+r,2,weight);
-        for(const [p,r] of set.wetFeet||[])stamp(p[0],p[2],1.21+r,2,weight);
-        for(const [p,r] of set.breakers||[])stamp(p[0],p[2],r*2.56,2,weight);
-      }
-    }
     return {layer:cam.grove,data,ground,packed,x:tileX,z:tileZ,sx,sz,revision,lit,focus,floodTile,pixels,spare:prior?.pixels};
   }
   function shadeAt(mask,u,v,onGround=false){
@@ -1533,7 +1488,11 @@
       }
     }
     upload(mesh,section=false){
-      const data=new Float32Array(mesh.vertices),center=mesh.min.map((p,i)=>data.length?(p+mesh.max[i])*.5:0);
+      // On an active Blood pass, pack() consumes this borrowed view before
+      // upload returns. Other paths keep their own interleaved f32 copy.
+      const direct=this.gl&&this.renderPass&&!this.lost&&mesh.triangles>0;
+      const data=direct?mesh.vertices:new Float32Array(mesh.vertices);
+      const center=mesh.min.map((p,i)=>data.length?(p+mesh.max[i])*.5:0);
       const h={data,center,radius:data.length?Math.hypot(...center.map((p,i)=>mesh.max[i]-p)):0,count:data.length/STRIDE,buffer:null,disposed:false};
       // Include a margin for the farthest wind-blown tip or swaying kelp.
       if(h.radius>1.45)h.box=center.map((p,i)=>mesh.max[i]-p+.55);
@@ -1549,7 +1508,7 @@
       if(section==='stream')h.streaming=true;
       if(!h.streaming&&(!this.gl||this.renderPass&&section&&h.count>=(instance?1440:3600)&&h.count<=65535)&&data.length>=STRIDE*3*64){
         h.packetSize=3*(this.renderPass?instance?12:24:48);
-        h.groups=UBRender.bounds(data,h.packetSize);
+        if(!direct)h.groups=UBRender.bounds(data,h.packetSize);
       }
       if(this.gl&&!this.lost)this._send(h);
       this.handles.add(h);this.stats.meshCount=this.handles.size;return h;

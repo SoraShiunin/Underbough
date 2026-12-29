@@ -42,6 +42,18 @@ const UTraverse=(()=>{
     return UBlood.e.ub_rise(q.split?channel(q,z,x):0,d,x,q.side,z-q.lip,q.jump?cfg.jumpHeight:0,
       cfg.bank*q.region.course.bank,d>-43&&d<55?bankAt(r,z):0);
   }
+  // The same inputs as rise(), once per station for the entire cross-section.
+  // A stencil can straddle the start of a different expedition section.
+  function riseRow(r,z,slot){
+    for(let i=0;i<21;i+=7){
+      const sample=i===0?z:i===7?z+.18:z-.18,q=at(r,sample);
+      if(!q){slot.view().fill(0,i,i+7);continue;}
+      const d=sample-q.z,turn=d>-43&&d<55?bankAt(r,sample):0;
+      const a=slot.view();
+      a[i]=split(q,sample);a[i+1]=d;a[i+2]=q.side;a[i+3]=sample-q.lip;
+      a[i+4]=q.jump?cfg.jumpHeight:0;a[i+5]=cfg.bank*q.region.course.bank;a[i+6]=turn;
+    }
+  }
   const bends=new Float64Array(64),stops=new Float64Array(64).fill(NaN);
   let prev,revision;
   function bankAt(r,z){
@@ -81,7 +93,7 @@ const UTraverse=(()=>{
     }
     return false;
   }
-  return {enable,section,at,split,widen,rise,banks,reserve,bankAt};
+  return {enable,section,at,split,widen,rise,riseRow,banks,reserve,bankAt};
 })();
 
 // One contiguous material table, built from the same workshop data as the art.
