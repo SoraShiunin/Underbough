@@ -499,8 +499,11 @@ const UWild=(()=>{
   function draw(course,layer,background=true,through=Infinity){
     const route=layer.route,d=course.device;
     if(!uJourneyArt(route))return;
-    const cells=layer.arrangements??=new Map(),revised=layer.artRevision!==route.biome?.rev;
-    layer.artRevision=route.biome?.rev;
+    const cells=layer.arrangements??=new Map(),revision=route.biome?.rev;
+    // The terrain swap owns the reveal. Replanting before the new banks
+    // arrive can leave roots and rocks suspended above the previous grade.
+    const revised=!layer.biomeRepair&&layer.artRevision!==revision;
+    if(revised)layer.artRevision=revision;
     const eye=d.cam.eye,off=layer.offset,software=d.mode==='software';
     const z=eye[2]-off[2],station=Math.floor(z/16),small=software||course.worldCoarse;
     // A cliff can be tens of metres ahead of the cell that owns its foot.
@@ -542,6 +545,10 @@ const UWild=(()=>{
         if(!layer.cells.has(i)&&(!background||(!sites&&!layer.distant.has(i))))continue;
         if(!sites||revised){
           const stamp=course.biomeStamp(route,i);
+          if(!sites&&layer.biomeRepair){
+            const ground=layer.biomeCells.get(i)??layer.biomeFar.get(i);
+            if(ground!=null&&stamp!==ground)continue;
+          }
           if(!sites||sites.stamp!==stamp){
             const old=sites;
             sites=layout(route,i,route.seed,biomeId(route,i*16+8));

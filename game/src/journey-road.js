@@ -16,21 +16,35 @@ const UTraverse=(()=>{
        (map.plan&&map.origin!==map.plan.epochs[0])||first.start||plan.epochs.length!==1)return;
     const before=map.origin?.order??[0],after=first.order;
     if(before.length!==after.length||!before.every((id,i)=>id===after[i]))return;
-    map.plan=plan;map.origin=first;return true;
+    map.plan=plan;map.origin=first;map.epochs=plan.epochs.slice();return true;
+  }
+  // Trimming can run before or after a section lookup on an unlock tick.
+  // Keep the previous epoch references because trim shifts the live array.
+  function revise(map,r,plan,rev){
+    const old=map.epochs,now=plan?.epochs;
+    if(!now?.length||!old?.length||map.plan!==plan||map.origin!==old[0])return map.parts.clear();
+    const trim=old.indexOf(now[0]),changed=rev===map.rev+1&&Number.isFinite(plan.changedAt);
+    if(trim<0||(!changed&&rev!==map.rev))return map.parts.clear();
+    // A schedule can replace the tail at its exact mark. The intervening
+    // epochs must be the same objects in the same order, including a pure trim.
+    const mark=changed?plan.changedAt:Infinity;
+    const kept=old.slice(trim).filter(e=>e.start<mark);
+    const count=kept.length+(changed&&now.at(-1).start===mark?1:0);
+    if(!kept.length||count!==now.length||kept.some((e,i)=>e!==now[i]))return map.parts.clear();
+    const start=trim?now[0].start+BIOME_SEAM:-Infinity,end=mark-BIOME_SEAM;
+    for(const [i,q] of map.parts){
+      const z=q.z+(r.biomeOffset||0),reach=120*Math.max(1,q.shape?.length||1);
+      if(z-reach<=start||z+reach>=end)map.parts.delete(i);
+    }
   }
   function section(r,n){
     const map=r.expedition;
     if(!map||n<0)return null;
     const plan=r.biome,rev=plan?.rev||0;
     if(map.rev!==rev||map.plan!==plan||map.origin!==plan?.epochs?.[0]){
-      // A scheduled unlock changes only the stretch around and beyond
-      // its seam. Preserve object identity for sites whose footprint and
-      // all neighbouring ground samples remain in the previous epoch.
-      if(map.plan===plan&&map.origin===plan?.epochs?.[0]&&map.rev+1===rev&&Number.isFinite(plan?.changedAt)){
-        const end=plan.changedAt-BIOME_SEAM-(r.biomeOffset||0);
-        for(const [i,q] of map.parts)if(q.z+120*Math.max(1,q.shape?.length||1)>=end)map.parts.delete(i);
-      }else map.parts.clear();
+      revise(map,r,plan,rev);
       map.rev=rev;map.plan=plan;map.origin=plan?.epochs?.[0];
+      map.epochs=plan?.epochs?.slice();
     }
     const hit=map.parts.get(n);
     if(hit)return hit;

@@ -23,6 +23,8 @@ const FOREST_IMPACTS = Object.freeze({
   start: [0.63, 0.66], branch: [0.72, 0.23], hollow: [0.68, 0.37],
   land: [0.71, 0.29], finish: [0.72, 0.46],
 });
+class MusicFetchError extends Error {}
+
 class ForestSound {
   constructor() {
     this.ctx = null;
@@ -35,6 +37,7 @@ class ForestSound {
     this.loopStart = new WeakMap();
     this.clipLoads = new Map();
     this.failedClips = new Set();
+    this.deferredSongs = new Set();
     this.menuAudio = false;
     this.runAudio = false;
     this.raceTrack = null;
@@ -78,9 +81,13 @@ class ForestSound {
       if (!this.paused && this.ctx.state !== "running") await this.ctx.resume();
       if (this.ctx.state === "running") {
         this.loadClips();
+        if (!this.muted) {
+          this.retriedSong = false;
+          this.retryMusic?.();
+        }
         // Queue the intended song during preparation, before the first
         // motion frame. Do not advance the rotation until the ride starts.
-        if (typeof prepareTrial === 'boolean' && !this.runAudio && !this.menuAudio)
+        if (!this.muted && typeof prepareTrial === 'boolean' && !this.runAudio && !this.menuAudio)
           void this.loadClip(this.nextRunTrack(prepareTrial));
         this.syncMusic();
       }
@@ -107,9 +114,13 @@ class ForestSound {
     if (/^\/media\/[0-9a-f]{32}\.mp3$/.test(source)) {
       // Android serves this request from the APK. The browser can retain
       // each song across releases independently of the rest of the game.
-      const res = await fetch(source, {mode: 'same-origin', credentials: 'omit'});
-      if (!res.ok) throw Error('Music unavailable');
-      return res.arrayBuffer();
+      try {
+        const res = await fetch(source, {mode: 'same-origin', credentials: 'omit'});
+        if (!res.ok) throw Error('Music unavailable');
+        return await res.arrayBuffer();
+      } catch (issue) {
+        throw new MusicFetchError('Music unavailable', {cause: issue});
+      }
     }
     if (Uint8Array.fromBase64) return Uint8Array.fromBase64(source).buffer;
     const binary = atob(source), bytes = new Uint8Array(binary.length);
@@ -117,10 +128,35 @@ class ForestSound {
     return bytes.buffer;
   }
 
+  deferSong(cue) {
+    // Transport may recover. Keep the requested song in the rotation and
+    // avoid requesting every other track when the connection drops.
+    this.deferredSongs.add(cue);
+    if (this.retryMusic) return;
+    let timer;
+    const retry = this.retryMusic = () => {
+      if (this.retryMusic !== retry) return;
+      this.retryMusic = null;
+      if (timer != null) globalThis.clearTimeout?.(timer);
+      globalThis.removeEventListener?.("online", retry);
+      if (this.deferredSongs.has(this.musicSource?.next)) this.musicSource.next = null;
+      this.deferredSongs.clear();
+      this.syncMusic();
+    };
+    globalThis.addEventListener?.("online", retry, {once:true});
+    // One timed retry covers a transient server error. Afterwards wait
+    // for a connection change or an explicit start. Android can serve
+    // the same URLs from the APK even in airplane mode.
+    if (!this.retriedSong) timer = globalThis.setTimeout?.(() => {
+      this.retriedSong = true;
+      retry();
+    }, 2500);
+  }
+
   loadClip(cue) {
     if (this.clips.has(cue)) return Promise.resolve(this.clips.get(cue));
     if (this.clipLoads.has(cue)) return this.clipLoads.get(cue);
-    if (!this.clipSources?.[cue] || this.failedClips.has(cue)) return Promise.resolve(null);
+    if (!this.clipSources?.[cue] || this.failedClips.has(cue) || this.deferredSongs.has(cue)) return Promise.resolve(null);
     const ready = Promise.resolve().then(() => this.clipBytes(cue)).then(bytes => {
       // Downsample only the long soundtracks in memory. A 128-second stereo
       // track decoded at device rate otherwise occupies ~47 MB on many phones.
@@ -138,9 +174,11 @@ class ForestSound {
     }).then(buffer => {
       this.softenJoin(cue, buffer);
       this.clips.set(cue, buffer);
+      if (Object.hasOwn(FOREST_MUSIC, cue)) this.retriedSong = false;
       return buffer;
-    }).catch(() => {
-      this.failedClips.add(cue); // Keep generated ambience and gameplay cue fallbacks.
+    }).catch(error => {
+      if (error instanceof MusicFetchError) this.deferSong(cue);
+      else this.failedClips.add(cue); // Keep generated ambience and gameplay cue fallbacks.
       return null;
     }).then(buffer => {
       this.clipLoads.delete(cue);
@@ -258,7 +296,7 @@ class ForestSound {
       return;
     }
     if (this.musicSource) this.fadeMusic();
-    if (!key || this.paused || this.ctx.state !== "running" || !this.loadStarted) return;
+    if (!key || this.muted || this.paused || this.ctx.state !== "running" || !this.loadStarted) return;
     const buffer = this.clips.get(key);
     if (!buffer) {
       void this.loadClip(key);
@@ -353,6 +391,7 @@ class ForestSound {
   mute(value) {
     this.muted = !!value;
     this.setMaster();
+    if (!this.muted) this.syncMusic();
   }
 
   setMaster() {

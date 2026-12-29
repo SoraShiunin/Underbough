@@ -35,6 +35,27 @@ vm.runInContext(`
     assert(!UTraverse.reuseTrailhead(r));
     assert.notEqual(UTraverse.section(r,1),before);
   }
+  // The second unlock adds an epoch and removes an old one. A look-up
+  // between those operations must not force another landmark rebuild.
+  for(const interleave of [false,true]){
+    const r=UTraverse.enable(makeRoute(137));
+    r.biomeOffset=0;
+    const plan=r.biome=new BiomePlan({order:(_,id=0)=>[id]},r.seed);
+    const first=plan.schedule(1000,1);
+    const old=UTraverse.section(r,4),middle=UTraverse.section(r,10),future=UTraverse.section(r,15);
+    plan.schedule(first+1000,2);
+    if(interleave)assert.equal(UTraverse.section(r,10),middle);
+    plan.trim(first+1000);
+    assert.equal(plan.epochs[0].start,first);
+    assert.equal(UTraverse.section(r,10),middle,'retain the unchanged section across trim');
+    assert.notEqual(UTraverse.section(r,4),old,'discard samples from the removed epoch');
+    assert.notEqual(UTraverse.section(r,15),future,'discard samples beyond the next seam');
+    plan.epochs[0]={...plan.epochs[0]};
+    const refreshed=UTraverse.section(r,10);
+    assert.notEqual(refreshed,middle,'unverified origin forces a fresh layout');
+    plan.schedule(first+2000,3);plan.schedule(first+3000,4);
+    assert.notEqual(UTraverse.section(r,10),refreshed,'skipped revisions force a fresh layout');
+  }
   const route=UTraverse.enable(makeRoute(137));
   route.biomeOffset=0;
   route.biome=new BiomePlan({order:()=>[13]},137);
@@ -81,6 +102,16 @@ vm.runInContext(`
   assert.equal(c.prepareBiomeRevision(edited,0),false);
   assert(stage.pendingRepair(edited,0));assert(!stage.pendingRepair(edited,97));
   assert.equal(edited.cells.get(14),former);
+  // A habitat and the bank under its feet must change on the same
+  // frame. Keep the old roots in place until the worker has returned.
+  const planted=Object.assign([],{stamp:'prior'});
+  edited.arrangements=new Map([[14,planted]]);
+  edited.artRevision=route.biome.rev-1;
+  edited.view.modelEnd=0;edited.view.modelScale=1;
+  c.device.cam={eye:[0,0,224]};
+  UWild.draw(c,edited);
+  assert.equal(edited.arrangements.get(14),planted);
+  assert.equal(edited.artRevision,route.biome.rev-1);
   const revision=pending.pop();
   assert.equal(revision.kind,'repair');
   w.onmessage({data:finish(revision)});
@@ -91,6 +122,10 @@ vm.runInContext(`
   assert.equal(edited.biomeFar.get(23),c.biomeStamp(route,23));
   assert.equal(edited.biomeVale.get(9),c.biomeStamp(route,9,VALLEY_SECTION));
   assert.equal(stage.repairs.size,0);
+  UWild.draw(c,edited);
+  assert.equal(edited.artRevision,route.biome.rev);
+  assert.equal(edited.arrangements.get(14).outgoing,planted);
+  assert.equal(edited.arrangements.get(14).changed,c.sceneClock);
   c.disposeLayer(edited);
   assert.equal(live.size,1);
   const drop={upper:route,lower:UTraverse.enable(makeRoute(12,1)),mouth:{i:9}};

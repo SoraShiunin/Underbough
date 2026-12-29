@@ -134,6 +134,43 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   tick(held.changeAt + .1);
   assert.equal(ride.musicSource.key, playlist[3]);
 
+  // Hosted songs and offline APK assets both use the same local URLs.
+  const listeners = new Set(), timers = new Set(), requests = [];
+  let outage = true;
+  const media = {
+    AudioContext:Context, atob, navigator:{onLine:false},
+    UNDERBOUGH_SOUND:Object.fromEntries(playlist.map((key,i)=>[key,"/media/"+String(i).repeat(32)+".mp3"])),
+    addEventListener(type,fn){assert.equal(type,"online");listeners.add(fn);},
+    removeEventListener(type,fn){assert.equal(type,"online");listeners.delete(fn);},
+    setTimeout(fn){timers.add(fn);return fn;},
+    clearTimeout(fn){timers.delete(fn);},
+    async fetch(url) {
+      requests.push(url);
+      if(outage&&requests.length===1)throw Error("connection lost");
+      return {ok:!outage,arrayBuffer:async()=>new Uint8Array([1]).buffer};
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname, "../src/sound.js"), "utf8"),media);
+  const hosted = new media.ForestSound();
+  hosted.mute(true);await hosted.start(false);hosted.setRun(true);await drain();
+  assert.equal(requests.length,0,"no music fetch while muted");
+  hosted.mute(false);await drain();
+  assert.equal(requests.length,1,"do not exhaust the rotation on a network failure");
+  assert.equal(listeners.size,1);assert.equal(timers.size,1);
+  [...timers][0]();await drain();
+  assert.equal(requests.length,2);assert.equal(listeners.size,1);assert.equal(timers.size,0);
+  assert.equal(hosted.failedClips.size,0,"a failed fetch does not mark a codec failure");
+  outage=false;[...listeners][0]();await drain();
+  assert.equal(hosted.musicSource.key,playlist[0],"retry on reconnect, regardless of navigator.onLine");
+  assert.equal(listeners.size,0);
+  const playing=hosted.musicSource;
+  outage=true;hosted.advanceMusic(playing.prepareAt);await drain();
+  hosted.advanceMusic(playing.changeAt);assert.equal(hosted.musicSource,playing);
+  outage=false;await hosted.start();hosted.advanceMusic(playing.changeAt);await drain();
+  hosted.advanceMusic(playing.changeAt+.1);
+  assert.equal(hosted.musicSource.key,playlist[1],"resume the intended rotation on explicit start");
+  assert.equal(listeners.size+timers.size,0);
+
   // A fresh checkout contains no recordings. Exercise both live synthesis
   // and the Workshop's separate offline context without reading any assets.
   vm.runInThisContext(fs.readFileSync(require("node:path").join(__dirname, "../src/habitat-audio.js"), "utf8"));
