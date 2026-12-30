@@ -732,6 +732,13 @@ pub fn map_height_at(m: TrailMap, world_x: f64, world_z: f64) -> f64 {
 pub fn map_clearance_at(m: TrailMap, world_x: f64, world_z: f64) -> f64 {
     let line = road_world_row(m,world_x,world_z)
     let x = road_unwiden(line,road_unproject(world_x-line.center,line.normal_x))
+    road_clearance(line,x)
+}
+
+// Callers placing spray or grit also need the lateral coordinate. Reuse
+// their solved row so an off-centre particle only samples the terrain once.
+@budget(max_heap_allocs: 0)
+priv fn road_clearance(line: TrailLine, x: f64) -> f64 {
     let floor = line.altitude+road_height(line,x)
     if x>=-18.66 && x<=-8.13-0.66*(line.z*0.264).sin() && road_weight(line,5)+road_weight(line,11)>0.0 {
         return std.f64.max(floor,line.pond+0.03)

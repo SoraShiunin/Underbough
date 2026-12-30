@@ -95,11 +95,12 @@ priv fn sky_tone(mut light: SkyLight, event: SkyMoment) {
 /// station, with terrain clearance, then fade at both edges of the window.
 priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Point,
                   samples: [Point], lens: AirLens) {
-    if event.kind < 4 || event.power < 0.008 { return }
-    let cloud = event.kind == 6
+    // Cloud Tide changes sky colour and distance fog in stage. A billboard
+    // at riding height intersects the banks and swivels with the camera.
+    if event.kind < 4 || event.kind == 6 || event.power < 0.008 { return }
     let water = event.kind == 7
-    let step = if cloud { 6.1 } else if water { 1.52 } else { 2.14 }
-    let count: u64 = if cloud { 8 } else if water { 29 } else { 21 }
+    let step = if water { 1.52 } else { 2.14 }
+    let count: u64 = if water { 29 } else { 21 }
     let first = (eye.z/step).floor()
     for i in 0..count*2 {
         if v.len() > (2000-20)*36 { break }
@@ -111,19 +112,17 @@ priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Po
         if dz > 41.0 { continue }
         let place = air_station(samples,z)
         let x = 4.37*offset.cos()+1.29*phase.sin()
-        let h = if cloud { 1.27+0.29*phase.sin() } else { 2.72+1.07*phase.cos()+0.63*(offset*2.0).sin() }
+        let h = 2.72+1.07*phase.cos()+0.63*(offset*2.0).sin()
         let c = plus(place,pt(x,h+0.79*smooth(2.0,4.8,x.abs()),0.0))
         let ray = minus(c,eye)
         let distance = norm3(ray.x,ray.y,ray.z)
-        let near = air_fade(lens,ray,if cloud { 6.5 } else { 0.5 })
+        let near = air_fade(lens,ray,0.5)
         let a = near*(1.0-smooth(26.0,40.5,distance))*event.power
         if a < 0.007 { continue }
         let dir = times(ray,1.0/distance)
         let r = unit3(cross3(air_pole(dir),dir))
         let up = cross3(dir,r)
-        if cloud {
-            air_disc(mut v,c,times(r,6.5),times(up,1.36),0xe0efec,a*0.15,0.0,12)
-        } else if water {
+        if water {
             let pulse = 0.65+0.35*(2.1*phase).cos()
             let size = 0.051+0.017*offset.sin()
             air_glow(mut v,c,dir,4.6*size,0x23ffe4,0.51*a*pulse,9)
@@ -169,7 +168,13 @@ test "each landscape has a sky and only a living expedition can claim it" {
         for j in 0..20 { samples[j] = pt(0.0,0.0,j.to_f64()*8.0-72.0) }
         if kind < 4 { event_dome(mut v,eye,light,kind,0.5,1.0,false) }
         else { sky_drift(mut v,preview,i.to_i32(),6.0,eye,samples,air_default(eye)) }
-        assert v.len()>0 && v.len()<=2000*36 && v.len()%36==0
+        if kind == 6 {
+            let horizon = light.horizon
+            sky_tone(mut light,preview)
+            assert light.horizon != horizon && v.len() == 0
+        } else {
+            assert v.len()>0 && v.len()<=2000*36 && v.len()%36==0
+        }
     }
     assert mask == 127
     let u = menu_empty()

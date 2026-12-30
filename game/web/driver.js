@@ -172,8 +172,7 @@ float sphereCover() {
 
 // The same low-frequency field projects on scenery and moving meshes.
 // Keep the field in scene coordinates, including when the view rolls.
-vec3 lightFilter(out float haze) {
-    haze = 0.;
+vec3 lightFilter() {
     vec3 local = eyePoint * camera;
     vec2 span = beam.z*(local.xz + (local.y+local.z*nextVista.z)*tilt.xy);
     vec2 p = beam.xy + span;
@@ -188,17 +187,6 @@ vec3 lightFilter(out float haze) {
     float coverage = beam.w * depth;
     float gap = .72*light.r + .11*light.b + .17*light.a;
     float spot = smoothstep(.20,.73,gap);
-    // Gather the same projected gaps along the visible part of the ray.
-    // Wide mips soften the light in the air but keep the leaf edges on
-    // the trail. The integral ends at the fragment, never over the rider.
-    if (current.z > 0.) {
-        float reach = max(1.,length(local));
-        vec2 stepUV = span*min(1.,29./reach);
-        float through = .49*textureLod(irradiance,beam.xy+.36*stepUV,2.75).r
-                      + .51*textureLod(irradiance,beam.xy+.82*stepUV,2.45).r;
-        float forward = max(0.,dot(eyePoint/reach,dir0));
-        haze = current.z*smoothstep(6.,43.,reach)*(.068 + .232*through)*(.64+.92*forward*forward);
-    }
     vec3 sun = vec3(1.43,1.32,1.12)+current.z*vec3(.15,.077,-.12);
     vec3 shade = vec3(.41,.51,.64)-current.z*vec3(.16,.18,.16);
     return mix(vec3(1.),mix(shade,sun,spot),coverage);
@@ -274,6 +262,7 @@ void main() {
     if (across > 0.) texel = mix(texel,texture(adjacent,texcoord),weight);
     vec4 pixel = primary * texel;
     if (across != 0.) pixel.a = 1.;
+    float reach = length(eyePoint);
     if (state.x > 0.) {
         vec3 n = unit(nEye);
         vec3 v = unit(-eyePoint);
@@ -317,8 +306,7 @@ void main() {
             key += mapping.z*back*diffuse0*vec3(1.15,1.,.62);
         }
         vec3 direct = vec3(1.);
-        float haze = 0.;
-        if (beam.w != 0.) direct = lightFilter(haze);
+        if (beam.w != 0.) direct = lightFilter();
         if (contact.y > 0.) {
             // Use the geometric normal for receiver bias. Detailed relief
             // still shades the material without moving the shadow edge.
@@ -374,12 +362,18 @@ void main() {
         } else if (material.r > 0.) {
             pixel.rgb += specular0*material.rgb*pow(max(dot(n,halfVector),0.),max(1.,material.w))*a;
         }
-        pixel.rgb = mix(pixel.rgb,vec3(1.,.76,.39),haze);
+        // Keep dapple on the receiving surface. Sampling canopy gaps partway
+        // down a moving sightline swept bands of amber through the rider's view.
+        if (current.z > 0. && beam.w > 0.) {
+            float towardSun = max(0.,dot(eyePoint,dir0))/max(1.,reach);
+            float warmth = current.z*smoothstep(14.,65.,reach)*(.067+.103*towardSun*towardSun);
+            pixel.rgb = mix(pixel.rgb,vec3(1.,.76,.39),warmth);
+        }
     }
     if (pixel.a <= state.z) discard;
     // Resolve coverage after the leaf test. The complete panorama is
     // already underneath, including at the edges of the camera frustum.
-    float d = length(eyePoint) * state.w;
+    float d = reach * state.w;
     // Hold solid relief and foliage until the far slope starts to recede.
     float start = (mapping.y > 0. || mapping.z > 0.) ? mix(aerial.x,aerial.y,.39) : aerial.x;
     float cover = d > start ? 1. - smoothstep(start,aerial.y,d) : 1.;

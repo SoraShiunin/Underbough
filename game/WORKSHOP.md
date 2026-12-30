@@ -55,7 +55,9 @@ The browser material probe carries the sky colour, moisture, canopy light and cu
 
 Keep `menu_dispatch` release checks in sync with `web/window.blood` and the native windows. The touch stick uses a circular dead zone and backing pixels per CSS pixel from the high bits of the browser input flags. Steering cannot reveal an invisible button. A second thumb can tap a visible pause button. Keep announcements opt-in and match the HUD opacity.
 
-Use `air_lens` to protect the camera, including the extent of each effect and Freecam zoom. Retain the gap above water and rendered banks. The sound stage shuffles bird calls, suppresses repeated contacts and decodes recordings as needed.
+Use `air_lens` to protect the camera, including the extent of each effect and Freecam zoom. Retain the gap above water and rendered banks. Tune coastal spray and desert grit with `air_margin` in `atmosphere.blood`. Keep both clear of the full tread at splits. Cloud Tide uses `sky_tone` in `sky_journey.blood` and distance fog in `stage.blood`. Keep the camera path free of mist geometry. In the WebGL material, sample dapple at the receiving surface and use distance and sun angle for the warm horizon.
+
+The sound stage shuffles bird calls, suppresses repeated contacts and decodes recordings as needed.
 
 ### Browser
 

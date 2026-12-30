@@ -520,6 +520,19 @@ priv fn air_rain(id: i32) -> f64 {
     if id == 6 || id == 7 || id == 13 || id >= 14 { 0.0 } else { 1.0 }
 }
 
+// The shore is on the right, and both shoulders follow the true widened
+// trail at a fork. Keep the whole particle outside the riding surface.
+priv fn air_margin(line: TrailLine, x: f64, reach: f64, surf: bool) -> f64 {
+    let tread = GROUND_INNER[GROUND_TREAD]
+    if surf {
+        let coast = road_weight(line,9)+road_weight(line,12)
+        let offshore = x-std.f64.max(tread,line.a)
+        return coast*smooth(0.0,0.87,offshore-reach)*(1.0-smooth(3.0,6.0,offshore))
+    }
+    let dry = road_weight(line,6)+road_weight(line,14)+road_weight(line,15)
+    dry*smooth(0.0,1.8,x.abs()-tread-reach)
+}
+
 priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight,
                   samples: [Point], lens: AirLens, m: TrailMap, power: f64, rain: f64) {
     let colors: [u32; 17] = [
@@ -561,8 +574,9 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
         let on_station = 1.0 - smooth(23.0,31.5,z.abs())
         let w = (1.0 - smooth(10.0,12.9,x.abs())) * smooth(-2.51,-0.78,h) * (1.0-smooth(5.2,9.3,h))
         let radius = scale[i]*size
+        let fringe = !drop && (ash || surf)
         let reach = if drop { 0.06 } else if warm || id == 10 { 3.1*radius }
-            else if ash { 2.15*radius } else { 1.56*radius }
+            else if fringe { 0.62*radius } else { 1.56*radius }
         let ray = pt(x,y,z)
         let visible = on_station*w*air_fade(lens,ray,reach)*(if drop { rain } else { power })
         if visible < 0.012 { continue }
@@ -572,10 +586,18 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
         // Only surviving, low or off-trail particles need a ground lookup.
         // Tall banks, water and fork walls can rise above the centreline.
         let above = center.y-floor.y-reach
-        let clearance = if edge < 2.0 && above > 3.0 { above } else {
-            center.y-map_clearance_at(m,center.x,center.z)-reach
+        let margin = 1.0
+        let clearance = above
+        if fringe || edge >= 2.0 || above <= 3.0 {
+            let line = road_world_row(m,center.x,center.z)
+            let across = road_unwiden(line,road_unproject(center.x-line.center,line.normal_x))
+            if fringe {
+                margin = air_margin(line,across,reach,surf)
+                if margin*visible < 0.012 { continue }
+            }
+            clearance = center.y-road_clearance(line,across)-reach
         }
-        let weight = visible*smooth(0.39,1.63,clearance)
+        let weight = visible*margin*smooth(0.39,1.63,clearance)
         if weight < 0.012 { continue }
         let d = unit3(ray)
         if drop {
@@ -597,14 +619,13 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
             let snow = alpha*mix(0.51,1.0,sky.wet)
             air_glow(mut v,center,d,radius*1.54,color,snow*0.56,5)
             air_glow(mut v,center,d,radius*0.67,color,snow,4)
-        } else if ash || surf {
-            let low = (1.0-smooth(0.0,5.0,h))*alpha
-            let wind = mix(0.27,0.69,sky.wet)
+        } else if fringe {
+            // Small flecks over their source, even on steep descents. Powder
+            // and spray must not form broad translucent patches over the path.
+            let low = (1.0-smooth(1.3,4.0,clearance))*alpha
             if low <= 0.01 { continue }
-            let r = times(unit3(cross3(air_pole(d),d)),radius)
-            air_disc(mut v,center,times(r,if ash { 2.15 } else { 1.12 }),times(cross3(d,r),0.73),
-                     color,low*wind,0.0,7)
-            if surf { air_glow(mut v,center,d,radius*0.43,color,low*0.60,5) }
+            let opacity = if surf { mix(0.38,0.59,sky.wet) } else { mix(0.10,0.19,sky.wet) }
+            air_glow(mut v,center,d,reach,color,low*opacity,6)
         } else if id == 2 || id == 4 || id == 5 || id == 8 || id == 11 {
             air_petal(mut v,id,center,sway*2.35,radius,color,alpha)
         } else {
@@ -1104,6 +1125,36 @@ pub fn native_air(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
     plan[2] = air_index(id).to_f64()
     let m = make_map(seed,0,3,false,0.0,0.0,plan)
     native_air_map(mut v,id,seed,time,eye,sky,m)
+}
+
+test "ambient spray and grit clear the whole trail and stay over their source" {
+    let v: Vec<f32> = Vec.with_capacity(24000)
+    let ids: [i32;5] = [6,9,12,14,15]
+    for id in ids {
+        let surf = id == 9 || id == 12
+        let m = make_map(137,0,3,false,0.0,0.0,ride_course(id))
+        let seen: u64 = 0
+        for turn in 0..6 {
+            let z = 96.0+turn.to_f64()*71.0
+            let line = map_line(m,z)
+            let eye = pt(line.center,line.altitude+2.35,z)
+            let sky = native_sky_clock(id,137,182.0,z,false,22.0)
+            let samples: [Point;20] = [eye;20]
+            for i in 0..20 { samples[i] = map_base(m,z-72.0+8.0*i.to_f64()) }
+            v.clear()
+            // Isolate airborne material from rain, birds and sky events.
+            air_field(mut v,id,137,4.0+turn.to_f64(),eye,sky,samples,air_default(eye),m,1.0,0.0)
+            for i in 0..v.len()/12 {
+                let x = v[i*12+9].to_f64()
+                let p = road_world_row(m,x,v[i*12+11].to_f64())
+                let across = road_unwiden(p,road_unproject(x-p.center,p.normal_x))
+                assert across.abs() >= GROUND_INNER[GROUND_TREAD]
+                if surf { assert across >= p.a }
+            }
+            seen += v.len()
+        }
+        assert seen > 0
+    }
 }
 
 test "ambient lens clears every vertex in chase, sideways and zoomed uphill views" {
