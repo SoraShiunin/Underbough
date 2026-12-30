@@ -67,7 +67,7 @@ uniform highp sampler2D image;
 uniform highp int mode;
 in vec2 st;
 void main() {
-    if (mode != 0 && texture(image,st).a < .36) discard;
+    if (mode != 0 && texture(image,st).a <= .42) discard;
 }`;
 
 const FRAGMENT = `#version 300 es
@@ -75,7 +75,11 @@ precision highp float;
 uniform highp sampler2D image, environment, slopes, irradiance;
 uniform vec4 beam, tilt, aerial, current, weather;
 uniform highp sampler2DShadow sunDepth;
-uniform vec4 lightRows[6], contact;
+uniform vec4 lightRows[6], contact, sphere;
+uniform vec3 nextVista; // neighboring panorama, weight, mean terrain grade
+uniform highp sampler2D adjacent, adjacentSlopes;
+uniform vec4 otherSurface, otherMapping;
+uniform float across; // 0 off, 1 two opaque surfaces, -1 awaiting a tile
 uniform float remoteBias;
 uniform vec3 ambient, dir0, dir1, diffuse0, diffuse1, specular0, specular1;
 uniform vec4 material; // RGB specular reflectance and shininess
@@ -98,11 +102,16 @@ vec3 unit(vec3 v) {
 
 // Build a tangent-free surface gradient from perspective-correct position
 // and filtered height. Roll off the slope on silhouettes and distant mips.
-vec3 relief(vec3 n, float scale) {
+vec3 relief(vec3 n, float scale, float weight) {
     // Mip-filter the stored signed gradient instead of differencing two
     // adjacent screen pixels. Tiny features disappear without a 2x2 grid.
     vec2 duv = (texture(slopes,texcoord).rg - vec2(128./255.)) *
                (.5 * scale * float(textureSize(slopes,0).x));
+    if (across > 0.) {
+        vec2 second = (texture(adjacentSlopes,texcoord).rg - vec2(128./255.)) *
+                      (.5 * otherSurface.x * float(textureSize(adjacentSlopes,0).x));
+        duv = mix(duv,second,weight);
+    }
     vec3 dp = dFdx(eyePoint), dq = dFdy(eyePoint);
     vec3 s = cross(dq,n), t = cross(n,dp);
     float det = dot(dp,s);
@@ -144,12 +153,29 @@ float sunVisibility(float slope) {
     return mix(1.,mix(distant,close,focus),contact.y*distanceFade);
 }
 
+// Integrate the marble into the same sun-visibility calculation as the
+// terrain. Ray/sphere distance follows the real fragments on a bank or a
+// rim, with one continuous penumbra even when it overlaps a tree shadow.
+float sphereCover() {
+    if (sphere.w <= 0. || mapping.w == 1.) return 0.;
+    vec3 ray = camera*sphere.xyz-eyePoint;
+    float along = dot(ray,dir0);
+    if (along <= 0. || along >= 10.) return 0.;
+    vec3 perpendicular = ray-dir0*along;
+    float edge = dot(perpendicular,perpendicular);
+    float radius = sphere.w;
+    float blur = .019+.035*along;
+    float outer = radius+blur, inner = max(0.,radius-blur);
+    return (1.-smoothstep(inner*inner,outer*outer,edge)) *
+        (1.-smoothstep(4.,10.,along))*smoothstep(0.,.11,along);
+}
+
 // The same low-frequency field projects on scenery and moving meshes.
 // Keep the field in scene coordinates, including when the view rolls.
 vec3 lightFilter(out float haze) {
     haze = 0.;
     vec3 local = eyePoint * camera;
-    vec2 span = beam.z*(local.xz + local.y*tilt.xy);
+    vec2 span = beam.z*(local.xz + (local.y+local.z*nextVista.z)*tilt.xy);
     vec2 p = beam.xy + span;
     vec4 light = texture(irradiance, p);
     float depth = 1. - smoothstep(25.,116.,-eyePoint.z);
@@ -178,6 +204,16 @@ vec3 lightFilter(out float haze) {
     return mix(vec3(1.),mix(shade,sun,spot),coverage);
 }
 
+// Reflections follow the same pair of strips and eased mix as the sky.
+vec4 vistaSample(vec2 st, float lod) {
+    vec4 a = probe.w < 0. ? vec4(0.) : textureLod(environment,st+vec2(0.,probe.w),lod);
+    if (nextVista.y <= 0.) return a;
+    vec4 b = nextVista.x < 0. ? vec4(0.) : textureLod(environment,st+vec2(0.,nextVista.x),lod);
+    if (probe.w < 0.) a.rgb = b.rgb;
+    if (nextVista.x < 0.) b.rgb = a.rgb;
+    return mix(a,b,nextVista.y);
+}
+
 // Reflect the mountain strip and sky already bound for the ceramic.
 // A shallow film is almost flat even where salt rims stand proud.
 vec3 film(vec3 base, vec3 n, vec3 v, float wet, bool brine) {
@@ -185,11 +221,11 @@ vec3 film(vec3 base, vec3 n, vec3 v, float wet, bool brine) {
     vec3 plane = unit(mix(surfaceN,vec3(0.,1.,.165),brine ? .955 : .66));
     vec3 ray = reflect(-v * camera,plane);
     vec3 sky = mix(fogColor,weather.rgb,smoothstep(.04,.77,ray.y));
-    if (brine && probe.w >= 0.) {
+    if (brine && (probe.w >= 0. || nextVista.x >= 0.)) {
         float az = atan(ray.x,ray.z);
         vec2 st = vec2(fract(.888+(az+.048*sin(5.*az))*.47746483),
                        clamp((.228-.105*cos(az)-ray.y)/(.357+.073*cos(az)),0.,1.));
-        vec4 mountains = textureLod(environment,vec2(st.x,probe.w+.31*st.y),1.85);
+        vec4 mountains = vistaSample(vec2(st.x,.31*st.y),1.85);
         float edge = smoothstep(0.,.062,st.y)*(1.-smoothstep(.76,1.,st.y));
         vec3 tint = mix(vec3(.23,.29,.45),vec3(.99,.97,1.),current.w);
         sky = mix(sky,mountains.rgb*tint,mountains.a*edge*.73);
@@ -204,10 +240,10 @@ vec3 coated(vec3 base, vec3 n, vec3 v, float up, float ndv, float a, vec3 halfwa
     vec3 ray = reflect(-v,n) * camera;
     vec3 sky = mix(fogColor,vec3(.70,.82,.98),.43) * (ambient + diffuse0);
     vec3 env = mix(probe.rgb*(ambient+.58*diffuse0),sky,smoothstep(-.4,.51,ray.y));
-    if (probe.w >= 0.) {
+    if (probe.w >= 0. || nextVista.x >= 0.) {
         float angle = atan(ray.x,ray.z)*.15915494;
-        vec2 st = vec2(fract(angle*2. + .183),probe.w + .29*clamp(.65-ray.y*1.65,0.,1.));
-        vec4 field = textureLod(environment,st,mix(3.1,1.3,material.r));
+        vec2 st = vec2(fract(angle*2. + .183),.29*clamp(.65-ray.y*1.65,0.,1.));
+        vec4 field = vistaSample(st,mix(3.1,1.3,material.r));
         float band = smoothstep(-.31,-.06,ray.y)*(1.-smoothstep(.20,.47,ray.y));
         env = mix(env,field.rgb*(ambient+diffuse0),.9*field.a*band);
     }
@@ -234,7 +270,10 @@ void main() {
     vec4 texel = vec4(1.);
     if (state.y > 0.) texel = texture(image,texcoord);
     if (mapping.w < 0.) texel.rgb /= max(texel.a,.04);
+    float weight = across > 0. ? primary.a : 0.;
+    if (across > 0.) texel = mix(texel,texture(adjacent,texcoord),weight);
     vec4 pixel = primary * texel;
+    if (across != 0.) pixel.a = 1.;
     if (state.x > 0.) {
         vec3 n = unit(nEye);
         vec3 v = unit(-eyePoint);
@@ -244,19 +283,27 @@ void main() {
             vec2 small = texcoord * surface.y + vec2(.361,.713);
             if (mapping.z < 0.) small += vec2(-5.,7.)*aerial.w;
             vec3 grain = texture(image,small).rgb;
-            float w = surface.z*(1.-smoothstep(6.,48.,-eyePoint.z));
-            albedo += (grain - mapping.x)*w;
+            float w = 1.-smoothstep(6.,48.,-eyePoint.z);
+            vec3 detail = (grain-mapping.x)*surface.z;
+            if (across > 0.) {
+                // Both materials retain their own grain frequency. Blending
+                // the UV scale instead would squeeze fibres at every join.
+                vec2 secondary = texcoord*otherSurface.y + vec2(.361,.713);
+                vec3 other = (texture(adjacent,secondary).rgb-otherMapping.x)*otherSurface.z;
+                detail = mix(detail,other,weight);
+            }
+            albedo += detail*w;
             if (mapping.z < 0.) {
                 // Crest coverage breaks up shore foam as the ripples cross.
                 float aeration = smoothstep(.47,.81,primary.r);
                 float fleck = smoothstep(.82,.99,.47*grain.r+.53*texel.r);
-                albedo += (fleck-.31)*(.15+.65*aeration)*w;
+                albedo += (fleck-.31)*(.15+.65*aeration)*surface.z*w;
             }
             // Undo only the tile's DC dimming on objects in a mixed draw.
             if (mapping.y > 0.) albedo = mix(vec3(1.),albedo*1.113,mask);
         }
         if (surface.x > 0.) {
-            n = relief(n,surface.x*mask);
+            n = relief(n,surface.x*mask,weight);
         }
         float up = dot(n,camera[1]);
         float ndv = clamp(dot(n,v),0.,1.);
@@ -273,7 +320,12 @@ void main() {
         float haze = 0.;
         if (beam.w != 0.) direct = lightFilter(haze);
         if (contact.y > 0.) {
-            float visibility = sunVisibility(1.-abs(dot(n,dir0)));
+            // Use the geometric normal for receiver bias. Detailed relief
+            // still shades the material without moving the shadow edge.
+            float visibility = sunVisibility(1.-abs(dot(unit(nEye),dir0)));
+            float ball = sphereCover();
+            visibility = min(visibility,1.-contact.y*ball);
+            fill *= 1.-ball*(.19+.23*contact.y);
             direct *= visibility;
             fill *= mix(vec3(.85,.89,.98),vec3(1.),visibility);
         }
@@ -296,18 +348,20 @@ void main() {
         }
         pixel.rgb = primary.rgb*max(albedo,vec3(.05))*(fill+1.10*direct*key);
         vec3 halfVector = unit(v+dir0);
-        if (surface.w > 0.) {
+        float luster = across > 0. ? mix(surface.w,otherSurface.w,weight) : surface.w;
+        if (luster > 0.) {
             float gloss = pow(max(dot(n,halfVector),0.),36.);
             float fresnel = pow(1.-ndv,4.);
-            pixel.rgb += mask*surface.w*(direct*specular0*gloss*a + .37*fresnel*fogColor);
+            pixel.rgb += mask*luster*(direct*specular0*gloss*a + .37*fresnel*fogColor);
         }
         if (mapping.z < 0.) {
             float rim = .13+.50*pow(1.-ndv,4.);
             vec3 skylight = mix(fogColor,vec3(.62,.85,.98),.47)*(ambient+diffuse0);
             pixel.rgb = mix(pixel.rgb,skylight,rim*(1.-smoothstep(.42,.85,primary.r)));
         }
-        if (mapping.w > 1.5) {
-            float brine = smoothstep(.032,.26,texel.b-texel.r);
+        float salt = (mapping.w > 1.5 ? 1.-weight : 0.) + (otherMapping.w > 1.5 ? weight : 0.);
+        if (salt > 0.) {
+            float brine = salt*smoothstep(.032,.26,texel.b-texel.r);
             pixel.rgb = film(pixel.rgb,n,v,brine,true);
         } else if (weather.a > 0. && surface.y > 0. && mapping.y == 0. && mapping.z == 0.) {
             // Water gathers in patches and drains after the rain.
@@ -329,6 +383,7 @@ void main() {
     // Hold solid relief and foliage until the far slope starts to recede.
     float start = (mapping.y > 0. || mapping.z > 0.) ? mix(aerial.x,aerial.y,.39) : aerial.x;
     float cover = d > start ? 1. - smoothstep(start,aerial.y,d) : 1.;
+    if (cover <= 0.) discard;
     result = vec4(mix(fogColor,pixel.rgb,exp(-d*d*aerial.z)),pixel.a*cover);
 }`;
 
@@ -370,13 +425,16 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     const u = {};
     for (const key of ['projection','modelview','normalMatrix','ambient','dir0','dir1',
         'diffuse0','diffuse1','specular0','specular1','material','state','fogColor','image',
-        'surface','mapping','probe','camera','environment','slopes','irradiance','beam','tilt','aerial','current','weather','sunDepth','contact','remoteBias','lightRows[0]'])
+        'surface','mapping','probe','camera','environment','slopes','irradiance','beam','tilt','aerial','current','weather','sunDepth','contact','sphere','nextVista','remoteBias','lightRows[0]',
+        'adjacent','adjacentSlopes','otherSurface','otherMapping','across'])
         u[key] = gl.getUniformLocation(program, key);
     gl.uniform1i(u.image, 0);
     gl.uniform1i(u.environment, 1);
     gl.uniform1i(u.slopes, 2);
     gl.uniform1i(u.irradiance, 3);
     gl.uniform1i(u.sunDepth, 4);
+    gl.uniform1i(u.adjacent, 5);
+    gl.uniform1i(u.adjacentSlopes, 6);
     const anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
     const samples = anisotropy ? Math.min(4,gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
     const frame = new Float32Array(9);
@@ -531,7 +589,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     gl.bindTexture(gl.TEXTURE_2D,white);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
         new Uint8Array([255,255,255,255]));
-    const boundUnits = [null,null,null,null];
+    const boundUnits = new Array(7).fill(null);
     function bindAux(unit,texture) {
         if (boundUnits[unit] === texture) return;
         gl.activeTexture(gl.TEXTURE0 + unit);
@@ -539,7 +597,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         boundUnits[unit] = texture;
         gl.activeTexture(gl.TEXTURE0);
     }
-    for (let i=1;i<=3;i++) bindAux(i,white);
+    for (let i=1;i<=6;i++) if (i!==4) bindAux(i,white);
     const textures = new Map(), buffers = new Map();
     const responses = new WeakMap(), neutral = {data:new Float32Array(8), map:white};
     let response = neutral;
@@ -725,7 +783,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     }
     function dropTexture(item) {
         const map = responses.get(item)?.map;
-        for (let i=1; i<=3; i++)
+        for (let i=1; i<=6; i++)
             if (boundUnits[i] === item || (map && boundUnits[i] === map)) bindAux(i,white);
         if (map && map !== white) gl.deleteTexture(map);
         responses.delete(item);
@@ -814,7 +872,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         return 0;
     }
     function depthPass(p,n,list,size) {
-        if (n !== 32 || size % 3 || !shadowSize) return invalid(gl.INVALID_VALUE);
+        if (n !== 36 || size % 3 || !shadowSize) return invalid(gl.INVALID_VALUE);
         flush();
         views();
         const first = p>>>2, begin = list>>>2, end = begin+size;
@@ -822,6 +880,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         if (floats[first+25] === 0) return;
         gl.uniform4fv(u['lightRows[0]'],floats,first,24);
         gl.uniform1f(u.remoteBias,floats[first+31]);
+        gl.uniform4fv(u.sphere,floats,first+32,4);
         gl.useProgram(depthProgram);
         gl.uniform3fv(depthUniforms.origin,floats,first+28,3);
         gl.uniform2fv(depthUniforms.breeze,breeze);
@@ -959,8 +1018,21 @@ export function createGraphics(gl, getMemory, takeBitmap) {
                 gl.texParameterf(gl.TEXTURE_2D,anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,samples);
             }
         },
+        ub_neighbor(id) {
+            flush();
+            const tile = textures.get(id), material = tile && responses.get(tile);
+            if (!material) {
+                gl.uniform1f(u.across, id === 0 ? -1 : 0);
+                return;
+            }
+            bindAux(5,tile);
+            bindAux(6,material.map);
+            gl.uniform4fv(u.otherSurface,material.data,0,4);
+            gl.uniform4fv(u.otherMapping,material.data,4,4);
+            gl.uniform1f(u.across,1);
+        },
         ub_probe(id,field,ptr,count) {
-            if (count !== 24) return invalid(gl.INVALID_VALUE);
+            if (count !== 27) return invalid(gl.INVALID_VALUE);
             flush();
             views();
             bindAux(1,textures.get(id) || white);
@@ -974,6 +1046,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             breeze[0] = floats[first+16];
             breeze[1] = floats[first+17];
             gl.uniform4fv(u.weather,floats,first+20,4);
+            gl.uniform3fv(u.nextVista,floats,first+24,3);
         },
         glGetError() {
             flush();

@@ -46,17 +46,21 @@ priv fn ui_riding(u: Menu,r: Tableau) needs { GLDevice } {
     // A deliberate peek makes the controls legible even at 0% resting
     // opacity. Prompts are opt-in and never brighten with the controls.
     let quiet = bound(u.opacity,0.0,1.0)
-    let a = std.f64.max(if u.pinned { quiet } else { 0.0 },bound(u.reveal,0.0,1.0))
+    let a = ui_riding_alpha(u)
     if u.stick && u.room.len() == 0 {
         let x = u.stick_x/r.scale
         let y = u.stick_y/r.scale
         let rad = u.stick_radius/r.scale
         let norm = std.f64.max(1.0,(u.stick_dx*u.stick_dx+u.stick_dy*u.stick_dy).sqrt())
-        let tx = x+u.stick_dx*rad/norm
-        let ty = y+u.stick_dy*rad/norm
-        ui_disc(u.press,x,y,rad,UI_PARCHMENT,0.10)
-        ui_disc(u.press,x,y,rad*0.098,UI_PARCHMENT,0.23)
-        ui_disc(u.press,tx,ty,rad*0.34,UI_PARCHMENT,0.24)
+        let tx = x+u.stick_dx*rad*0.60/norm
+        let ty = y+u.stick_dy*rad*0.60/norm
+        let d = rad*1.065
+        let knob = d*0.35
+        let top = 769.0/1024.0
+        let bottom = 895.0/1024.0
+        ui_disc(u.press,x,y,rad,UI_DEEP,0.04)
+        gl_image_uv(u.press.texture,x-d,y-d,2.0*d,2.0*d,257.0/1024.0,top,383.0/1024.0,bottom,UI_PARCHMENT,0.30)
+        gl_image_uv(u.press.texture,tx-knob,ty-knob,2.0*knob,2.0*knob,385.0/1024.0,top,511.0/1024.0,bottom,UI_PARCHMENT,0.30)
     }
     let mid = r.w*0.5
     if u.room.len() > 0 {
@@ -129,8 +133,7 @@ priv fn ui_riding(u: Menu,r: Tableau) needs { GLDevice } {
 }
 
 priv fn ui_freecam(u: Menu,r: Tableau,rows: [UiZone]) needs { GLDevice } {
-    let active = u.stick && ui_flight_slot(r,u.stick_x/r.scale,u.stick_y/r.scale) != 0
-    let visible = if active || u.pinned { 1.0 } else { 1.0-smooth(5.5,7.0,u.age) }
+    let visible = ui_flight_alpha(u)
     if visible <= 0.002 { return }
     let mid = r.w*0.5
     ui_flight_controls(u,r,visible)

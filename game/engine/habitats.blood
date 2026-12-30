@@ -1,5 +1,5 @@
-/// Every 16 m cell has independent deterministic placement streams. Mesh
-/// resolution only changes how a specimen is drawn, never its position.
+/// Every 16 m cell has independent deterministic placement streams. Keep
+/// the same route coordinates and pin each root to its own rendered bank.
 namespace underbough
 
 priv const HABITAT_WOOD: [i32; 17] = [6,4,7,3,7,5,2,7,10,2,6,6,2,6,1,1,0]
@@ -11,10 +11,20 @@ priv fn native_habitat_seed(seed: u32, n: i32, id: i32) -> u32 {
     decor(decor(seed^0x4bf35a7b)^salt(a,0x964cc615)^salt(id.to_u32()+1,0x7331a901))
 }
 
-priv fn habitat_water(row: TrailLine, x: f64, p: Point) -> bool {
-    if row.id == 13 { return false }
-    if x < 0.0 && row.id == 11 && x > -19.0 && x < -8.0 && p.y < row.pond { return true }
-    x > row.a && x < row.b && row.water > 0.08 && p.y < row.pond+0.12
+priv fn habitat_water(patch: TerrainPatch, row: GroundSpan, id: i32, x: f64, p: Point) -> bool {
+    if ground_flow(id)==0.0 { return false }
+    let a = row.lo
+    let b = a+1
+    let t = row.t
+    let pond = mix(patch.lines[a].pond,patch.lines[b].pond,t)
+    if p.y>pond+0.11 { return false }
+    if x<0.0 { return ground_estuary(id)>0.0 && x > -18.66 && x < -7.47 }
+    let inner = mix(patch.lines[a].a,patch.lines[b].a,t)
+    if ground_coast(id)>0.0 { return x>inner-0.98 }
+    let outer = mix(patch.lines[a].b,patch.lines[b].b,t)
+    // The width modifier can be negative even when a stream is running.
+    // Use the fade threshold of the actual water mesh instead.
+    x>inner-0.44 && x<outer+0.52 && mix(patch.lines[a].rill,patch.lines[b].rill,t)>0.045
 }
 
 /// Two independent position streams avoid planting matched sentries across
@@ -26,7 +36,8 @@ priv fn habitat_spread(x: u32) -> u32 {
     v^(v>>16)
 }
 
-priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32, near: bool) {
+priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32, near: bool,
+                      patch: TerrainPatch, begin: u64, end: u64) {
     let count = HABITAT_WOOD[id.to_u64()].to_u64()
     if count == 0 { return }
     let stream = habitat_spread(key^0x7d36c102)
@@ -40,7 +51,7 @@ priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u3
     let widths: [f64; 12] = [0.0;12]
     let done: u64 = 0
     let limit = if opening { count-1 } else { count }
-    for k in 0..limit {
+    for k in 0..std.num.min(limit,end) {
         let s = habitat_spread(stream^salt(k.to_u32()+1,0x964cc615))
         let side = if shore || random(mut s)<0.48+0.245*(grove*1.41).cos() { -1.0 } else { 1.0 }
         let dense = heavy && (grove+side*2.174).cos()>0.0
@@ -70,13 +81,16 @@ priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u3
             if dx*dx+dz*dz < separation*separation { overlap=true }
         }
         if overlap { continue }
-        let line = map_line(m,z)
-        let p = map_at(line,x)
-        if habitat_water(line,x,p) && id != 11 && id != 5 { continue }
+        let row = ground_span(patch,z)
+        let p = ground_pin(patch,row,x)
+        if id!=11 && id!=5 && habitat_water(patch,row,id,x,p) { continue }
         occupied[done] = x
         stations[done] = z
         widths[done] = w
         done += 1
+        // Earlier plants still reserve room and count against the same
+        // detail budget while a later slice is being generated.
+        if k<begin { continue }
         let detailed = near && radius<19.2 && done<=5
         native_tree(mut wood,pt(p.x,p.y-0.18*scale,p.z),id,s,scale,detailed)
         // A wind-borne seedling collects beside its parent rather than
@@ -85,9 +99,9 @@ priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u3
             let dz = flip(mut s)*3.42
             let sap_z = bound(z+dz,z0+0.25,z0+15.75)
             let sap_x = x+side*(w+1.37)
-            let base = map_line(m,sap_z)
-            let sap = map_at(base,sap_x)
-            if !habitat_water(base,sap_x,sap) {
+            let sap_row = ground_span(patch,sap_z)
+            let sap = ground_pin(patch,sap_row,sap_x)
+            if !habitat_water(patch,sap_row,id,sap_x,sap) {
                 native_tree(mut wood,sap,id,decor(s),pick(mut s,0.23,0.42),false)
             }
         }
@@ -96,13 +110,28 @@ priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u3
 
 /// Draw separately so the bark and leaf atlas never reaches the landmarks.
 pub fn wood_grove(mut wood: Vec<f32>, m: TrailMap, index: i32, detail: i32) {
+    let patch = ground_patch(m,index.to_f64()*16.0,detail>=1)
+    wood_grove_on(mut wood,m,index,detail,patch)
+}
+
+priv fn wood_grove_on(mut wood: Vec<f32>, m: TrailMap, index: i32, detail: i32, patch: TerrainPatch) {
+    wood_grove_range(mut wood,m,index,detail,patch,0,12)
+}
+
+priv fn wood_grove_half(id: i32) -> u64 {
+    (HABITAT_WOOD[id.to_u64()].to_u64()+1)/2
+}
+
+priv fn wood_grove_range(mut wood: Vec<f32>, m: TrailMap, index: i32, detail: i32,
+                         patch: TerrainPatch, begin: u64, end: u64) {
     let z = index.to_f64()*16.0
     let id = map_biome(m,z+8.0)
     let key = native_habitat_seed(m.seed,index,id)
-    habitat_grove(mut wood,m,z,id,key,detail>=1)
+    habitat_grove(mut wood,m,z,id,key,detail>=1,patch,begin,end)
 }
 
-priv fn habitat_talus(mut stones: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32, near: bool) {
+priv fn habitat_talus(mut stones: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32,
+                     near: bool, patch: TerrainPatch) {
     let count = HABITAT_ROCK[id.to_u64()]
     let stream = decor(key^0x8272928a)
     let side0 = flip(mut stream)
@@ -116,14 +145,14 @@ priv fn habitat_talus(mut stones: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: 
         let radius = if distant { pick(mut s,16.0,44.0) }
             else if cliff { pick(mut s,9.3,15.2) }
             else { pick(mut s,7.1,14.4) }
-        let line = map_line(m,z)
-        let p = map_at(line,radius*side)
+        let row = ground_span(patch,z)
+        let p = ground_pin(patch,row,radius*side)
         let scale = if distant && cliff { pick(mut s,1.1,3.8) }
             else if distant { pick(mut s,0.78,1.95) }
             else if id==7 || id==16 || id==9 { pick(mut s,0.18,0.55) }
             else if cliff { pick(mut s,0.5,1.26) }
             else { pick(mut s,0.35,0.96) }
-        if (id == 5 || id == 11 || id == 9) && habitat_water(line,radius*side,p) && i > 0 { continue }
+        if (id==5 || id==11 || id==9) && i>0 && habitat_water(patch,row,id,radius*side,p) { continue }
         let at = pt(p.x,p.y-0.15*scale,p.z)
         if id==16 && i%2==0 || id==13 && i==0 {
             native_desert(mut stones,at,id,s,scale,near && !distant)
@@ -380,7 +409,7 @@ priv fn fringe_patch(mut v: Vec<f32>, ground: Point, id: i32, seed: u32,
     }
 }
 
-priv fn habitat_edge(mut v: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32) {
+priv fn habitat_edge(mut v: Vec<f32>, patch: TerrainPatch, z0: f64, id: i32, key: u32) {
     let base_count = HABITAT_FIELD[id.to_u64()]
     let rich = id==0 || id==1 || id==4 || id==8 || id==11
     let count = base_count+(if rich { 7 } else { 0 })
@@ -394,9 +423,9 @@ priv fn habitat_edge(mut v: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32) {
         let z = z0+bound(z_center+pick(mut s,-1.15,1.15),0.17,15.83)
         let t = bound(band+pick(mut s,-0.23,0.23),0.0,1.0)
         let x = side*(5.57+(if rich { 8.82 } else { 5.84 })*t*t)
-        let line = map_line(m,z)
-        let p = map_at(line,x)
-        if habitat_water(line,x,p) && id!=11 { continue }
+        let row = ground_span(patch,z)
+        let p = ground_pin(patch,row,x)
+        if id!=11 && habitat_water(patch,row,id,x,p) { continue }
         let scale = if rich { (0.73+t*0.79)*pick(mut s,0.79,1.33) }
                     else { (0.43+t*0.57)*pick(mut s,0.61,1.32) }
 
@@ -422,14 +451,35 @@ priv fn habitat_sites(mut v: Vec<f32>, m: TrailMap, z0: f64, near: bool) {
 }
 
 pub fn native_habitat(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32) {
+    let patch = ground_patch(m,index.to_f64()*16.0,detail>=1)
+    native_habitat_on(mut v,m,index,detail,patch)
+}
+
+priv fn native_habitat_on(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32, patch: TerrainPatch) {
     let z = index.to_f64()*16.0
     let id = map_biome(m,z+8.0)
     let key = native_habitat_seed(m.seed,index,id)
     let near = detail >= 1
 
-    habitat_talus(mut v,m,z,id,key,near)
-    if detail==2 { habitat_edge(mut v,m,z,id,key) }
+    habitat_talus(mut v,m,z,id,key,near,patch)
+    if detail==2 { habitat_edge(mut v,patch,z,id,key) }
     habitat_sites(mut v,m,z,near)
+}
+
+test "grove work slices keep whole-cell positions and silhouettes" {
+    let plan: [f64;19] = [0.0;19]
+    plan[1] = 1.0
+    plan[2] = 8.0
+    let m = make_map(137,0,3,false,10000.0,0.0,plan)
+    let patch = ground_patch(m,32.0,true)
+    let all: Vec<f32> = []
+    let parts: Vec<f32> = []
+    let half = wood_grove_half(8)
+    wood_grove_on(mut all,m,2,1,patch)
+    wood_grove_range(mut parts,m,2,1,patch,0,half)
+    wood_grove_range(mut parts,m,2,1,patch,half,12)
+    assert !all.is_empty() && all.len()==parts.len()
+    for k in 0..all.len() { assert all[k]==parts[k] }
 }
 
 test "verge plant and scree clumps stay rooted and within ninety triangles" {

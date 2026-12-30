@@ -104,48 +104,6 @@ priv fn garden_spray(mut v: Vec<f32>, p: Point, yaw: f64, width: f64, height: f6
     }
 }
 
-// Preserve each root's route coordinates, including in turns and split
-// trails. Interpolate the actual two ground triangles rather than sampling
-// a smooth function between their vertices. The diagonal is reversed on
-// the west bank. Reuse the stream's exact hollow rows and lane spacing.
-priv fn garden_pin(lo: TrailLine, hi: TrailLine, hole: GroundMouth,
-                   z: f64, side: f64, radius: f64) -> Point {
-    let t = bound((z-lo.z)/std.f64.max(0.0000001,hi.z-lo.z),0.0,1.0)
-    let cut0 = ground_split(hole,lo.z,side)
-    let cut1 = ground_split(hole,hi.z,side)
-    let tide0 = mix(ground_coast(lo.left),ground_coast(lo.right),lo.t)
-    let tide1 = mix(ground_coast(hi.left),ground_coast(hi.right),hi.t)
-    let a0 = if side<0.0 { 8.52 } else { bound(lo.a,6.98,17.0) }
-    let b0 = if side<0.0 { 18.5 } else { bound(mix(lo.b,a0+9.0,tide0),a0+1.8,28.0) }
-    let a1 = if side<0.0 { 8.52 } else { bound(hi.a,6.98,17.0) }
-    let b1 = if side<0.0 { 18.5 } else { bound(mix(hi.b,a1+9.0,tide1),a1+1.8,28.0) }
-    let l: u64 = 0
-    let r: u64 = 26
-    while r-l>1 {
-        let k = (l+r)/2
-        let a = ground_lane(k,side,cut0,a0,b0)
-        let b = ground_lane(k,side,cut1,a1,b1)
-        if side*mix(a,b,t)<radius { l=k } else { r=k }
-    }
-    let left = if side>0.0 { l } else { r }
-    let right = if side>0.0 { r } else { l }
-    let x = radius*side
-    let edge0 = ground_lane(right,side,cut0,a0,b0)
-    let edge1 = ground_lane(left,side,cut1,a1,b1)
-    let split = mix(edge0,edge1,t)
-    let p0 = map_at(lo,edge0)
-    let p1 = map_at(hi,edge1)
-    let p = lerp3(p0,p1,t)
-    if x<split {
-        let x0 = ground_lane(left,side,cut0,a0,b0)
-        let weight = bound((split-x)/std.f64.max(0.0000001,edge0-x0),0.0,1.0-t)
-        return plus(p,times(minus(map_at(lo,x0),p0),weight))
-    }
-    let x1 = ground_lane(right,side,cut1,a1,b1)
-    let weight = bound((x-split)/std.f64.max(0.0000001,x1-edge1),0.0,t)
-    plus(p,times(minus(map_at(hi,x1),p1),weight))
-}
-
 // Meadow, fern, thicket, reef and salt populations follow independent
 // noise streams. Deserts stay open. No plants break the salt horizon.
 priv const GARDEN_STANDS: [u64;17] = [20,23,22,22,19,19,7,7,20,19,18,21,7,22,0,7,0]
@@ -206,23 +164,20 @@ priv fn garden_hue(id: i32, tile: i32, roll: f64) -> u32 {
     }
 }
 
-priv fn garden_plant(mut v: Vec<f32>, lines: [TrailLine], hole: GroundMouth,
+priv fn garden_plant(mut v: Vec<f32>, patch: TerrainPatch,
                      z: f64, side: f64, distance: f64, size: f64, id: i32,
                      bed: i32, key: u32, detail: i32) {
-    let a: u64 = 0
-    let b = lines.len()-1
-    while b-a>1 {
-        let j = (a+b)/2
-        if lines[j].z<z { a=j } else { b=j }
-    }
+    let row = ground_span(patch,z)
+    let a = row.lo
+    let b = a+1
     let seed = key
     let radius = distance
-    let t = bound((z-lines[a].z)/std.f64.max(0.0000001,lines[b].z-lines[a].z),0.0,1.0)
+    let t = row.t
     // Keep roots on the bank, or beyond the far edge of the stream.
     // The coral garden has a continuous seabed with no land-water split.
-    if side>0.0 && id!=13 && mix(lines[a].water,lines[b].water,t)>0.08 {
-        let inner = mix(lines[a].a,lines[b].a,t)-0.36
-        let outer = mix(lines[a].b,lines[b].b,t)+0.40
+    if side>0.0 && id!=13 && ground_flow(id)>0.0 && mix(patch.lines[a].rill,patch.lines[b].rill,t)>0.045 {
+        let inner = mix(patch.lines[a].a,patch.lines[b].a,t)-0.36
+        let outer = mix(patch.lines[a].b,patch.lines[b].b,t)+0.40
         if radius>inner && radius<outer {
             if bed==0 || bed==2 {
                 if inner<5.55 { return }
@@ -235,8 +190,8 @@ priv fn garden_plant(mut v: Vec<f32>, lines: [TrailLine], hole: GroundMouth,
     if side<0.0 && (id==5 || id==11) && radius>8.1 && radius<18.84 {
         radius = if bed==3 { 19.15+pick(mut seed,0.0,4.0) } else { pick(mut seed,6.63,8.06) }
     }
-    if radius<5.34 || radius>43.0 || side*ground_split(hole,z,side)>radius-0.64 { return }
-    let p = garden_pin(lines[a],lines[b],hole,z,side,radius)
+    if radius<5.34 || radius>43.0 || side*ground_split(patch.hole,z,side)>radius-0.64 { return }
+    let p = ground_pin(patch,row,side*radius)
     let angle = random(mut seed)*TAU
     let tile = garden_kind(id,bed,random(mut seed))
     let hue = garden_hue(id,tile,random(mut seed))
@@ -266,15 +221,17 @@ priv fn garden_plant(mut v: Vec<f32>, lines: [TrailLine], hole: GroundMouth,
 /// use cell-local seeds. LOD only changes folds and supplementary sprays.
 priv fn garden_grow(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
     if detail<=0 { return }
+    let patch = ground_patch(m,n.to_f64()*16.0,true)
+    garden_grow_on(mut v,m,n,detail,patch)
+}
+
+priv fn garden_grow_on(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch: TerrainPatch) {
+    if detail<=0 { return }
     let z0 = n.to_f64()*16.0
     let id = map_biome(m,z0+8.0)
     let i = id.to_u64()
     let count = GARDEN_STANDS[i]
     if count==0 { return }
-    let hole = ground_mouth(m,z0)
-    let rows = ground_rows(hole,z0,true)
-    let lines = Vec.with_capacity<TrailLine>(rows.len())
-    for z in rows { lines.push(map_line(m,z)) }
     let key = habitat_spread(native_habitat_seed(m.seed,n,id)^0x431821b)
     let phase = (key%16384).to_f64()*TAU/16384.0
     let coast = id==9 || id==12
@@ -296,7 +253,7 @@ priv fn garden_grow(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
         let factor = if inner { 0.86+0.27*smooth(0.18,1.4,gap) }
                      else if reserved { 1.26 } else { 1.76 }
         let size = pick(mut rng,0.78,1.43)*factor*(0.86+0.43*strength)*GARDEN_VIGOR[i]
-        garden_plant(mut v,lines,hole,z,side,distance,size,id,if inner { 0 } else { 1 },rng,detail)
+        garden_plant(mut v,patch,z,side,distance,size,id,if inner { 0 } else { 1 },rng,detail)
     }
     // Smaller companion plants trace the irregular inner margin. Bias
     // their heights toward the crest of each drift, not toward the path.
@@ -312,7 +269,7 @@ priv fn garden_grow(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
             let z = center+(t-0.5)*2.71
             let d = radius+0.58*rise+pick(mut rng,-0.13,0.33)
             let size = scale*(0.54+0.49*rise)
-            garden_plant(mut v,lines,hole,z,side,d,size,id,2,rng,detail)
+            garden_plant(mut v,patch,z,side,d,size,id,2,rng,detail)
         }
     }
     // Soft masses below the canopy break up bare banks in a reverse
@@ -328,7 +285,7 @@ priv fn garden_grow(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
             let a = phase+j.to_f64()*2.39996323+pick(mut rng,-0.43,0.43)
             let r = j.to_f64()*1.14
             let h = size*pick(mut rng,0.49,1.04)
-            garden_plant(mut v,lines,hole,center+r*a.sin(),side,radius+r*a.cos(),h,id,3,rng,detail)
+            garden_plant(mut v,patch,center+r*a.sin(),side,radius+r*a.cos(),h,id,3,rng,detail)
         }
     }
 }

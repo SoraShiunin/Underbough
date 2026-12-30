@@ -102,6 +102,20 @@ priv fn ui_gallery(u: Menu, r: Tableau, mut z: Vec<UiZone>) {
     ui_add(mut z,25,x,r.cy+277.0,132.0,44.0)
 }
 
+/// Use the same alpha for paint and hit tests. A pin at zero opacity
+/// must not leave invisible pause and camera targets over the trail.
+priv fn ui_resting_alpha(u: Menu) -> f64 {
+    if u.pinned { bound(u.opacity,0.0,1.0) } else { 0.0 }
+}
+
+priv fn ui_riding_alpha(u: Menu) -> f64 {
+    std.f64.max(ui_resting_alpha(u),bound(u.reveal,0.0,1.0))
+}
+
+priv fn ui_flight_alpha(u: Menu) -> f64 {
+    std.f64.max(ui_resting_alpha(u),1.0-smooth(5.5,7.0,u.age))
+}
+
 priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
     let z = Vec.with_capacity<UiZone>(22)
     let cy = r.cy
@@ -128,7 +142,7 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
             ui_row(mut z,r,25,cy-5.0,62.0)
             if !u.trial { ui_row(mut z,r,55,cy+63.0,53.0) }
             ui_row(mut z,r,7,if u.trial { cy+63.0 } else { cy+119.0 },53.0)
-        } else if u.reveal > 0.05 || u.pinned {
+        } else if ui_riding_alpha(u) > 0.002 {
             ui_add(mut z,8,r.w-84.0,24.0,52.0,52.0)
             ui_add(mut z,57,r.w-142.0,24.0,52.0,52.0)
         }
@@ -181,7 +195,7 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
             }
             ui_row(mut z,r,7,step,53.0)
         }
-    } else if u.page == 4 {
+    } else if u.page == 4 && ui_flight_alpha(u) > 0.002 {
         let toolbar = r.w*0.5 - 177.0
         let y = r.h-84.0
         ui_add(mut z,32,toolbar,y,86.0,45.0)

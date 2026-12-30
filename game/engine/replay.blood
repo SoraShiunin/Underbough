@@ -186,7 +186,7 @@ pub fn replay_play(mut reel: NativeReplay, mut view: [f64], m: TrailMap, dt: f64
     }
     let ratio = bound(aspect,0.28,4.0)
     let line = map_line(m,reel.z)
-    let floor = map_at(line,reel.x)
+    let floor = ground_contact(m,reel.z,reel.x)
     let ball = pt(floor.x,floor.y+RADIUS+reel.hop,floor.z)
     f[7] = road_slope(m,reel.z+2.7).atan()
     cam_put(mut f,10,ball)

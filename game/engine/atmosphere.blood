@@ -221,13 +221,15 @@ priv fn air_clouds(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u3
     let white = blend_rgb(lit,0x40587e,smooth(0.11,1.0,sky.night))
     let bright = blend_rgb(white,low,sky.wet*0.74)
     let desert = id == 14 || id == 15 || id == 6
-    let wind = if desert || id == 9 || id == 12 { 0.0026 } else { 0.0013 }
+    // Clouds cover the whole route. Switching angular speed at a coastline
+    // used to move the sky by the elapsed time times the change in speed.
+    let drift = t*0.00165+0.058*(t*0.013).sin()
     let deck = if desert { 0.42 } else { 0.68 }
     // Stratified directions keep some low cumulus visible even from the
     // downward chase camera. The upper, slower deck is visible in Freecam.
     for i in 0..14 {
         let high = i%3==2
-        let az = (i.to_f64()+pick(mut rng,-0.36,0.36))*TAU/14.0+t*wind*(if high { 0.49 } else { 1.0 })
+        let az = (i.to_f64()+pick(mut rng,-0.36,0.36))*TAU/14.0+drift*(if high { 0.49 } else { 1.0 })
         let level = if high { pick(mut rng,0.31,0.69) } else { pick(mut rng,0.089,0.18) }
         let direction = air_azimuth(az,level)
         let r = pt(az.cos(),0.0,-az.sin())
@@ -408,6 +410,55 @@ priv fn air_wrap(x: f64, span: f64) -> f64 {
     x - span*(x/span + 0.5).floor()
 }
 
+// Use the nearest edge along the camera axis. A radial cutoff still lets
+// high-speed motes graze the sides of a wide or turned camera. The narrow
+// Freecam lens needs the same screen-space clearance as the chase lens.
+@derive(Copy)
+priv struct AirLens {
+    forward: Point
+    up: Point
+    tangent: f64
+    near: f64
+    station: f64
+}
+
+priv fn air_lens(view: [f64]) -> AirLens {
+    let f = unit3(minus(cam_point(view,3),cam_point(view,0)))
+    let right = if f.x == 0.0 && f.z == 0.0 { pt(1.0,0.0,0.0) } else { unit3(pt(f.z,0.0,-f.x)) }
+    let up = minus(times(cross3(f,right),view[10].cos()),times(right,view[10].sin()))
+    let tangent = (0.5*bound(view[9],0.26,2.7)).tan()
+    let scale = std.f64.max(1.0,0.48/tangent)
+    AirLens { forward: f, up, tangent, near: 4.2*scale, station: view[8] }
+}
+
+priv fn air_default(eye: Point) -> AirLens {
+    // The stand-alone mesh tools provide a station but have no view.
+    AirLens { forward: pt(0.0,0.0,1.0), up: pt(0.0,0.0,0.0), tangent: 0.0, near: 0.0, station: eye.z }
+}
+
+priv fn air_depth(lens: AirLens, ray: Point) -> f64 {
+    lens.forward.x*ray.x+lens.forward.y*ray.y+lens.forward.z*ray.z
+}
+
+priv fn air_fade(lens: AirLens, ray: Point, reach: f64) -> f64 {
+    if lens.near == 0.0 { return smooth(4.2,7.8,norm3(ray.x,ray.y,ray.z)-reach) }
+    let depth = air_depth(lens,ray)
+    if depth <= lens.near+reach { return 0.0 }
+    // Reject out-of-view drops before any floor work, allowing the full
+    // sprite and camera roll at the upper and lower edges.
+    let height = lens.up.x*ray.x+lens.up.y*ray.y+lens.up.z*ray.z
+    if height.abs() > (depth+reach)*lens.tangent+reach { return 0.0 }
+    smooth(lens.near,2.35*lens.near,depth-reach)
+}
+
+// A change in wind only bends the current gust. Multiplying the *whole*
+// ride clock by the current storm strength made later showers fling every
+// mote sideways by tens of metres while the storm was rolling in.
+priv fn air_drift(span: f64, cycles: f64, phase: f64, wet: f64) -> f64 {
+    let sway = cycles+phase
+    span*(0.17*cycles+0.24*wet*(sway*0.68).sin())+0.57*sway.sin()
+}
+
 priv fn air_bubble(mut v: Vec<f32>, center: Point, d: Point, radius: f64, tint_color: u32, opacity: f64) {
     let r = times(unit3(cross3(air_pole(d),d)),radius)
     let u = cross3(d,r)
@@ -465,7 +516,12 @@ priv fn air_station(samples: [Point], z: f64) -> Point {
     lerp3(samples[i],samples[i+1],p-i.to_f64())
 }
 
-priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight, samples: [Point]) {
+priv fn air_rain(id: i32) -> f64 {
+    if id == 6 || id == 7 || id == 13 || id >= 14 { 0.0 } else { 1.0 }
+}
+
+priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight,
+                  samples: [Point], lens: AirLens, m: TrailMap, power: f64, rain: f64) {
     let colors: [u32; 17] = [
         0xffe4a0,0xcced9a,0xfff4cb,0xddf5ff,0xe98a32,0xccf3a5,0xe4ab70,0xf4faff,
         0xc6db75,0xd6f1ff,0x80ffe7,0xdde589,0xc0f1f5,0xb2fbff,0xffdc8a,0xf19268,0xfffbef
@@ -477,14 +533,17 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
     let ash = id == 6 || id == 14 || id == 15
     let surf = id == 9 || id == 12
     let warm = id == 0 || id == 1 || id == 5 || id == 8 || id == 11
-    let luminous = id == 10 || (warm && sky.night > 0.25)
-    let rain_allowed = !ash && id != 7 && id != 13 && id != 16
+    let glow = if id == 10 { 1.0 } else if warm { smooth(0.13,0.47,sky.night) } else { 0.0 }
     let count: u64 = if id == 7 { 140 } else if id == 13 { 42 } else if ash { 74 } else { 71 }
     let color = if id == 10 { colors[i] } else if warm { blend_rgb(colors[i],0xffe370,sky.night) }
         else { tint(colors[i],0.46 + 0.54*sky.light) }
     let rng = seed ^ salt(i.to_u32(),0x24ad67d1) ^ 0x7c31444c
-    let rain_count: u64 = if rain_allowed && sky.wet > 0.015 { 138 } else { 0 }
-    for j in 0..count+rain_count {
+    let rain_count: u64 = if rain*sky.wet > 0.015 { 138 } else { 0 }
+    let first: u64 = if power < 0.012 { count } else { 0 }
+    for j in first..count+rain_count {
+        // A storm has one persistent field through every habitat. A seam
+        // never reseeds the drops or submits both rain volumes at once.
+        if j == count { rng = seed ^ 0x41bb9217 }
         let drop = j >= count
         let frequency = pick(mut rng,0.64,1.38)
         let phase = random(mut rng)*TAU
@@ -493,39 +552,51 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
         let y0 = pick(mut rng,-6.0,6.0)
         let z0 = pick(mut rng,-32.0,32.0)
         let size = pick(mut rng,0.42,1.08)
-        let breeze = if drop { 0.95 } else { span[i]*(0.17 + sky.wet*0.24)*frequency }
+        let drift = if drop { 0.95*time } else { air_drift(span[i],time*frequency,phase,sky.wet) }
         let velocity = if drop { -11.3*frequency } else { rise[i]*0.22*frequency }
-        let x = air_wrap(x0 + time*breeze + (if drop { 0.0 } else { 0.57*sway.sin() }) - eye.x,26.0)
+        let x = air_wrap(x0 + drift - eye.x,26.0)
         let z = air_wrap(z0 + 0.49*(sway*0.51).cos() - eye.z,64.0)
         let h = air_wrap(y0 + time*velocity - (eye.y+eye.z*0.23) - 3.4,12.0) + 3.4
         let y = h - z*0.23
         let on_station = 1.0 - smooth(23.0,31.5,z.abs())
         let w = (1.0 - smooth(10.0,12.9,x.abs())) * smooth(-2.51,-0.78,h) * (1.0-smooth(5.2,9.3,h))
-        let range = norm3(x,y,z)
+        let radius = scale[i]*size
+        let reach = if drop { 0.06 } else if warm || id == 10 { 3.1*radius }
+            else if ash { 2.15*radius } else { 1.56*radius }
+        let ray = pt(x,y,z)
+        let visible = on_station*w*air_fade(lens,ray,reach)*(if drop { rain } else { power })
+        if visible < 0.012 { continue }
+        let center = plus(eye,ray)
         let floor = air_station(samples,eye.z+z)
-        let edge = (eye.x+x-floor.x).abs()
-        let clearance = eye.y+y - floor.y - 0.72*smooth(1.0,5.0,edge)
-        let weight = on_station*w*smooth(4.2,7.8,range)*smooth(0.39,1.63,clearance)
+        let edge = (center.x-floor.x).abs()
+        // Only surviving, low or off-trail particles need a ground lookup.
+        // Tall banks, water and fork walls can rise above the centreline.
+        let above = center.y-floor.y-reach
+        let clearance = if edge < 2.0 && above > 3.0 { above } else {
+            center.y-map_clearance_at(m,center.x,center.z)-reach
+        }
+        let weight = visible*smooth(0.39,1.63,clearance)
         if weight < 0.012 { continue }
-        let center = plus(eye,pt(x,y,z))
-        let d = times(pt(x,y,z),1.0/range)
+        let d = unit3(ray)
         if drop {
             let shaft = pt(-0.005,0.044*size,0.0)
             let side = times(unit3(cross3(d,pt(0.0,1.0,0.0))),0.012)
             air_disc(mut v,center,side,shaft,tint(0xb9cfe3,0.6+0.40*sky.light),weight*sky.wet*0.62,0.0,4)
             continue
         }
-        let radius = scale[i]*size
-        let alpha = weight*(0.78 + 0.21*(sway*1.7).cos())
+        let flicker = weight*(0.78 + 0.21*(sway*1.7).cos())
+        if glow > 0.0 {
+            air_glow(mut v,center,d,radius*3.1,color,flicker*glow*0.32,6)
+            air_glow(mut v,center,d,radius*0.71,blend_rgb(color,0xfffef0,0.55),flicker*glow,5)
+        }
+        if glow == 1.0 { continue }
+        let alpha = flicker*(1.0-glow)
         if id == 13 {
             air_bubble(mut v,center,d,radius,color,alpha*0.82)
         } else if id == 7 {
             let snow = alpha*mix(0.51,1.0,sky.wet)
             air_glow(mut v,center,d,radius*1.54,color,snow*0.56,5)
             air_glow(mut v,center,d,radius*0.67,color,snow,4)
-        } else if luminous {
-            air_glow(mut v,center,d,radius*3.1,color,alpha*0.32,6)
-            air_glow(mut v,center,d,radius*0.71,blend_rgb(color,0xfffef0,0.55),alpha,5)
         } else if ash || surf {
             let low = (1.0-smooth(0.0,5.0,h))*alpha
             let wind = mix(0.27,0.69,sky.wet)
@@ -879,7 +950,7 @@ priv fn air_reef_fish(mut v: Vec<f32>, g: AirFrame, eye: Point, phase: f64,
 /// Staggered elliptical paths keep the shoal together through a turn.
 /// All motion uses the scenery clock. Only the fade depends on the viewer.
 priv fn air_shoal(mut v: Vec<f32>, seed: u32, time: f64, eye: Point, sky: SkyLight,
-                  samples: [Point], m: TrailMap) {
+                  samples: [Point], m: TrailMap, lens: AirLens, power: f64) {
     let cell = ((eye.z+m.offset-24.0)/44.0+0.5).floor()
     let gain = 0.42+0.78*sky.light
     let gold = tint(0xeab047,gain)
@@ -913,7 +984,7 @@ priv fn air_shoal(mut v: Vec<f32>, seed: u32, time: f64, eye: Point, sky: SkyLig
             let center = plus(air_station(samples,z),pt(x,y,0.0))
             let rel = minus(center,eye)
             let range = norm3(rel.x,rel.y,rel.z)
-            let alpha = smooth(4.4,8.7,range)*(1.0-smooth(31.0,54.0,range))
+            let alpha = power*air_fade(lens,rel,0.68*size)*(1.0-smooth(31.0,54.0,range))
             if alpha < 0.008 { continue }
             let tangent = minus(air_station(samples,z+0.5),air_station(samples,z-0.5))
             let travel = plus(times(tangent,dz),pt(dx,0.48*(theta*1.67).cos()+0.28*wave.cos(),0.0))
@@ -927,18 +998,19 @@ priv fn air_shoal(mut v: Vec<f32>, seed: u32, time: f64, eye: Point, sky: SkyLig
 /// Wildlife lives in fixed stations with overlap at the margins. Entering
 /// a new station never moves a visible manta, wing or insect to a new slot.
 priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
-                     sky: SkyLight, samples: [Point]) {
+                     sky: SkyLight, samples: [Point], lens: AirLens, power: f64) {
     let marine = id == 13
     let lantern = id == 0 || id == 8
     let bug = lantern || id == 1 || id == 5 || id == 10
     let solitary = marine || id == 3 || id == 6 || id == 11
     if !marine && !bug && !solitary && id != 9 && id != 12 && id != 16 && id != 2 { return }
-    let factor = if lantern { smooth(0.19,0.74,sky.night) } else if marine || id == 10 { 1.0 } else { 1.0-0.81*sky.night }
+    let factor = power*(if lantern { smooth(0.19,0.74,sky.night) } else if marine || id == 10 { 1.0 } else { 1.0-0.81*sky.night })
     if factor < 0.02 { return }
     let spacing = if marine { 83.0 } else if bug { 23.0 } else { 71.0 }
     let height = if marine { 4.65 } else if bug { 1.55 } else { 7.65 }
     let size = if marine { 0.97 } else if lantern { 0.097 } else if bug { 0.217 }
         else if id == 16 { 0.41 } else if id == 2 { 0.55 } else if id == 11 { 1.13 } else { 0.85 }
+    let reach = if marine { 3.21*size } else if bug { 1.45*size+0.16 } else { 2.34*size }
     let beat = if marine { 1.86 } else if bug { 18.0 } else if id == 11 { 3.2 } else { 4.7 }
     let count: u64 = if solitary { 1 } else { 3 }
     let nearest = (eye.z/spacing).floor()
@@ -960,9 +1032,8 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
             let center = plus(base,pt(x,height+y,0.0))
             let rel = minus(center,eye)
             let range = norm3(rel.x,rel.y,rel.z)
-            let fade = if bug { smooth(2.0,5.0,range)*(1.0-smooth(18.0,31.0,range)) }
-                else { smooth(5.5,10.0,range)*(1.0-smooth(44.0,63.0,range)) }
-            let alpha = fade*factor*(1.0-sky.wet*0.51)
+            let fade = if bug { 1.0-smooth(18.0,31.0,range) } else { 1.0-smooth(44.0,63.0,range) }
+            let alpha = air_fade(lens,rel,reach)*fade*factor*(1.0-sky.wet*0.51)
             if alpha < 0.009 { continue }
             let dz_dt = (if bug { -1.94 } else { -6.33 })*(t*0.82).sin()
             let dx_dt = if bug { 1.40*side*(t*0.94).cos() } else { 5.23*side*t.cos() }
@@ -976,27 +1047,54 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
     }
 }
 
-/// A shared, station-aligned strip follows hills and forks. It bounds work
-/// per frame regardless of precipitation count or camera speed.
+priv fn air_habitat(mut v: Vec<f32>, id: i32, seed: u32, t: f64, eye: Point,
+                    sky: SkyLight, samples: [Point], lens: AirLens, m: TrailMap, power: f64, rain: f64) {
+    if power >= 0.008 {
+        air_visitors(mut v,id,seed,t,eye,sky,samples,lens,power)
+        if id == 13 { air_shoal(mut v,seed,t,eye,sky,samples,m,lens,power) }
+    }
+    air_field(mut v,id,seed,t,eye,sky,samples,lens,m,power,rain)
+}
+
+/// A shared, station-aligned strip follows hills and forks.
 pub fn native_air_map(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
                       sky: SkyLight, m: TrailMap) {
-    air_along(mut v,id,seed,time,eye,sky,m,SkyMoment {})
+    air_along(mut v,id,seed,time,eye,sky,m,SkyMoment {},air_default(eye))
 }
 
 priv fn air_along(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
-                  sky: SkyLight, m: TrailMap, event: SkyMoment) {
+                  sky: SkyLight, m: TrailMap, event: SkyMoment, lens: AirLens) {
     let samples: [Point;20] = [eye;20]
     let begin = 8.0*(eye.z/8.0).floor()-72.0
+    // Sample just the centreline here. Save the full bank and water work
+    // for the particles that survive lens and distance culling.
+    let field: [f64;3] = [0.0;3]
+    let theta = (m.seed%3199).to_f64()*0.0203
     for i in 0..20 {
         let z = begin+i.to_f64()*8.0
-        let line = map_line(m,z)
-        samples[i] = pt(line.center,line.altitude,z)
+        road_field(m,z,mut field)
+        let a = field[0].to_u64()
+        let b = field[1].to_u64()
+        let dx = mix(m.land[a],m.land[b],field[2])
+        let dy = mix(MAP_DZ[a],MAP_DZ[b],field[2])
+        samples[i] = pt(route_profile(m.profile,z,route_warp(z,theta,dx,0),0),
+                        route_profile(m.profile,z,route_warp(z,theta,dy,1),1),z)
     }
     let t = finite(time,0.0)
-    air_visitors(mut v,id,seed,t,eye,sky,samples)
-    if id == 13 { air_shoal(mut v,seed,t,eye,sky,samples,m) }
-    air_field(mut v,id,seed,t,eye,sky,samples)
-    if event.kind >= 4 { sky_drift(mut v,event,id,t,eye,samples) }
+    // Anchor the blend to the ball even while the Freecam circles it.
+    // Retain each emitter's original seed throughout the terrain blend.
+    road_field(m,lens.station,mut field)
+    let left = field[0].to_i32()
+    let right = field[1].to_i32()
+    if left == right {
+        air_habitat(mut v,id,seed,t,eye,sky,samples,lens,m,1.0,air_rain(id))
+    } else {
+        let w = field[2]
+        let rain = mix(air_rain(left),air_rain(right),w)
+        air_habitat(mut v,left,seed,t,eye,sky,samples,lens,m,1.0-w,rain)
+        if w >= 0.008 { air_habitat(mut v,right,seed,t,eye,sky,samples,lens,m,w,0.0) }
+    }
+    if event.kind >= 4 { sky_drift(mut v,event,id,t,eye,samples,lens) }
 }
 
 /// Single-biome view for tools without an active trail.
@@ -1006,6 +1104,67 @@ pub fn native_air(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
     plan[2] = air_index(id).to_f64()
     let m = make_map(seed,0,3,false,0.0,0.0,plan)
     native_air_map(mut v,id,seed,time,eye,sky,m)
+}
+
+test "ambient lens clears every vertex in chase, sideways and zoomed uphill views" {
+    let v: Vec<f32> = Vec.with_capacity(72000)
+    let hits: [u64;3] = [0;3]
+    for h in 0..17 {
+        let id = h.to_i32()
+        let m = make_map(137,0,3,false,0.0,0.0,ride_course(id))
+        let line = map_line(m,76.0)
+        let light = native_sky_clock(id,137,182.0,76.0,false,127.0)
+        let event = sky_moment(SKY_REGION[h],0.5)
+        for i in 0..3 {
+            let eye = pt(line.center-(if i == 1 { 11.0 } else { 0.0 }),line.altitude+2.35,76.0)
+            let aim = if i == 0 { pt(0.0,-0.23,1.0) } else if i == 1 { pt(1.0,0.0,0.0) }
+                else { pt(0.0,0.23,-1.0) }
+            let view: [f64;11] = [0.0;11]
+            cam_put(mut view,0,eye)
+            cam_put(mut view,3,plus(eye,aim))
+            view[8] = 76.0
+            view[9] = if i == 2 { 0.42 } else { 1.02 }
+            let lens = air_lens(view)
+            let limit = 4.0*std.f64.max(1.0,0.48/(view[9]*0.5).tan())
+            v.clear()
+            air_along(mut v,id,137,182.0,eye,light,m,event,lens)
+            assert v.len() <= 72000 && v.len()%36 == 0
+            hits[i] += v.len()
+            for j in 0..v.len()/12 {
+                let at = j*12
+                let p = pt(v[at+9].to_f64(),v[at+10].to_f64(),v[at+11].to_f64())
+                assert air_depth(lens,minus(p,eye)) >= limit
+            }
+        }
+    }
+    for n in hits { assert n > 0 }
+    // The change in drift during a shower stays bounded even an hour in.
+    let dry = air_drift(8.2,3600.0,0.09,0.0)
+    let wet = air_drift(8.2,3600.0,0.09,1.0)
+    assert (wet-dry).abs() <= 8.2*0.24
+}
+
+test "ambient lens keeps a single particle field as the region ID crosses a seam" {
+    let plan: [f64;19] = [0.0;19]
+    plan[1] = 2.0
+    plan[2] = 4.0
+    plan[3] = 7.0
+    let m = make_map(137,0,3,false,0.0,0.0,plan)
+    let line = map_line(m,MAP_SPAN)
+    let eye = pt(line.center,line.altitude+2.35,MAP_SPAN-5.0)
+    let view: [f64;11] = [0.0;11]
+    cam_put(mut view,0,eye)
+    cam_put(mut view,3,pt(line.center,line.altitude,MAP_SPAN+5.0))
+    view[8] = MAP_SPAN
+    view[9] = 0.97
+    let lens = air_lens(view)
+    let light = native_sky_clock(4,137,182.0,MAP_SPAN,false,127.0)
+    let a: Vec<f32> = []
+    let b: Vec<f32> = []
+    air_along(mut a,4,137,182.0,eye,light,m,SkyMoment {},lens)
+    air_along(mut b,7,137,182.0,eye,light,m,SkyMoment {},lens)
+    assert a.len() > 0 && a.len() == b.len()
+    for i in 0..a.len() { assert a[i] == b[i] }
 }
 
 test "native air and dome emit bounded interleaved vertices across all habitats" {

@@ -93,7 +93,8 @@ priv fn sky_tone(mut light: SkyLight, event: SkyMoment) {
 
 /// Draw only during a local event. Place each little flight at an absolute
 /// station, with terrain clearance, then fade at both edges of the window.
-priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Point, samples: [Point]) {
+priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Point,
+                  samples: [Point], lens: AirLens) {
     if event.kind < 4 || event.power < 0.008 { return }
     let cloud = event.kind == 6
     let water = event.kind == 7
@@ -114,7 +115,8 @@ priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Po
         let c = plus(place,pt(x,h+0.79*smooth(2.0,4.8,x.abs()),0.0))
         let ray = minus(c,eye)
         let distance = norm3(ray.x,ray.y,ray.z)
-        let a = smooth(3.9,8.5,distance)*(1.0-smooth(26.0,40.5,distance))*event.power
+        let near = air_fade(lens,ray,if cloud { 6.5 } else { 0.5 })
+        let a = near*(1.0-smooth(26.0,40.5,distance))*event.power
         if a < 0.007 { continue }
         let dir = times(ray,1.0/distance)
         let r = unit3(cross3(air_pole(dir),dir))
@@ -129,7 +131,9 @@ priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Po
             let twin = plus(c,plus(times(up,0.167),times(r,0.103*phase.sin())))
             air_glow(mut v,twin,dir,0.52*size,0x57f8ff,0.86*a,5)
         } else if event.kind == 5 {
-            let color = if i%3 == 0 { 0xffe6bc } else if id == 4 { 0xff7860 } else { 0xffabc8 }
+            // k is the fixed station. The rolling buffer index changes
+            // every 2.14 m and used to flash every petal at once.
+            let color = if k%3.0 == 0.0 { 0xffe6bc } else if id == 4 { 0xff7860 } else { 0xffabc8 }
             air_petal(mut v,11,c,phase*1.7,0.112+0.043*offset.sin(),color,a*0.93)
             air_petal(mut v,11,plus(c,pt(0.27,0.18*phase.sin(),0.18)),offset,0.084,0xffefcf,a*0.82)
         } else {
@@ -164,7 +168,7 @@ test "each landscape has a sky and only a living expedition can claim it" {
         let samples: [Point;20] = [eye;20]
         for j in 0..20 { samples[j] = pt(0.0,0.0,j.to_f64()*8.0-72.0) }
         if kind < 4 { event_dome(mut v,eye,light,kind,0.5,1.0,false) }
-        else { sky_drift(mut v,preview,i.to_i32(),6.0,eye,samples) }
+        else { sky_drift(mut v,preview,i.to_i32(),6.0,eye,samples,air_default(eye)) }
         assert v.len()>0 && v.len()<=2000*36 && v.len()%36==0
     }
     assert mask == 127

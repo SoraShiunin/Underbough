@@ -4,6 +4,7 @@ namespace underbough
 
 priv const DEVICE_HAZE: i32 = 0
 priv const DEVICE_FLEX: bool = false
+priv const DEVICE_ASYNC_UPLOAD: bool = false
 
 priv fn device_sight(_id: i32, fog: f64) -> f64 { fog*1.38+32.0 }
 
@@ -13,9 +14,11 @@ priv fn device_light_field() -> u32 { 0 }
 priv fn device_light_size(_tier: i32) -> i32 { 0 }
 
 priv fn device_depth(_cache: NativeStream, _eye: Point, _sky: SkyLight, _bark: u32,
-                     _garden: u32, _hidden: bool) {}
+                     _garden: u32, _ball: Point, _cast: bool) {}
 
-priv fn device_probe(_tex: u32, _field: u32, _id: i32, _eye: Point, _sky: SkyLight, _time: f64) {}
+priv fn device_neighbor(_handle: u32) {}
+priv fn device_probe(_tex: u32, _field: u32, _blend: [f64], _eye: Point,
+                     _sky: SkyLight, _time: f64, _grade: f64) {}
 
 priv fn device_material(side: i32, pixels: [u8], _response: [f32;8]) -> u32 needs { GLDevice } {
     gl_upload(side,side,pixels,true)

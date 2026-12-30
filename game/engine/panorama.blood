@@ -9,21 +9,41 @@ priv struct RidgeBand {
     priv strength: f64 = -1.0
 }
 
-pub struct Panorama {
-    pub texture: u32
+priv struct VistaScene {
     priv habitat: i32 = -1
     priv watershed: RidgeBand
     priv spur: RidgeBand
     priv foothills: RidgeBand
 }
 
-pub fn panorama_new(texture: u32) -> Panorama {
-    Panorama {
-        texture,
+pub struct Panorama {
+    pub texture: u32
+    priv current: VistaScene
+    priv neighbor: VistaScene
+    priv from_id: i32 = -1
+    priv to_id: i32 = -1
+    priv weight: f64 = 0.0
+    priv blended: bool = false
+}
+
+priv fn vista_scene() -> VistaScene {
+    VistaScene {
         watershed: RidgeBand { verts: [], transmission: [] },
         spur: RidgeBand { verts: [], transmission: [] },
         foothills: RidgeBand { verts: [], transmission: [] }
     }
+}
+
+pub fn panorama_new(texture: u32) -> Panorama {
+    Panorama { texture, current:vista_scene(), neighbor:vista_scene() }
+}
+
+// Use the very same spatial blend as the ride. No elapsed-time tween to
+// restart on a reversal, skip in a replay or leave running while paused.
+priv fn panorama_transition(mut p: Panorama, left: i32, right: i32, t: f64) {
+    p.from_id = left
+    p.to_id = right
+    p.weight = if left==right { 0.0 } else { bound(t,0.0,1.0) }
 }
 
 // The alpine rows are slightly compressed vertically for the lower chase
@@ -256,20 +276,20 @@ priv fn vista_foothills(mut band: RidgeBand, i: u64) {
 
 // Only the colour lanes are rewritten when the weather actually changes.
 // Geometry lives in local coordinates and can be shared by moving cameras.
-priv fn vista_grade(mut band: RidgeBand, i: u64, sky: SkyLight, near: bool) {
+priv fn vista_grade(mut band: RidgeBand, i: u64, sky: SkyLight, near: bool, opacity: f64) {
     let daylight = if i == 16 { 0xffe5ec } else { 0xfffaf0 }
     let hue = blend_rgb(daylight,VISTA_COLOR[i],if i == 13 { 0.99 } else if near { 0.88 } else { 0.46 })
     let evening = blend_rgb(hue,0xffa87d,0.64*(1.0-smooth(0.15,0.40,sky.sun.y)))
     let shade = blend_rgb(evening,0x405987,sky.night)
     let paint = tint(shade,0.80+0.20*sky.light)
-    let strength = (0.53*sky.wet + 0.15*sky.night)
-    if band.paint == paint && (strength-band.strength).abs() < 0.004 { return }
+    let strength = (1.0-0.53*sky.wet-0.15*sky.night)*opacity
+    if band.paint == paint && (strength-band.strength).abs() < 0.001 { return }
     band.paint = paint
     band.strength = strength
     let r = ((paint>>16)&255).to_f32()*(1.0/255.0)
     let g = ((paint>>8)&255).to_f32()*(1.0/255.0)
     let b = (paint&255).to_f32()*(1.0/255.0)
-    let fade = (1.0-strength).to_f32()
+    let fade = strength.to_f32()
     for k in 0..band.transmission.len() {
         let j = 12*k
         band.verts[j+2] = r
@@ -279,7 +299,7 @@ priv fn vista_grade(mut band: RidgeBand, i: u64, sky: SkyLight, near: bool) {
     }
 }
 
-priv fn vista_select(mut p: Panorama, id: i32, sky: SkyLight) {
+priv fn vista_select(mut p: VistaScene, id: i32, sky: SkyLight, opacity: f64) {
     let i = air_index(id)
     if p.habitat != i.to_i32() {
         vista_build(mut p.watershed,i,false)
@@ -287,45 +307,67 @@ priv fn vista_select(mut p: Panorama, id: i32, sky: SkyLight) {
         vista_foothills(mut p.foothills,i)
         p.habitat = i.to_i32()
     }
-    vista_grade(mut p.watershed,i,sky,false)
-    vista_grade(mut p.spur,i,sky,true)
-    vista_grade(mut p.foothills,i,sky,true)
+    vista_grade(mut p.watershed,i,sky,false,opacity)
+    vista_grade(mut p.spur,i,sky,true,opacity)
+    vista_grade(mut p.foothills,i,sky,true,opacity)
+}
+
+priv fn vista_prepare(mut p: Panorama, id: i32, sky: SkyLight) {
+    p.blended = p.weight>0.001 && p.weight<0.999 && (id==p.from_id || id==p.to_id)
+    let first = if p.blended { p.from_id } else { id }
+    // At the end of a seam the next landscape is already resident.
+    // Swapping the two buffers also handles traversing a seam backwards.
+    if p.current.habitat!=first && p.neighbor.habitat==first {
+        std.mem.swap(mut p.current,mut p.neighbor)
+    }
+    let w = if p.blended { p.weight } else { 0.0 }
+    // Compensate for the second translucent mountain strip being laid
+    // over the first. A marine transition has only one mountain strip.
+    let overlap = if first==13 || p.to_id==13 { 0.0 } else { 0.57 }
+    vista_select(mut p.current,first,sky,(1.0-w)/(1.0-overlap*w))
+    if p.blended { vista_select(mut p.neighbor,p.to_id,sky,w) }
 }
 
 /// Render after native_dome and before depth-writing terrain. The analytic
 /// horizon remains the entire fallback when the image is unavailable.
 pub fn panorama_draw(mut p: Panorama, id: i32, eye: Point, sky: SkyLight) needs { GLDevice } {
     if p.texture == 0 { return }
-    vista_select(mut p,id,sky)
-    if id == 13 { return }
+    vista_prepare(mut p,id,sky)
+    let a = p.current.habitat!=13
+    let b = p.blended && p.neighbor.habitat!=13
+    if !a && !b { return }
     let far = 0.026*(eye.x*0.002).sin() - 0.016*(eye.z*0.0012).sin()
     let near = 0.052*((eye.x-eye.z)*0.0021).sin()
     gl_push(eye.x,eye.y,eye.z,far,0.0,0.0,1.0)
-    gl_draw(p.watershed.verts,p.texture,19)
+    if a { gl_draw(p.current.watershed.verts,p.texture,19) }
+    if b { gl_draw(p.neighbor.watershed.verts,p.texture,19) }
     gl_pop()
     gl_push(eye.x,eye.y,eye.z,near,0.0,0.0,1.0)
-    gl_draw(p.spur.verts,p.texture,19)
+    if a { gl_draw(p.current.spur.verts,p.texture,19) }
+    if b { gl_draw(p.neighbor.spur.verts,p.texture,19) }
     gl_pop()
 }
 
 /// The programmable adapter fades terrain and scenery into this layer.
 /// The fixed-function version draws it behind the trees and landmarks.
 pub fn panorama_front(mut p: Panorama, id: i32, eye: Point, limestone: u32) needs { GLDevice } {
-    let material = if id == 13 { limestone } else { p.texture }
-    if material == 0 || p.habitat != id { return }
+    if p.texture==0 || (!p.blended && p.current.habitat!=id) { return }
+    let a = if p.current.habitat==13 { limestone } else { p.texture }
+    let b = if p.neighbor.habitat==13 { limestone } else { p.texture }
     let front = 0.076*((eye.x*1.6-eye.z)*0.0027).sin()
     gl_push(eye.x,eye.y,eye.z,front,0.0,0.0,1.0)
-    gl_draw(p.foothills.verts,material,19)
+    if a!=0 { gl_draw(p.current.foothills.verts,a,19) }
+    if p.blended && b!=0 { gl_draw(p.neighbor.foothills.verts,b,19) }
     gl_pop()
 }
 
 test "panorama keeps UVs inside one atlas strip and shades in place" {
-    let p = panorama_new(1)
+    let p = vista_scene()
     for i in 0..17 {
         let id = i.to_i32()
         let daylight = native_sky(id,137,0.0,115.0,false)
         let midnight = native_sky(id,137,127.0,115.0,false)
-        vista_select(mut p,id,daylight)
+        vista_select(mut p,id,daylight,1.0)
         let first = p.watershed.verts[2]
         let origin = p.watershed.verts[10]
         let row = VISTA_ROWS[i].to_f32()*339.0
@@ -343,7 +385,26 @@ test "panorama keeps UVs inside one atlas strip and shades in place" {
             let y = p.watershed.verts[idx+1]*1024.0
             assert u>0.0 && u<1.0 && y>=row+6.0 && y<=row+330.0
         }
-        vista_select(mut p,id,midnight)
+        vista_select(mut p,id,midnight,1.0)
         assert p.watershed.verts[10]==origin && p.watershed.verts[2]!=first
     }
+}
+
+test "panorama keeps both layers across a region switch in either direction" {
+    let p = panorama_new(1)
+    let daylight = native_sky(3,137,0.0,115.0,false)
+    panorama_transition(mut p,3,7,0.5)
+    vista_prepare(mut p,3,daylight)
+    assert p.blended && p.current.habitat==3 && p.neighbor.habitat==7
+    let a = p.current.watershed.strength
+    let b = p.neighbor.watershed.strength
+    vista_prepare(mut p,7,daylight)
+    assert a==p.current.watershed.strength && b==p.neighbor.watershed.strength
+    panorama_transition(mut p,7,7,0.0)
+    vista_prepare(mut p,7,daylight)
+    assert !p.blended && p.current.habitat==7 && p.current.watershed.strength>b
+    panorama_transition(mut p,3,7,0.5)
+    vista_prepare(mut p,7,daylight)
+    assert p.blended && p.current.habitat==3 && p.neighbor.habitat==7
+    assert a==p.current.watershed.strength && b==p.neighbor.watershed.strength
 }

@@ -40,6 +40,7 @@ pub fn web_frame(handle: u64, width: i32, height: i32, flags: i32, dt: f64, even
         if width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
             !dt.is_finite() || events.len() > 1536 || events.len() % 6 != 0 { return -1 }
         let .Some(player) = std.hot.try_box_take<WebPlayer>(handle) else { return -1 }
+        player.window.ride_controls = player.game.menu.page == 1
         web_input(mut player.window,width,height,flags,dt,events)
         let alive = game_frame(mut player.game,mut player.window)
         let result = if alive { player.game.menu.page } else { -1 }

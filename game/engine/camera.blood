@@ -49,9 +49,13 @@ priv fn cam_point(v: [f64], i: u64) -> Point {
     pt(v[i], v[i+1], v[i+2])
 }
 
-priv fn cam_ball(line: TrailLine, rider: [f64]) -> Point {
-    let top = map_at(line, rider[X])
-    pt(top.x, top.y+RADIUS+rider[HOP], top.z)
+// The smooth route is authoritative for steering and collision. A slope
+// or split can place its interpolated triangle above or below that curve.
+// Follow the same tread as the visible shadow, retaining the route's XZ.
+priv fn cam_ball(m: TrailMap, line: TrailLine, rider: [f64]) -> Point {
+    let top = map_basis(line,rider[X])
+    let foot = ground_contact(m,rider[Z],rider[X])
+    pt(top.x,foot.y+RADIUS+rider[HOP],top.z)
 }
 
 priv fn cam_direction(yaw: f64, pitch: f64) -> Point {
@@ -136,8 +140,12 @@ priv fn cam_room(m: TrailMap, z: f64, age: f64) -> f64 {
     let room = if m.depth > 0 { smooth(12.0,40.0,z) } else { smooth(0.0,0.82,age) }
     if room == 0.0 { return 0.0 }
     let rows: [f64; 24] = [0.0; 24]
-    let first = ((z-9.0)/SECTION).floor()
-    let last = ((z+43.0)/SECTION).floor()
+    // Missing a hollow should ease back to the selected lens over the
+    // entire return arc. Dropping it from the search at nine metres used
+    // to snap Low, First Person and Cinematic to full strength in one tick.
+    let span = 39.0
+    let first = ((z-span)/SECTION).floor()
+    let last = ((z+span)/SECTION).floor()
     for k in 0..2 {
         let n = first+k.to_f64()
         if n > last { break }
@@ -146,8 +154,8 @@ priv fn cam_room(m: TrailMap, z: f64, age: f64) -> f64 {
         for i in 0..count.to_u64() {
             let j = i*STRIDE
             let dz = rows[j+2]-z
-            if rows[j] == 2.0 && dz > -9.0 && dz < 43.0 {
-                room = std.f64.min(room,smooth(7.0,39.0,dz.abs()))
+            if rows[j] == 2.0 && dz.abs() < span {
+                room = std.f64.min(room,smooth(7.0,span,dz.abs()))
             }
         }
     }
@@ -224,7 +232,7 @@ pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
     state.yaw = mix(state.yaw,yaw,1.0-(-5.0*elapsed).exp())
     state.age += elapsed
     let line = map_line(m,z)
-    let ball = cam_ball(line,rider)
+    let ball = cam_ball(m,line,rider)
     let narrow_view = 0.30*std.f64.max(0.0,1.22-ratio)
     let vfov = narrow_view+(if title { 0.84 } else { 0.86 })
     let portrait = ratio < 1.15
@@ -303,7 +311,7 @@ pub fn flight_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
                    aspect: f64, dt: f64, forward: f64, strafe: f64, up: f64,
                    dx: f64, dy: f64, fast: bool) {
     if view.len() < 11 || rider.len() < 11 { return }
-    let ball = cam_ball(map_line(m,rider[Z]),rider)
+    let ball = cam_ball(m,map_line(m,rider[Z]),rider)
     if !state.valid || state.seed != m.seed || state.depth != m.depth ||
             (state.last_z-rider[Z]).abs() > 0.001 || (state.hide_ball && !state.flying) {
         let reduced = state.reduced

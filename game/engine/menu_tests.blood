@@ -35,6 +35,34 @@ test "native menus preserve immersive defaults and skip locked finishes" {
     assert ui_rgb(0x0011af) == "#0011AF"
 }
 
+test "native menus hide inactive targets and drag the opacity handle" {
+    let u = menu_empty()
+    let r = ui_frame(1280,720)
+    ui_enter(mut u,1)
+    u.pinned = true
+    u.opacity = 0.0
+    assert ui_riding_alpha(u) == 0.0 && ui_zones(u,r).is_empty()
+    assert menu_action(mut u,1280,720,1222.0,51.0,true,0,0.01) == 0
+    u.reveal = 1.0
+    assert menu_action(mut u,1280,720,1222.0,51.0,true,0,0.01) == 8
+    ui_enter(mut u,4)
+    u.age = 8.0
+    let axes: [f64;3] = [0.0;3]
+    assert ui_flight_alpha(u) == 0.0 && ui_zones(u,r).is_empty()
+    assert !menu_flight(u,1280,720,104.0,458.0,true,mut axes)
+    u.opacity = 0.35
+    assert ui_flight_alpha(u) == 0.35 && ui_zones(u,r).len() == 4
+    ui_enter(mut u,5)
+    u.stick = true
+    assert menu_action(mut u,1280,720,r.left+117.0,r.cy,true,0,0.01) == 0
+    assert u.opacity == 0.0 && u.opacity_drag
+    assert menu_action(mut u,1280,720,r.left+220.0,r.cy+86.0,false,0,0.01) == 0
+    assert u.opacity == 0.5 && u.pinned
+    u.stick = false
+    assert menu_action(mut u,1280,720,-1.0,-1.0,false,0,0.01) == 17
+    assert u.opacity == 0.5 && !u.opacity_drag && !u.announce
+}
+
 test "native menus configure local rivals and daily scores" {
     let u = menu_empty()
     u.page = 9

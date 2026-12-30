@@ -4,6 +4,7 @@ namespace underbough
 
 priv const DEVICE_HAZE: i32 = 512
 priv const DEVICE_FLEX: bool = true
+priv const DEVICE_ASYNC_UPLOAD: bool = true
 
 priv fn device_extinction(id: i32) -> f64 {
     if id == 13 { 2.26 } else if id == 9 || id == 12 { 1.91 } else { 1.49 }
@@ -46,47 +47,74 @@ priv const CANOPY_COVER: [f64;17] = [
     0.93,0.81,0.61,0.0,0.79,0.53,0.0,0.16,0.87,0.0,0.63,0.46,0.0,0.0,0.0,0.0,0.0
 ]
 
-priv fn device_probe(tex: u32, field: u32, id: i32, eye: Point, sky: SkyLight, time: f64) needs { ImageHost } {
-    let i = id.to_u64()
-    let floor = GROUND_TONES[5*i]
+priv fn probe_top(tex: u32, i: u64) -> f64 {
+    if i == 13 || tex == 0 { -1.0 } else { (VISTA_ROWS[i].to_f64()*339.0 + 8.0)/1024.0 }
+}
+
+priv fn probe_warmth(i: u64) -> f64 {
+    match i {
+        0 => 1.0, 1 => 0.27, 2 => 0.41, 4 => 0.59, 5 => 0.16,
+        8 => 0.16, 11 => 0.11, _ => 0.0
+    }
+}
+
+priv fn probe_fog_start(i: u64) -> f64 {
+    if i==13 { 0.92 } else if i==9 || i==12 { 0.64 } else { 0.44 }
+}
+
+priv fn device_neighbor(handle: u32) needs { ImageHost } { ImageHost.neighbor(handle) }
+
+priv fn device_probe(tex: u32, field: u32, blend: [f64], eye: Point,
+                     sky: SkyLight, time: f64, grade: f64) needs { ImageHost } {
+    let i = blend[0].to_u64()
+    let j = blend[1].to_u64()
+    let amount = blend[2]
+    let floor = blend_rgb(GROUND_TONES[5*i],GROUND_TONES[5*j],amount)
     let r = ((floor>>16)&255).to_f32()/255.0
     let g = ((floor>>8)&255).to_f32()/255.0
     let b = (floor&255).to_f32()/255.0
-    let top = if id == 13 || tex == 0 { -1.0 } else { (VISTA_ROWS[i].to_f64()*339.0 + 8.0)/1024.0 }
-    let underwater = id == 13
+    let top = probe_top(tex,i)
+    let water = mix(if i==13 { 1.0 } else { 0.0 },if j==13 { 1.0 } else { 0.0 },amount)
+    let underwater = water>0.5
     let intensity = sky.light*(1.0-0.60*sky.wet)
-    let shade = if field == 0 { 0.0 } else if underwater { -1.28*intensity } else { CANOPY_COVER[i]*intensity }
+    let canopy = mix(CANOPY_COVER[i],CANOPY_COVER[j],amount)
+    // Let the old projection go to zero before the other field takes over.
+    // Interpolating its UV scale would drag the pattern across the ground.
+    let shade = if field == 0 { 0.0 } else if underwater {
+        -1.28*intensity*smooth(0.5,1.0,water)
+    } else { canopy*intensity*(1.0-smooth(0.0,0.5,water)) }
     let rate = if underwater { 1.0/8.4 } else { 1.0/13.7 }
     let wind = if underwater { 0.011*time } else { 0.003*(time*0.52).sin() }
     // Project the whole scene onto a single light plane. Reduce the large
     // world offset before conversion to f32 on exceptionally long rides.
-    let slope = -1.0/std.f64.max(0.42,sky.sun.y)
+    // Anchor the projection to the mean descent. Absolute altitude grows
+    // unbounded on long rides, multiplying tiny sun rotations into jumps.
+    let height = eye.y+grade*eye.z
+    let slope = -1.0/std.f64.max(0.42,sky.sun.y+grade*sky.sun.z)
     let sx = sky.sun.x*slope
     let sz = sky.sun.z*slope
-    let x = texture_fract((eye.x+eye.y*sx)*rate+wind)
-    let z = texture_fract((eye.z+eye.y*sz)*rate+0.67*wind)
+    let x = texture_fract((eye.x+height*sx)*rate+wind)
+    let z = texture_fract((eye.z+height*sz)*rate+0.67*wind)
     // Normalized by fog density, so the veil also moves in with weather.
     // Keep silhouettes readable in blue water and let coasts dissolve later.
-    let surf = id == 9 || id == 12
-    let start: f32 = if underwater { 0.92 } else if surf { 0.64 } else { 0.44 }
-    let end = device_extinction(id).to_f32()
+    let start = mix(probe_fog_start(i),probe_fog_start(j),amount).to_f32()
+    let end = mix(device_extinction(i.to_i32()),device_extinction(j.to_i32()),amount).to_f32()
     let wind_time = TAU*texture_fract(time*(if underwater { 0.063 } else { 0.096 }))
-    let sway = if time == 0.0 { 0.0 } else if underwater { 0.55 } else { 0.76+sky.wet*0.52 }
+    let sway = if time == 0.0 { 0.0 } else {
+        mix(0.76+sky.wet*0.52,0.55,water)*smooth(0.0,0.2,(water-0.5).abs())
+    }
     // Only the sun warms the airborne pollen. Use the same light field
     // and solar direction for the trunks, ceramic, air and forest floor.
-    let warmth = match id {
-        0 => 1.0, 1 => 0.27, 2 => 0.41, 4 => 0.59, 5 => 0.16,
-        8 => 0.16, 11 => 0.11, _ => 0.0
-    }
+    let warmth = mix(probe_warmth(i),probe_warmth(j),amount)
     let sun = intensity*(1.0-sky.night)*(1.0-sky.wet)
     let pollen = if field == 0 { 0.0 } else { warmth*sun }
-    let params: [f32;24] = [r,g,b,top.to_f32(),
+    let params: [f32;27] = [r,g,b,top.to_f32(),
         x.to_f32(),z.to_f32(),rate.to_f32(),shade.to_f32(),
         sx.to_f32(),sz.to_f32(),texture_fract(wind*4.0).to_f32(),texture_fract(wind*3.0).to_f32(),
-        start,end,if underwater { 0.68 } else { 0.91 },texture_fract(time*0.024).to_f32(),
+        start,end,mix(0.91,0.68,water).to_f32(),texture_fract(time*0.024).to_f32(),
         wind_time.to_f32(),sway.to_f32(),pollen.to_f32(),sun.to_f32(),
         ((sky.sky>>16)&255).to_f32()/255.0,((sky.sky>>8)&255).to_f32()/255.0,
-        (sky.sky&255).to_f32()/255.0,sky.moisture.to_f32()]
+        (sky.sky&255).to_f32()/255.0,sky.moisture.to_f32(),probe_top(tex,j).to_f32(),amount.to_f32(),grade.to_f32()]
     ImageHost.probe(tex,field,params)
 }
 
@@ -173,18 +201,43 @@ priv fn shadow_plane(mut rows: [f32], at: u64, axis: Point, focus: Point, eye: P
     rows[at+3] = ((shadow_dot(eye,axis)-center)/half).to_f32()
 }
 
+// Test the exact caster bounds against each of the three light planes.
+// A caster behind the camera may still shade a surface in front. Account
+// for leaf sway and two filtered texels at the edge of the atlas.
+priv fn depth_item(mut draws: [u32], at: u64, tile: u64, b: Batch, tex: u32,
+                   rows: [f32], eye: Point, reach: f64) -> u64 {
+    if b.color == 0 || at+3>draws.len() { return at }
+    let center = minus(times(plus(b.lo,b.hi),0.5),eye)
+    let extent = times(minus(b.hi,b.lo),0.5)
+    if center.z.abs()-extent.z > reach+36.0 { return at }
+    for k in 0..3 {
+        let q = tile*12+k*4
+        let v = pt(rows[q].to_f64(),rows[q+1].to_f64(),rows[q+2].to_f64())
+        let dist = (shadow_dot(center,v)+rows[q+3].to_f64()).abs()
+        let spread = extent.x*v.x.abs()+extent.y*v.y.abs()+extent.z*v.z.abs()
+        if dist>1.009+spread { return at }
+    }
+    draws[at] = tile.to_u32()
+    draws[at+1] = b.color
+    draws[at+2] = tex
+    at+3
+}
+
 priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
-                     garden: u32, hidden: bool) needs { ImageHost } {
+                     garden: u32, ball: Point, cast: bool) needs { ImageHost } {
     let side = cache.light_size
     if side == 0 { return }
     let draws: [u32;1152] = [0;1152]
-    let params: [f32;32] = [0.0;32]
-    if hidden || sky.light <= 0.045 {
+    let params: [f32;36] = [0.0;36]
+    if sky.light <= 0.045 {
         ImageHost.depth_pass(params,draws[0..0])
         return
     }
     let sun = sky.sun
-    let across = unit3(cross3(air_pole(sun),sun))
+    // Continuous orthonormal basis over the whole upper hemisphere.
+    // Switching the up vector near noon used to rotate both grids at once.
+    let a = 1.0/(1.0+sun.y)
+    let across = pt(1.0-sun.x*sun.x*a,-sun.x,-sun.x*sun.z*a)
     let vertical = cross3(sun,across)
     let reach = cache.range[7]
     let at: u64 = 0
@@ -203,17 +256,10 @@ priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
             let n = cache.back+j.to_i32()
             let .Some(c) = cache.slots[tile_slot(n)] else { continue }
             if c.index != n || c.detail == 0 { continue }
-            let dz = c.mid.z-eye.z
-            if dz.abs() > reach || (close && (dz < -69.0 || dz > 113.0)) { continue }
-            let handles: [u32;3] = [c.stand.color,c.trees.color,c.garden.color]
-            let masks: [u32;3] = [0,bark,garden]
-            for k in 0..3 {
-                if handles[k]==0 || (k==2 && (garden==0 || !close)) { continue }
-                if at+3 > draws.len() { break }
-                draws[at] = i.to_u32()
-                draws[at+1] = handles[k]
-                draws[at+2] = masks[k]
-                at += 3
+            at = depth_item(mut draws,at,i,c.stand,0,params,eye,reach)
+            at = depth_item(mut draws,at,i,c.trees,bark,params,eye,reach)
+            if garden != 0 && close {
+                at = depth_item(mut draws,at,i,c.garden,garden,params,eye,reach)
             }
         }
     }
@@ -223,5 +269,11 @@ priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
     params[28] = eye.x.to_f32()
     params[29] = eye.y.to_f32()
     params[30] = eye.z.to_f32()
+    if cast {
+        params[32] = (ball.x-eye.x).to_f32()
+        params[33] = (ball.y-eye.y).to_f32()
+        params[34] = (ball.z-eye.z).to_f32()
+        params[35] = RADIUS.to_f32()
+    }
     ImageHost.depth_pass(params,draws[0..at])
 }

@@ -482,7 +482,10 @@ pub fn gl_cache(mesh: [f32], shadow: bool) -> u32 needs { GLDevice } {
     }
     let size = gl_buffer_size()
     GLDevice.bind_buffer(GL_ARRAY_BUFFER,0)
-    if GLDevice.get_error() != 0 || size.to_i64() != bytes {
+    // The WebGL adapter already checks the byte range, buffer handle and
+    // stored size. glGetError after every buffer drains the GPU queue on
+    // every cell promotion. GLES keeps the driver allocation check.
+    if (!DEVICE_ASYNC_UPLOAD && GLDevice.get_error() != 0) || size.to_i64() != bytes {
         GLDevice.delete_buffers(1,name)
         return 0
     }

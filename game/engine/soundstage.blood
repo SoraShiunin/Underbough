@@ -239,8 +239,9 @@ priv fn sound_word(bytes: [u8], p: u64) -> u64 {
         bytes[p + 2].to_u64() * 65536 + bytes[p + 3].to_u64() * 16777216
 }
 
-priv fn sound_bank(root: str) -> Vec<Vec<i16>> needs { SoundAssets } {
-    let cuts: Vec<Vec<i16>> = []
+priv fn sound_bank(mut s: SoundStage) needs { SoundAssets } {
+    let cuts: Vec<Vec<i16>> = Vec.with_capacity(52)
+    s.pending_cuts.clear()
     let names = [
         "roll", "log", "oak", "plank", "split", "crack", "twig",
         "cane", "joint", "tap", "timber", "thump", "bounce", "stone",
@@ -251,17 +252,33 @@ priv fn sound_bank(root: str) -> Vec<Vec<i16>> needs { SoundAssets } {
         "spray", "droplets", "surge", "swell", "foam", "stream", "depth",
         "reef", "air", "breeze",
     ]
-    let folder = std.path.join(root, "foley")
+    let folder = std.path.join(s.root, "foley")
     let available = sound_directory(folder)
     for name in names {
         if available {
             let path = std.path.join(folder, "$name.wav")
-            cuts.push(sound_wav(sound_bytes(path)))
+            if s.lazy_bank {
+                s.pending_cuts.push(move path)
+                cuts.push([])
+            } else {
+                cuts.push(sound_wav(sound_bytes(path)))
+            }
         } else {
             cuts.push([])
         }
     }
-    cuts
+    s.field.cuts = move cuts
+    sound_open_cut(mut s, 0)
+}
+
+// The browser already has the entire packed bank in memory. Load the
+// rolling bed first and convert a contact only once, just before first use.
+// Native file reads stay outside the real-time output loop.
+priv fn sound_open_cut(mut s: SoundStage, slot: u64) needs { SoundAssets } {
+    if slot >= s.pending_cuts.len() || s.pending_cuts[slot].is_empty() { return }
+    let pcm = sound_wav(sound_bytes(s.pending_cuts[slot]))
+    s.field.cuts[slot] = move pcm
+    s.pending_cuts[slot] = ""
 }
 
 /// The order of the five material pairs follows the simulation signals.
@@ -336,6 +353,7 @@ priv struct SoundField {
     cursor: u64
     seed: u32
     alternate: [u64; 8]
+    last_contact: [f64; 6] = [-1.0; 6]
     // Physics and the biome seam are sampled once per game frame. All
     // envelopes below advance on the output clock, even on a slow frame.
     seam: [f64; 3] = [0.0; 3]
@@ -362,6 +380,8 @@ priv struct SoundField {
     bird_gain: f64 = 0.0
     bird: SoundStream
     bird_index: u64
+    bird_pool: [u64; 8] = [0,1,2,3,4,5,6,7]
+    bird_count: u64 = 0
     bird_pan: f64
     accent: SoundStream
     accent_pan: f64 = 0.0
@@ -377,7 +397,7 @@ priv fn sound_field() -> SoundField {
         alternate: [0; 8], roll_pos: 0.0,
         body: 0.0, grain: 0.0, wind: 0.0, rain: 0.0, body_gain: 0.0, air_gain: 0.0,
         grain_gain: 0.0, rain_gain: 0.0, next_bird: 4.0, bird: sound_empty(),
-        bird_index: 0, bird_pan: 0.0, accent: sound_empty(), time: 0.0, fallback_gain: 0.0,
+        bird_index: 8, bird_pan: 0.0, accent: sound_empty(), time: 0.0, fallback_gain: 0.0,
     }
 }
 
@@ -532,6 +552,7 @@ priv struct SoundScore {
     // The first cue is mode-specific. Subsequent runs advance through the
     // same six recordings, even when the player retries without going home.
     opener: i32 = 2
+    awaiting_bank: bool = false
     level: f64 = 1.0
     fade: f64
     seconds: f64
@@ -639,6 +660,9 @@ priv fn sound_melody(mut score: SoundScore, root: str, menu: bool, target: f64, 
         sound_stream_mix(mut score.next, mut stereo, other * prior * std.f64.sin(a), other * score.level * std.f64.sin(b), 0.0)
         if next_id >= 0 && pending_start && score.next.decoder == 0 {
             score.failed[next_id.to_u64()] = true
+            // A failed mode switch must not leave the menu theme playing
+            // through the ride. Try the next available recording immediately.
+            if menu != (score.current.id == 0) { score.mode = -1 }
             score.seconds = 0.0
             score.fade = 0.0
             return score.current.decoder != 0
@@ -655,7 +679,25 @@ priv fn sound_melody(mut score: SoundScore, root: str, menu: bool, target: f64, 
         score.fade = 0.0
         score.seconds = 0.0
     }
-    score.current.clock > 0.0 || score.next.clock > 0.0
+    // A decoder awaiting its first packet is still a valid voice. A short
+    // synthetic piano phrase before each recording is especially audible
+    // on slower phones. Reserve that voice for missing or failed media.
+    score.current.decoder != 0 || score.next.decoder != 0
+}
+
+priv fn sound_next_bird(mut field: SoundField) -> u64 {
+    if field.bird_count == 0 { field.bird_count = 8 }
+    // Draw without replacement. Each completed cycle leaves the last
+    // call in slot zero, so skip that slot on the first draw of the next.
+    let first: u64 = if field.bird_count == 8 && field.bird_pool[0] == field.bird_index { 1 } else { 0 }
+    let width = field.bird_count - first
+    let k = first + std.num.min(width - 1, (random(mut field.seed) * width.to_f64()).to_u64())
+    field.bird_count -= 1
+    field.bird_index = field.bird_pool[k]
+    let replacement = field.bird_pool[field.bird_count]
+    field.bird_pool[k] = replacement
+    field.bird_pool[field.bird_count] = field.bird_index
+    field.bird_index
 }
 
 priv fn sound_bird_name(i: u64) -> str {
@@ -732,12 +774,12 @@ priv fn sound_wildlife(mut field: SoundField, mut stereo: [f64], root: str, id: 
         field.next_bird = pick(mut field.seed, 6.0, 10.0)
         if profile.birds > 0.22 && field.hollow < 0.12 && night <= 0.72 && field.wet <= 0.66 {
             sound_end(mut field.bird)
-            field.bird_index = (field.bird_index + 1 + (random(mut field.seed) * 7.0).to_u64()) % 8
-            let name = sound_bird_name(field.bird_index)
+            let name = sound_bird_name(sound_next_bird(mut field))
             field.bird = sound_file(std.path.join(root, "$name.mp3"), 8)
             let side = if random(mut field.seed) < 0.5 { -1.0 } else { 1.0 }
             field.bird_pan = side * pick(mut field.seed, 0.22, 0.76) * profile.timbre
-            field.next_bird += 8.0 + pick(mut field.seed, 1.0, 11.0) + speed * 3.0 + field.wet * 6.0 + night * 8.0
+            let gap = pick(mut field.seed, 0.0, 12.0) + speed * 3.0 + field.wet * 6.0 + night * 8.0
+            field.next_bird = field.bird.total / 0.97 + 13.0 + gap / bound(profile.birds, 0.45, 1.25)
             if field.bird.decoder == 0 {
                 sound_layer(mut field, CUT_BRUSH, 0, 0.0, 0.025, 1.12, 0.6, field.bird_pan, 1.0)
             }
@@ -839,11 +881,14 @@ pub struct SoundStage {
     score: SoundScore
     output: u64
     driver: AudioQueue
+    lazy_bank: bool = false
+    pending_cuts: Vec<str>
     quiet: bool
     loaded: bool
     retry: f64
     master: f64
     cue: i32 = 0
+    cue_at: f64 = 0.0
     cue_pan: f64 = 0.0
     preview: bool = false
     results: bool = false
@@ -853,7 +898,8 @@ pub struct SoundStage {
 pub fn sound_new(root: str) -> SoundStage {
     SoundStage {
         root: root.clone(), audio: std.path.join(root, "audio"), field: sound_field(),
-        score: sound_score(), output: 0, driver: audio_queue(), quiet: true, loaded: false, retry: 0.0, master: 0.0,
+        score: sound_score(), output: 0, driver: audio_queue(), pending_cuts: [],
+        quiet: true, loaded: false, retry: 0.0, master: 0.0,
     }
 }
 
@@ -864,10 +910,12 @@ pub fn sound_begin(mut s: SoundStage, riding: bool, trial: bool) {
     s.results = false
     s.last_mouth = -1
     s.cue = if riding { 8 } else { 0 }
+    s.cue_at = s.field.time
     s.field.next_bird = pick(mut s.field.seed, 6.0, 11.0)
     s.field.next_drip = 0.5
     s.field.next_wave = 2.3
     s.field.creak = 0.0
+    s.field.last_contact = [-1.0; 6]
     if riding {
         s.score.opener = if trial { 3 } else { 2 }
         s.score.mode = -1
@@ -933,10 +981,11 @@ priv fn sound_block(mut s: SoundStage, mut bytes: [u8], menu: bool, id: i32,
     for k in 0..12 {
         if s.field.tones[k].active {
             let clip = s.field.tones[k].slot.to_u64()
+            sound_open_cut(mut s, clip)
             sound_voice(mut s.field.tones[k], s.field.cuts[clip], mut samples)
         }
     }
-    let keys = if music { 0.0 } else { s.score.level }
+    let keys = if music || s.score.awaiting_bank { 0.0 } else { s.score.level }
     sound_wind(mut s.field, mut samples, id, menu, keys, rapid, night, rainfall, h)
     for i in 0..1200 {
         s.master = std.f64.min(0.7, s.master + 0.0008)
@@ -948,12 +997,22 @@ priv fn sound_block(mut s: SoundStage, mut bytes: [u8], menu: bool, id: i32,
 
 
 priv fn sound_prime(mut s: SoundStage) needs { SoundAssets } {
-    s.field.cuts = sound_bank(s.root)
+    sound_bank(mut s)
     if !(sound_directory(s.audio)) { s.score.failed = [true; 7] }
     s.loaded = true
 }
 
+priv fn sound_accept(mut field: SoundField, event: i32) -> bool {
+    if event < 1 || event > 6 { return true }
+    let slot = (event - 1).to_u64()
+    let gap = if event == 3 { 0.095 } else { 0.060 }
+    if field.time - field.last_contact[slot] < gap { return false }
+    field.last_contact[slot] = field.time
+    true
+}
+
 priv fn sound_trigger(mut s: SoundStage, biome: i32, event: i32, speed: f64) needs { SoundAssets } {
+    if !sound_accept(mut s.field, event) { return }
     if event == 9 {
         let path = std.path.join(s.root, "hollow-passage/redwood-passage-creak.mp3")
         sound_end(mut s.field.accent)
@@ -1016,7 +1075,12 @@ pub fn sound_tick(mut s: SoundStage, delta: f64, menu: bool, paused: bool, muted
     let wet = bound(rainfall, 0.0, 1.0)
     s.field.wet = wet
     let cue = s.cue
-    s.cue = 0
+    if cue == 8 && s.score.awaiting_bank {
+        // Keep a brief window for the real push-off on first input. Do
+        // not insert a synthetic tap or play a stale start mid-descent.
+        if s.field.time - s.cue_at >= 0.4 { s.cue = 0 }
+        cue = 0
+    } else { s.cue = 0 }
     if cue != 0 { sound_trigger(mut s, biome, cue, speed) }
     if !s.field.still && event != 0 && event != cue { sound_trigger(mut s, biome, event, speed) }
     sound_output_write(mut s, menu, biome, speed, bound(night, 0.0, 1.0), wet)
@@ -1029,7 +1093,29 @@ pub fn sound_close(mut s: SoundStage) needs { SoundDevice } {
     sound_end(mut s.field.bird)
     sound_end(mut s.field.accent)
     s.field.cuts = []
+    s.pending_cuts.clear()
     s.loaded = false
+}
+
+test "soundstage preserves bird shuffle and contact spacing" {
+    let f = sound_field()
+    let last: u64 = 8
+    for _ in 0..8 {
+        let seen: [bool; 8] = [false; 8]
+        for _ in 0..8 {
+            let bird = sound_next_bird(mut f)
+            assert bird != last && !seen[bird]
+            seen[bird] = true
+            last = bird
+        }
+    }
+    assert sound_accept(mut f, 3)
+    assert sound_accept(mut f, 4)
+    f.time = 0.075
+    assert !sound_accept(mut f, 3)
+    assert sound_accept(mut f, 4)
+    f.time = 0.100
+    assert sound_accept(mut f, 3)
 }
 
 test "soundstage limits peaks and validates field recordings" {

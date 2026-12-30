@@ -80,9 +80,11 @@ priv fn trace_clear(mut t: SurfaceTraces) {
 }
 
 // Skip the whole cut-out apron. No strip may join across a hole or jump.
-priv fn trace_solid(r: Ride, z: f64, x: f64) -> bool {
+priv fn trace_solid(r: Ride, z: f64) -> bool {
     for p in r.rows {
-        if p.kind == MOUTH && (p.z-z).abs() < p.length+1.0 && (p.x-x).abs() < p.radius+0.65 {
+        // The hole mesh moves every tread lane over a two-metre apron.
+        // Even a rider skirting its rim is off the regular 0.8 m grid.
+        if p.kind == MOUTH && (p.z-z).abs() < p.length+2.0 {
             return false
         }
     }
@@ -101,7 +103,7 @@ priv fn trace_foot(line: TrailLine, x: f64) -> Point {
 }
 
 priv fn trace_stamp(mut t: SurfaceTraces, r: Ride, z: f64, x: f64) {
-    if !trace_solid(r,z,x) { t.linked = false; return }
+    if !trace_solid(r,z) { t.linked = false; return }
     let line = map_line(r.map,z)
     let id = line.id.to_u64()
     let soft = id == 5 || id == 6 || id == 7 || id == 11 || id >= 14
@@ -169,9 +171,12 @@ priv fn traces_tick(mut t: SurfaceTraces, r: Ride, u: Menu, dt: f64) {
     let id = map_biome(r.map,z).to_u64()
     let contact = !airborne(r.rider)
     t.spray = if r.signal_id == PUDDLE { 1.0 } else { std.f64.max(0.0,t.spray-elapsed) }
-    let water = r.map.recipe[row(id.to_u32())+WATER]*(0.39+0.61*t.rain)+0.25*t.rain+t.spray
+    // The sky also uses wet to describe dust storms and blowing snow.
+    // Only actual rain should generate blue spray from a dry surface.
+    let rain = air_rain(id.to_i32())*t.rain
+    let water = r.map.recipe[row(id.to_u32())+WATER]*(0.39+0.61*rain)+0.25*rain+t.spray
     t.damp = bound(t.damp+elapsed*((if contact { water*1.14 } else { 0.0 })-0.125),0.0,1.0)
-    let solid = trace_solid(r,z,x)
+    let solid = trace_solid(r,z)
     if contact && solid {
         let next = ((t.previous_z/TRACE_STEP).floor()+1.0)*TRACE_STEP
         while next <= z && z > t.previous_z {
@@ -187,7 +192,7 @@ priv fn traces_tick(mut t: SurfaceTraces, r: Ride, u: Menu, dt: f64) {
     t.previous_z = z
     t.previous_x = x
     if !solid { return }
-    let wet = water > 0.49 || t.rain > 0.62 || id == 9 || id == 12 || id == 16
+    let wet = water > 0.49 || rain > 0.62 || id == 9 || id == 12 || id == 16
     let burst: u64 = if r.signal_id == PUDDLE { 8 } else if r.signal_id == LEAF { 6 }
         else if r.signal_id == BRANCH || r.signal_id == 5 { 4 } else { 0 }
     let scatter = t.debt.to_u64()
@@ -203,12 +208,13 @@ priv fn trace_edge(mut v: Vec<f32>, a: TraceRow, j: u64, fade: f64) {
     air_v(mut v,a.points[j],if j == 2 { a.ink } else { a.rim },alpha*a.opacity*fade)
 }
 
-priv fn trace_scatter(mut v: Vec<f32>, bit: TraceBit, clock: f64) {
+priv fn trace_scatter(mut v: Vec<f32>, bit: TraceBit, clock: f64, eye: Point, lens: AirLens) {
     let f = (clock-bit.born)/bit.life
     if f < 0.0 || f >= 1.0 { return }
     let height = 4.0*f*(1.0-f)
     let center = plus(lerp3(bit.origin,bit.end,f),pt(0.0,bit.lift*height,0.0))
-    let alpha = 1.0-smooth(0.50,0.99,f)
+    let alpha = air_fade(lens,minus(center,eye),bit.size*1.25)*(1.0-smooth(0.50,0.99,f))
+    if alpha < 0.006 { return }
     let size = bit.size*smooth(0.0,0.22,height)
     if bit.kind == 1 || bit.kind == 2 {
         let turn = bit.angle+f*4.3
@@ -234,30 +240,37 @@ priv fn trace_scatter(mut v: Vec<f32>, bit: TraceBit, clock: f64) {
     }
 }
 
-priv fn trace_mesh(mut t: SurfaceTraces, z: f64, clock: f64) {
-    t.vertices.clear()
-    for i in 1..t.count {
-        let a = t.marks[(t.head+31-t.count+i)%16]
-        let b = t.marks[(t.head+32-t.count+i)%16]
-        if !b.link || z-b.z > 12.0 { continue }
-        let lo = 1.0-smooth(8.76,12.0,z-a.z)
-        let hi = 1.0-smooth(8.76,12.0,z-b.z)
-        for j in 0..4 {
-            trace_edge(mut t.vertices,a,j,lo)
-            trace_edge(mut t.vertices,b,j,hi)
-            trace_edge(mut t.vertices,a,j+1,lo)
-            trace_edge(mut t.vertices,a,j+1,lo)
-            trace_edge(mut t.vertices,b,j,hi)
-            trace_edge(mut t.vertices,b,j+1,hi)
-        }
+priv fn trace_segment(mut v: Vec<f32>, a: TraceRow, b: TraceRow, z: f64) {
+    if !b.link || z-b.z > 12.0 { return }
+    let lo = 1.0-smooth(8.76,12.0,z-a.z)
+    let hi = 1.0-smooth(8.76,12.0,z-b.z)
+    for j in 0..4 {
+        trace_edge(mut v,a,j,lo)
+        trace_edge(mut v,b,j,hi)
+        trace_edge(mut v,a,j+1,lo)
+        trace_edge(mut v,a,j+1,lo)
+        trace_edge(mut v,b,j,hi)
+        trace_edge(mut v,b,j+1,hi)
     }
-    for i in 0..t.used { trace_scatter(mut t.vertices,t.bits[i],clock) }
 }
 
-priv fn traces_draw(mut t: SurfaceTraces, r: Ride, u: Menu, sky: SkyLight) needs { GLDevice } {
+priv fn trace_mesh(mut t: SurfaceTraces, z: f64, clock: f64, view: [f64]) {
+    t.vertices.clear()
+    for i in 1..t.count {
+        let a = (t.head+31-t.count+i)%16
+        trace_segment(mut t.vertices,t.marks[a],t.marks[(a+1)%16],z)
+    }
+    // Keep chips near the wheel in chase view, clear of the low camera.
+    let eye = cam_point(view,0)
+    let lens = air_lens(view)
+    lens.near *= 1.32/4.2
+    for i in 0..t.used { trace_scatter(mut t.vertices,t.bits[i],clock,eye,lens) }
+}
+
+priv fn traces_draw(mut t: SurfaceTraces, r: Ride, u: Menu, sky: SkyLight, view: [f64]) needs { GLDevice } {
     if !t.active || !trace_enabled(r,u) { return }
     t.rain = sky.wet
-    trace_mesh(mut t,r.rider[Z],r.action_time)
+    trace_mesh(mut t,r.rider[Z],r.action_time,view)
     // One lit, depth-tested alpha batch. Polygon offset keeps the pressed
     // pigment flush without adding geometry to the shadow pass.
     if !t.vertices.is_empty() { gl_draw(t.vertices,0,34) }
@@ -273,8 +286,13 @@ test "surface traces end at jumps and clear in Freecam" {
     r.signal_id = PUDDLE
     traces_tick(mut t,r,u,0.05)
     assert t.count == 2 && t.used >= 8 && t.damp > 0.0
-    trace_mesh(mut t,2.0,0.1)
+    let view: [f64;11] = [0.0,1.3,-4.0,0.0,1.3,1.0,0.0,0.0,0.0,0.86,0.0]
+    trace_mesh(mut t,2.0,0.1,view)
     assert t.vertices.len() > 24*12 && t.vertices.len()%36 == 0
+    view[2] = 2.0
+    view[5] = 7.0
+    trace_mesh(mut t,2.0,0.1,view)
+    assert t.vertices.len() == 24*12
     r.signal_id = 0
     r.rider[Z] = 3.0
     r.rider[HOP] = 0.42

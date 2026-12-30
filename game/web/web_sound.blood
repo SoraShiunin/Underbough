@@ -32,6 +32,10 @@ priv fn sound_bytes(path: str) -> Vec<u8> needs { SoundDevice } {
 
 priv struct AudioCodec { waiting: u32 }
 priv fn audio_codec() -> AudioCodec { AudioCodec { waiting: 0 } }
+// Eight output pages cover a full block even at the 192 kHz device limit.
+// Bound each JS-to-Wasm conversion instead of copying 16,384 stereo frames
+// at once in the middle of a render frame.
+priv const BROWSER_PCM_FRAMES: u64 = SOUND_FRAMES * 8
 
 /// decodeAudioData copies the compressed bytes and resamples to the host
 /// context's rate. Keep only the next page of signed stereo PCM in Wasm.
@@ -43,7 +47,7 @@ priv fn audio_begin(move raw: Vec<u8>, id: i32, _f: SoundFrame, _at: u64, total:
     if handle == 0 { return sound_empty() }
     SoundStream {
         id, decoder: handle.to_u64(), codec: audio_codec(), bytes: [], offset: 0,
-        channels: 2, rate, total, clock: 0.0, samples: Vec.filled<i16>(SOUND_PCM_LIMIT / 2, 0),
+        channels: 2, rate, total, clock: 0.0, samples: Vec.filled<i16>(BROWSER_PCM_FRAMES * 2, 0),
         pos: 0.0, count: 0, started: false,
     }
 }
@@ -54,8 +58,8 @@ priv fn sound_end(mut d: SoundStream) needs { SoundDevice } {
 }
 
 priv fn sound_pull(mut d: SoundStream) -> i32 needs { SoundDevice } {
-    let frames = SoundDevice.read(d.decoder.to_u32(), mut d.samples.items.slice_mut(0, SOUND_PCM_LIMIT / 2))
-    if frames < 0 || frames > (SOUND_PCM_LIMIT / 4).to_i32() { return -1 }
+    let frames = SoundDevice.read(d.decoder.to_u32(), mut d.samples.items.slice_mut(0, BROWSER_PCM_FRAMES * 2))
+    if frames < 0 || frames > BROWSER_PCM_FRAMES.to_i32() { return -1 }
     if frames == 0 {
         // A pending decoder must not hold the score indefinitely.
         d.codec.waiting += 1
@@ -91,20 +95,24 @@ priv fn sound_output_stop(mut s: SoundStage) needs { SoundDevice } {
 priv fn sound_output_write(mut s: SoundStage, menu: bool, biome: i32, speed: f64,
                            night: f64, rainfall: f64) needs { SoundAssets } {
     let pages = SoundDevice.needed(SOUND_PAGES.to_u32(), SOUND_FRAMES.to_u32(), SOUND_HZ)
-    for _ in 0..std.num.min(pages.to_u64(), SOUND_PAGES) {
+    // Keep normal input latency at four pages, with a bounded two-page
+    // reserve if the browser reports a recent audio underrun.
+    for _ in 0..std.num.min(pages.to_u64(), SOUND_PAGES + 2) {
         let bytes: [u8; 2400] = [0; 2400]
         sound_block(mut s, mut bytes, menu, biome, speed, night, rainfall)
         SoundDevice.write(bytes, SOUND_HZ)
     }
 }
 
-/// While the optional bank loads, the same procedural voices as an offline
-/// install remain available. Let sound_prime retry once when the bank arrives.
+/// While the bank loads, keep the moving ambience and delay fallback music.
+/// An intentionally empty bank is a valid, procedural-only installation.
 priv fn sound_can_mix(mut s: SoundStage) -> bool needs { SoundDevice } {
     let state = SoundDevice.ready()
     if state == 0 { return false }
+    s.score.awaiting_bank = state == 3
     if state == 2 && !s.driver.bank_ready {
         s.driver.bank_ready = true
+        s.lazy_bank = true
         s.loaded = false
         s.score.failed = [false; 7]
     }

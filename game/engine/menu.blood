@@ -76,6 +76,9 @@ pub struct Menu {
     priv panel: i32 = 0
     priv mouse_x: f64 = -1.0
     priv mouse_y: f64 = -1.0
+    priv held_tool: i32 = 0
+    priv flight_look: bool = false
+    priv opacity_drag: bool = false
     priv age: f64 = 0.0
     priv focus_age: f64 = 0.0
     priv last_cursor: i32 = 0

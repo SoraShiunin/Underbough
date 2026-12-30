@@ -3,6 +3,7 @@
 namespace underbough
 
 pub extern service ImageHost {
+    fn neighbor(handle: u32) = "ub_neighbor"
     fn depth_size(side: i32) -> i32 = "ub_depth_size"
     fn depth_pass(view: [f32], draws: [u32]) = "ub_depth_pass"
     fn tile(handle: u32, path: [u8], layout: [i32]) -> i32 = "ub_tile"

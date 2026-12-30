@@ -295,7 +295,7 @@ priv fn game_input(mut g: Game, mut w: Window, dt: f64) -> bool
     game_pointer(mut g.menu,w)
     let vk = game_key(w)
     let click = key_hit(w,1)
-    let action = menu_action(mut g.menu,w.width,w.height,w.mx,w.my,click,vk,dt)
+    let action = menu_dispatch(mut g.menu,w,vk,dt)
     if action == 0 {
         if key_hit(w,77) {
             g.menu.muted = !g.menu.muted
@@ -310,11 +310,12 @@ priv fn game_input(mut g: Game, mut w: Window, dt: f64) -> bool
     if g.room.state != 0 && g.room.state != 4 && vk == 27 { action = 7 }
     if CAN_CLOSE_WINDOW && previous == 0 && vk == 27 { action = 13 }
     if !game_action(mut g,action) { return false }
-    if previous != g.menu.page || (click && action != 0 && previous != 7) {
+    let keep_steering = action == 57 && w.stick && w.tap
+    if previous != g.menu.page || ((click || w.tap) && action != 0 && previous != 7 && !keep_steering) {
         window_reset_stick(mut w)
         g.menu.stick = false
     } else if previous == 1 && (w.tap || vk == 9 || key_hit(w,72) ||
-         (!w.stick && w.my <= 132.0 && (w.dx.abs()+w.dy.abs()) > 1.0)) {
+         menu_top_peek(w)) {
         g.show_time = 3.0
     }
     g.show_time = std.f64.max(0.0,g.show_time-dt)

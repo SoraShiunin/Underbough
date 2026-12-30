@@ -50,6 +50,9 @@ priv fn ui_enter(mut u: Menu, page: i32) {
     u.panel = 0
     u.age = 0.0
     u.hover = 0
+    u.held_tool = 0
+    u.flight_look = false
+    u.opacity_drag = false
     u.last_cursor = 0
     u.focus_age = 1.0
     u.biome = std.num.clamp(u.biome,0,16)
@@ -320,6 +323,50 @@ priv fn ui_move(mut u: Menu, rows: [UiZone], direction: i32) {
     }
 }
 
+/// Pointer release, cancellation and steering must not count as a mouse
+/// entering the top of the ride. Touch hosts have no resting cursor.
+priv fn menu_top_peek(w: Window) -> bool {
+    if w.stick || w.tap || w.mx < 0.0 || w.my < 0.0 || w.mx >= w.width.to_f64() ||
+       w.my >= w.height.to_f64() || w.dx.abs()+w.dy.abs() <= 1.0 { return false }
+    if key_hit(w,1) || key_down(w,1) || key_down(w,2) || key_down(w,4) { return false }
+    w.my <= 132.0*ui_frame(w.width,w.height).scale
+}
+
+/// One contact may become either steering or a tap. Arm only tools that
+/// were already visible at touchdown, then require a tap on that same
+/// target. The first tap on an invisible toolbar only brings it back.
+priv fn menu_dispatch(mut u: Menu,w: Window,key: i32,dt: f64) -> i32 {
+    let press = key_hit(w,1)
+    if u.page != 1 && u.page != 4 {
+        return menu_action(mut u,w.width,w.height,w.mx,w.my,press,key,dt)
+    }
+    let click = false
+    if press || w.tap {
+        let r = ui_frame(w.width,w.height)
+        let rows = ui_zones(u,r)
+        if w.tap && w.stick {
+            // A second thumb can call up pause while the first steers.
+            u.held_tool = ui_hot(rows,(w.mx-w.dx)/r.scale,(w.my-w.dy)/r.scale)
+        } else if press {
+            let x = w.stick_x/r.scale
+            let y = w.stick_y/r.scale
+            u.held_tool = ui_hot(rows,x,y)
+            u.flight_look = u.page == 4 && (ui_flight_alpha(u) <= 0.002 || ui_flight_slot(r,x,y) == 0)
+        }
+        if w.tap {
+            click = u.held_tool != 0 && u.held_tool == ui_hot(rows,w.mx/r.scale,w.my/r.scale)
+            if u.page == 4 { u.age = 0.0 }
+        }
+    }
+    if u.page == 4 && u.stick && !u.flight_look { u.age = 0.0 }
+    if !u.stick {
+        u.held_tool = 0
+        if key_down(w,2) { u.flight_look = true }
+        else if !key_down(w,1) { u.flight_look = false }
+    }
+    menu_action(mut u,w.width,w.height,w.mx,w.my,click,key,dt)
+}
+
 pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
                    key: i32, dt: f64) -> i32 {
     let changed = u.previous != u.page
@@ -355,13 +402,25 @@ pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
     u.mouse_y = my
     let x = mx/r.scale
     let y = my/r.scale
+    if u.page == 5 && (u.opacity_drag || (click && ui_hot(rows,x,y) == 28)) {
+        // Keep the handle captured until release, even if a thumb drifts
+        // into a neighbouring row. Save one final setting for the gesture.
+        if click && (x < r.left+101.0 || x > r.left+r.wide-53.0) { return 0 }
+        ui_set_cursor(mut u,28)
+        u.hover = 28
+        if click || (u.stick && moved) {
+            let _ = ui_activate(mut u,28,0,bound(x-r.left,0.0,r.wide),r.wide)
+        }
+        u.opacity_drag = u.stick
+        return if u.opacity_drag { 0 } else { 17 }
+    }
     if u.page == 7 {
         let action = studio_input(mut u,r,rows,x,y,click,key,dt)
         if action >= 0 { return action }
     }
     let hover = ui_hot(rows,x,y)
     u.hover = hover
-    if u.page == 4 && (click || (moved && ui_flight_slot(r,x,y) != 0)) { u.age = 0.0 }
+    if u.page == 4 && (click || (moved && !u.stick && !u.flight_look && ui_flight_slot(r,x,y) != 0)) { u.age = 0.0 }
     if hover != 0 && (click || (moved && !first)) { ui_set_cursor(mut u,hover) }
     if click {
         for k in 0..rows.len() {
@@ -437,7 +496,7 @@ pub fn menu_flight(u: Menu,w: i32,h: i32,mx: f64,my: f64,held: bool,mut axes: [f
     axes[0] = 0.0
     axes[1] = 0.0
     axes[2] = 0.0
-    if u.page != 4 || !held || w < 1 || h < 1 { return false }
+    if u.page != 4 || !held || u.flight_look || ui_flight_alpha(u) <= 0.002 || w < 1 || h < 1 { return false }
     let r = ui_frame(w,h)
     let ox = if u.stick { u.stick_x } else { mx }
     let oy = if u.stick { u.stick_y } else { my }

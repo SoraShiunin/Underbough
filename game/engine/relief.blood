@@ -50,21 +50,36 @@ priv fn stone_colour(u: f64, v: f64, kind: u64, dust: f64) -> TextureTone {
     return texture_rgb(c+0.026*frost,c+0.088*frost,c-0.135*frost)
 }
 
-priv fn stone_pixels(kind: u64) -> Vec<u8> {
-    let p = Vec.filled<u8>(256*256*4,255)
-    for y in 0..256 {
+// At the old prefetch boundary a complete stone family was generated in
+// one frame. Resume at an exact row instead, using the same sample lattice.
+priv struct StoneBake {
+    priv family: u64 = 4
+    priv rows: u64 = 0
+    priv pixels: Vec<u8>
+}
+
+priv fn stone_step(mut job: StoneBake, kind: u64, budget: u64) -> bool {
+    if kind >= 4 { return false }
+    if job.family != kind {
+        job.family = kind
+        job.rows = 0
+        if job.pixels.is_empty() { job.pixels = Vec.filled<u8>(256*256*4,255) }
+    }
+    let end = job.rows+std.num.min(256-job.rows,budget)
+    for y in job.rows..end {
         let v = (0.5+y.to_f64())/256.0
         for x in 0..256 {
             let k = 4*(y*256+x)
             let u = (0.5+x.to_f64())/256.0
             let dust = texture_lattice(x.to_u32(),y.to_u32(),613)-0.5
             let col = stone_colour(u,v,kind,dust)
-            p[k] = texture_byte(col.red)
-            p[k+1] = texture_byte(col.green)
-            p[k+2] = texture_byte(col.blue)
+            job.pixels[k] = texture_byte(col.red)
+            job.pixels[k+1] = texture_byte(col.green)
+            job.pixels[k+2] = texture_byte(col.blue)
         }
     }
-    move p
+    job.rows = end
+    job.rows == 256
 }
 
 /// Shallow broken ripples with short bright ridges at different headings.
@@ -102,6 +117,18 @@ priv fn tread_response(id: i32) -> [f32;8] {
     if id == 14 || id == 13 { return [0.021,5.0,0.28,0.12,0.86,0.0,0.0,0.0] }
     if id == 3 || id == 6 || id == 12 || id == 15 { return [0.042,4.0,0.43,0.09,0.84,0.0,0.0,0.0] }
     [0.033,4.0,0.39,0.08,0.85,0.0,0.0,0.0]
+}
+
+test "weathered stone staging restarts cleanly and produces identical texels" {
+    let direct = StoneBake { pixels:[] }
+    let partial = StoneBake { pixels:[] }
+    assert stone_step(mut direct,1,256)
+    assert !stone_step(mut partial,0,81)
+    assert !stone_step(mut partial,1,8) && partial.rows==8
+    for _ in 0..14 { assert !stone_step(mut partial,1,17) }
+    assert stone_step(mut partial,1,17)
+    assert partial.pixels.len() == direct.pixels.len()
+    for i in 0..partial.pixels.len() { assert partial.pixels[i] == direct.pixels[i] }
 }
 
 test "weathered stone is periodic across both axes" {

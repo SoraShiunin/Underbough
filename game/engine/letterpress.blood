@@ -12,8 +12,8 @@ priv fn ui_faces() -> Letterpress {
 }
 
 priv fn ui_shapes(mut raw:[u8]) {
-    // A disc mask, a horizontal wash and a small lit porcelain hemisphere
-    // occupy unused rows. White RGB around edges prevents dark mip fringes.
+    // The top 768 rows are reserved for type. The next 128 hold four
+    // masks, followed by a horizontal wash in the last 128 rows.
     for y in 0..128 {
         for x in 0..128 {
             let X = (x.to_f64() - 63.5)/59.0
@@ -28,6 +28,16 @@ priv fn ui_shapes(mut raw:[u8]) {
                 raw[k+512+channel] = (light*255.0).to_u8()
             }
             raw[k+512+3] = raw[k+3]
+            // x=256..511. Bake the floating stick once beside the disc
+            // and porcelain masks. Only the alpha channel is needed.
+            let along = std.f64.max(X.abs(),Y.abs())
+            let across = std.f64.min(X.abs(),Y.abs())
+            let ticks = (1.0-smooth(0.012,0.030,across))*
+                smooth(0.775,0.800,along)*(1.0-smooth(0.882,0.907,along))
+            let ring = 1.0-smooth(0.012,0.036,(d-0.934).abs())
+            let dot = 1.0-smooth(0.0014,0.0032,d)
+            raw[k+1024+3] = (std.f64.max(ring,std.f64.max(ticks,dot))*255.0).to_u8()
+            raw[k+1536+3] = (a*(0.44+0.56*smooth(0.77,0.84,d))*255.0).to_u8()
         }
     }
     for y in 0..128 {

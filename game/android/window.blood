@@ -332,6 +332,8 @@ pub fn window_reset_stick(mut w: Window) {
     w.stick_dy = 0.0
     w.tap = false
     w.pending_tap = false
+    w.pending_x = 0.0
+    w.pending_y = 0.0
     w.pointer = -1
     w.fingers = 0
     w.pan_x = 0.0
@@ -411,6 +413,9 @@ priv fn droid_pinch(mut w: Window, x: f64, y: f64) {
 
 priv fn droid_up(mut w: Window, time: i64) {
     w.pending_tap = !w.dragged && time >= w.press_time && time-w.press_time <= 280000000
+    // There is no mouse hover after the last finger leaves the surface.
+    w.pending_x = 0.0
+    w.pending_y = 0.0
     w.stick = false
     w.stick_dx = 0.0
     w.stick_dy = 0.0

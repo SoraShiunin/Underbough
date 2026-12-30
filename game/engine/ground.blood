@@ -98,12 +98,27 @@ priv struct GroundMouth {
 // The contact windows keep adjacent openings more than a cell apart.
 // Include the two-metre re-centering apron in both neighboring queries.
 priv fn ground_mouth(m: TrailMap, start_z: f64) -> GroundMouth {
-    let contacts = contact_rows(m, start_z-6.0, start_z+22.0)
-    for p in contacts {
-        if p.kind == 2 && p.radius > 0.0 {
-            return GroundMouth { x: p.x, z: p.z, radius: p.radius,
-                reach: if p.length > 0.0 { p.length } else { 2.9 } }
+    let low = start_z-6.0
+    let high = start_z+22.0
+    let pieces: [f64;24] = [0.0;24]
+    // The current edition exposes the aperture alone. Avoid allocating
+    // a list of unrelated branches and puddles for a camera contact.
+    let flavor: i32 = if m.edition >= 3 { 2 } else { 0 }
+    let section = std.f64.max(0.0,(low/SECTION).floor())
+    for _ in 0..2 {
+        if section*SECTION >= high { break }
+        let count = hazards(mut pieces,m.seed,m.depth,m.edition,section,m.limit,flavor)
+        if count>0 {
+            for i in 0..count.to_u64() {
+                let k = i*STRIDE
+                let z = pieces[k+2]
+                if pieces[k].to_i32()==MOUTH && z>=low && z<high && pieces[k+4]>0.0 {
+                    return GroundMouth { x:pieces[k+3],z,radius:pieces[k+4],
+                        reach:if pieces[k+5]>0.0 { pieces[k+5] } else { 2.9 } }
+                }
+            }
         }
+        section += 1.0
     }
     GroundMouth { x: 0.0, z: 0.0, radius: 0.0, reach: 1.0 }
 }
@@ -212,10 +227,11 @@ priv struct GroundVertex {
     color: u32
     u: f32
     v: f32
+    coverage: f64 = 1.0
 }
 
 priv fn ground_put(mut out: Vec<f32>, a: GroundVertex) {
-    vert(mut out, a.p, a.n, a.color, 1.0, a.u.to_f64(), a.v.to_f64())
+    vert(mut out, a.p, a.n, a.color, a.coverage, a.u.to_f64(), a.v.to_f64())
 }
 
 priv fn ground_face(mut out: Vec<f32>, a: GroundVertex, b: GroundVertex,
@@ -238,16 +254,17 @@ priv struct GroundKnot {
 // soil sample, even as the side eases out of the trail's normal frame.
 priv fn ground_distant(line: TrailLine, x: f64, shore: f64) -> Point {
     let p = map_basis(line,x)
-    let low = road_ridge(line.z,x,line.seed,line.left)
-    let height = if line.left == line.right { low } else {
-        mix(low,road_ridge(line.z,x,line.seed,line.right),line.t)
-    }
     // The textured foothills take over past the playable valley. An
     // opaque ridge pushed through its fog used to hide the horizon.
     let d = x.abs()
     let skirt = smooth(62.0,164.0,d)
     let sea = if x > 0.0 { mix(ground_coast(line.left),ground_coast(line.right),line.t) } else { 0.0 }
     let drop = skirt*std.f64.max(0.0,d-70.0)*0.20*(1.0-sea)
+    if skirt >= 1.0 { return pt(p.x,shore-drop,p.z) }
+    let low = road_ridge(line.z,x,line.seed,line.left)
+    let height = if line.left == line.right { low } else {
+        mix(low,road_ridge(line.z,x,line.seed,line.right),line.t)
+    }
     pt(p.x,shore+height*(1.0-skirt)-drop,p.z)
 }
 
@@ -257,11 +274,10 @@ priv fn ground_sample(line: TrailLine, x: f64) -> Point {
     ground_distant(line,x,map_at(line,edge).y)
 }
 
-priv fn ground_ring(mut knots: [GroundKnot], base: u64, line: TrailLine, hole: GroundMouth) {
+priv fn ground_ring(mut knots: Vec<GroundKnot>, line: TrailLine, hole: GroundMouth) {
     let coast = mix(ground_coast(line.left),ground_coast(line.right),line.t)
     for side_index in 0..2 {
         let side: f64 = if side_index == 0 { -1.0 } else { 1.0 }
-        let first = base + side_index*GROUND_LANES
         let inner = ground_split(hole,line.z,side)
         let a = if side < 0.0 { 8.52 } else { bound(line.a,6.98,17.0) }
         let b = if side < 0.0 { 18.5 } else { bound(mix(line.b,a+9.0,coast),a+1.8,28.0) }
@@ -271,38 +287,176 @@ priv fn ground_ring(mut knots: [GroundKnot], base: u64, line: TrailLine, hole: G
             let x = ground_lane(i,side,inner,a,b)
             let p = if x.abs() > edge.abs() { ground_distant(line,x,shore) }
                 else { map_at(line,x) }
-            knots[first+i] = GroundKnot { x, p }
+            knots.push(GroundKnot { x, p })
         }
     }
 }
 
-/// Reuse three adjacent rows to compute normals in the cell interior.
-/// A fixed stencil at the two shared boundaries prevents lighting seams
-/// even if the neighboring cell was built at a different detail level.
-pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
-                     start_z: f64, near: bool) {
+// A cell lends its exact projected vertices to every scatter pass. The
+// streamer drops these temporary rows when the last mesh has been uploaded.
+pub struct TerrainPatch {
+    priv lines: Vec<TrailLine>
+    priv knots: Vec<GroundKnot>
+    priv hole: GroundMouth
+}
+
+priv fn ground_patch(m: TrailMap, start_z: f64, near: bool) -> TerrainPatch {
     let hole = ground_mouth(m,start_z)
     let rows = ground_rows(hole,start_z,near)
+    let lines = Vec.with_capacity<TrailLine>(rows.len())
+    let knots = Vec.with_capacity<GroundKnot>(rows.len()*2*GROUND_LANES)
+    for z in rows {
+        let line = map_line(m,z)
+        ground_ring(mut knots,line,hole)
+        lines.push(move line)
+    }
+    TerrainPatch { lines:move lines, knots:move knots, hole }
+}
+
+@derive(Copy)
+priv struct GroundSpan {
+    lo: u64
+    t: f64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ground_span(patch: TerrainPatch, z: f64) -> GroundSpan {
+    let lo: u64 = 0
+    let hi = patch.lines.len()-1
+    while hi-lo>1 {
+        let mid = (lo+hi)/2
+        if patch.lines[mid].z<z { lo=mid } else { hi=mid }
+    }
+    let dz = patch.lines[hi].z-patch.lines[lo].z
+    GroundSpan { lo, t:bound((z-patch.lines[lo].z)/std.f64.max(0.0000001,dz),0.0,1.0) }
+}
+
+// ground_face connects the right corner of the earlier row to the left
+// corner of the later one. Work on that diagonal in route coordinates,
+// then apply the same three barycentric weights to world X, Y and Z.
+priv fn ground_triangle(a: GroundKnot, b: GroundKnot, c: GroundKnot, d: GroundKnot,
+                        x: f64, t: f64) -> Point {
+    let edge = mix(b.x,c.x,t)
+    let p = lerp3(b.p,c.p,t)
+    if x < edge {
+        let weight = bound((edge-x)/std.f64.max(0.0000001,b.x-a.x),0.0,1.0-t)
+        return plus(p,times(minus(a.p,b.p),weight))
+    }
+    let weight = bound((x-edge)/std.f64.max(0.0000001,d.x-c.x),0.0,t)
+    plus(p,times(minus(d.p,c.p),weight))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ground_pin(patch: TerrainPatch, row: GroundSpan, x: f64) -> Point {
+    let start = row.lo*2*GROUND_LANES
+    let center = if patch.hole.radius>0.0 {
+        let next = start+2*GROUND_LANES
+        let lo = patch.knots[start].x+patch.knots[start+GROUND_LANES].x
+        let hi = patch.knots[next].x+patch.knots[next+GROUND_LANES].x
+        0.5*mix(lo,hi,row.t)
+    } else { 0.0 }
+    let west = x<center
+    let first = start + (if west { 0 } else { GROUND_LANES })
+    let next = first+2*GROUND_LANES
+    let l: u64 = 0
+    let r = GROUND_LANES-1
+    while r-l>1 {
+        let k = (l+r)/2
+        let cut = mix(patch.knots[first+k].x,patch.knots[next+k].x,row.t)
+        if (west && cut>x) || (!west && cut<x) { l=k } else { r=k }
+    }
+    let a = if west { r } else { l }
+    let b = if west { l } else { r }
+    ground_triangle(patch.knots[first+a],patch.knots[first+b],
+                    patch.knots[next+a],patch.knots[next+b],x,row.t)
+}
+
+// A tracked ball can be queried before the cell is resident. Reconstruct
+// just its near tread quad. The hollow and its recentering apron use the
+// continuous collision surface so the entrance still meets the dive path.
+@budget(max_heap_allocs: 0)
+priv fn ground_contact(m: TrailMap, z: f64, x: f64) -> Point {
+    let distance = x.abs()
+    if distance>6.4 { return map_point(m,z,x) }
+    let start = (z/16.0).floor()*16.0
+    let h = ground_mouth(m,start)
+    let gap = (z-h.z).abs()-h.reach
+    if h.radius>0.0 && gap<=2.8 { return map_point(m,z,x) }
+    let i: u64 = 1
+    while i<GROUND_TREAD && GROUND_INNER[i]<distance { i+=1 }
+    let left = if x<0.0 { -GROUND_INNER[i] } else { GROUND_INNER[i-1] }
+    let right = if x<0.0 { -GROUND_INNER[i-1] } else { GROUND_INNER[i] }
+    let base = ((z-start)*1.25).floor()
+    let lo = map_line(m,start+16.0*base/20.0)
+    let hi = map_line(m,start+16.0*(base+1.0)/20.0)
+    let t = bound((z-lo.z)/(hi.z-lo.z),0.0,1.0)
+    let foot = ground_triangle(
+        GroundKnot { x:left,p:map_at(lo,left) },GroundKnot { x:right,p:map_at(lo,right) },
+        GroundKnot { x:left,p:map_at(hi,left) },GroundKnot { x:right,p:map_at(hi,right) },x,t)
+    if h.radius>0.0 && gap<3.8 {
+        return lerp3(map_point(m,z,x),foot,smooth(2.8,3.8,gap))
+    }
+    foot
+}
+
+// Use a single paint profile per physical side. A hollow can move the
+// dividing lane several metres off centre onto the opposite shoulder.
+@derive(Copy)
+priv struct GroundMargin {
+    edge: f64
+    width: f64
+}
+
+priv fn ground_margin(paint: GroundPigment, z: f64, side: f64) -> GroundMargin {
+    let drift = 0.61*(z*0.131+side*2.7).sin()+0.29*(z*0.41-side*3.1).sin()
+    let width = bound(paint.width+drift+0.68*(trail_habitat(z,side)-0.5),1.15,4.0)
+    GroundMargin { edge:verge(z,side), width }
+}
+
+/// A fixed stencil at the two shared boundaries prevents lighting seams
+/// even if the neighboring cell was built at a different detail level.
+pub fn native_ground_mesh(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
+                          start_z: f64, near: bool) -> TerrainPatch {
+    let patch = ground_patch(m,start_z,near)
+    ground_emit(mut surface,mut bank,m,start_z,patch.lines,patch.knots,patch.hole)
+    move patch
+}
+
+pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
+                     start_z: f64, near: bool) {
+    let _ = native_ground_mesh(mut surface,mut bank,m,start_z,near)
+}
+
+// Adjacent cells share an endpoint, including all additional mouth
+// subdivisions. On opaque WebGL ground one byte carries the second
+// material weight. Fixed-function colours keep their original opacity.
+priv fn ground_mix(line: TrailLine, first: i32, last: i32) -> f64 {
+    if first==last { return 1.0 }
+    if line.left==last { return 1.0 }
+    if line.right==last { return line.t }
+    0.0
+}
+
+priv fn ground_emit(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
+                    start_z: f64, lines: [TrailLine], knots: [GroundKnot], hole: GroundMouth) {
     let empty = GroundVertex { p: pt(0.0,0.0,0.0), n: pt(0.0,1.0,0.0), color: 0, u: 0.0, v: 0.0 }
     let prev: [GroundVertex; 74] = [empty; 74]
-    let knots: [GroundKnot; 222] = [GroundKnot {x: 0.0, p: empty.p}; 222]
+    let first = lines[0].left
+    let last = lines[lines.len()-1].right
     let origin = (start_z/1536.0).floor()*1536.0
     let start_low = map_line(m,start_z-0.27)
     let start_high = map_line(m,start_z+0.27)
     let end_low = map_line(m,start_z+16.0-0.27)
     let end_high = map_line(m,start_z+16.0+0.27)
-    let line = map_line(m,start_z)
-    ground_ring(mut knots,0,line,hole)
-    for row_index in 0..rows.len() {
-        let z = rows[row_index]
-        let back = ((row_index+2)%3)*74
-        let here = (row_index%3)*74
-        let next = ((row_index+1)%3)*74
-        let ahead = map_line(m,rows[if row_index+1 < rows.len() { row_index+1 } else { row_index }])
-        if row_index+1 < rows.len() {
-            ground_ring(mut knots,next,ahead,hole)
-        }
+    let row_index: u64 = 0
+    for line in lines {
+        let z = line.z
+        let here = row_index*2*GROUND_LANES
+        let next = here+2*GROUND_LANES
         let paint = ground_pigment(line)
+        let coverage = if DEVICE_HAZE != 0 { ground_mix(line,first,last) } else { 1.0 }
+        let west = ground_margin(paint,z,-1.0)
+        let east = ground_margin(paint,z,1.0)
         let grain = (0.19+0.09*paint.timber)*(z*0.19).sin()+
                     (0.12+0.05*paint.timber)*(z*0.39+0.73).sin()
         // Eight metres down the trail, so the 1536 m origin rebase is
@@ -311,9 +465,6 @@ pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
         for side_index in 0..2 {
             let side: f64 = if side_index == 0 { -1.0 } else { 1.0 }
             let base_index = side_index*GROUND_LANES
-            let edge = verge(z,side)
-            let drift = 0.61*(z*0.131+side*2.7).sin()+0.29*(z*0.41-side*3.1).sin()
-            let width = bound(paint.width+drift+0.68*(trail_habitat(z,side)-0.5),1.15,4.0)
             let old = empty
             let current = empty
             for i in 0..GROUND_LANES {
@@ -329,13 +480,15 @@ pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
                 }
                 let along = if row_index==0 {
                     minus(ground_sample(start_high,x),ground_sample(start_low,x))
-                } else if row_index+1==rows.len() {
+                } else if row_index+1==lines.len() {
                     minus(ground_sample(end_high,x),ground_sample(end_low,x))
                 } else {
-                    minus(knots[next+k].p,knots[back+k].p)
+                    minus(knots[next+k].p,knots[here-2*GROUND_LANES+k].p)
                 }
                 let n = unit3(cross3(along,across))
-                let vertex = ground_vertex(line,paint,hole,p,n,x,edge,width,grain,down)
+                let margin = if x<0.0 { west } else { east }
+                let vertex = ground_vertex(line,paint,hole,p,n,x,margin.edge,margin.width,grain,down)
+                vertex.coverage = coverage
                 let before = prev[k]
                 if row_index > 0 && i > 0 {
                     if i <= GROUND_TREAD {
@@ -351,7 +504,7 @@ pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
                 prev[k] = vertex
             }
         }
-        line = ahead
+        row_index+=1
     }
 }
 
@@ -411,19 +564,28 @@ priv fn ground_wave_put(mut surface: Vec<f32>, a: GroundWave) {
 
 /// Render this stream after the terrain with translucent depth testing.
 pub fn native_water(mut surface: Vec<f32>, m: TrailMap, start_z: f64, near: bool) {
+    let rows = ground_rows(ground_mouth(m,start_z),start_z,near)
+    let lines = Vec.with_capacity<TrailLine>(rows.len())
+    for z in rows { lines.push(map_line(m,z)) }
+    ground_stream(mut surface,lines)
+}
+
+pub fn native_water_on(mut surface: Vec<f32>, patch: TerrainPatch) {
+    ground_stream(mut surface,patch.lines)
+}
+
+priv fn ground_stream(mut surface: Vec<f32>, lines: [TrailLine]) {
     // At most one seam occurs within a cell. Keep even fully faded rows
     // on either side of that seam so the next row always has a real edge.
-    let first = ground_pigment(map_line(m,start_z))
-    let last = ground_pigment(map_line(m,start_z+16.0))
+    let first = ground_pigment(lines[0])
+    let last = ground_pigment(lines[lines.len()-1])
     if first.water+last.water <= 0.0 { return }
     let ocean = first.coast+last.coast > 0.0
     let left = first.west+last.west > 0.0
     let empty = GroundWave { p: pt(0.0,0.0,0.0), n: pt(0.0,1.0,0.0), color: 0, alpha: 0.0 }
     let prev: [GroundWave; 34] = [empty; 34]
-    let steps: u64 = if near { 20 } else { 4 }
-    for j in 0..=steps {
-        let z = start_z+16.0*j.to_f64()/steps.to_f64()
-        let line = map_line(m,z)
+    let j: u64 = 0
+    for line in lines {
         let paint = ground_pigment(line)
         for side in 0..2 {
             let west = side == 1
@@ -449,6 +611,30 @@ pub fn native_water(mut surface: Vec<f32>, m: TrailMap, start_z: f64, near: bool
                 prev[k] = vertex
             }
         }
+        j+=1
+    }
+}
+
+test "native ground shares material weight across the six seam cells of every biome" {
+    let plan: [f64;19] = [0.0;19]
+    plan[1] = 17.0
+    for i in 0..17 { plan[2+i]=i.to_f64() }
+    let m = make_map(137,0,3,false,100000.0,0.0,plan)
+    for i in 0..17 {
+        let start = (i+1).to_f64()*MAP_SPAN-48.0
+        let last = (i.to_i32()+1)%17
+        let prior = 0.0
+        for j in 0..6 {
+            let z = start+j.to_f64()*16.0
+            let a = map_line(m,z)
+            let b = map_line(m,z+16.0)
+            assert a.left == i.to_i32() && b.right == last
+            assert ground_mix(a,a.left,b.right) == prior
+            let k = ground_mix(b,a.left,b.right)
+            assert k > prior && k<=1.0
+            prior=k
+        }
+        assert prior == 1.0
     }
 }
 
@@ -489,5 +675,40 @@ test "native ground shares the exact bank and tread seams through the Redwood dr
             assert bank_a[a+12+j] == bank_b[k+j]
             assert bank_a[a+60+j] == bank_b[k+24+j]
         }
+    }
+}
+
+test "native ground pins the rider and both banks to the displayed triangles" {
+    let plan: [f64;19] = [0.0;19]
+    plan[1] = 1.0
+    plan[2] = 3.0
+    let m = make_map(137,0,3,false,10000.0,0.0,plan)
+    let tread: Vec<f32> = []
+    let bank: Vec<f32> = []
+    let patch = native_ground_mesh(mut tread,mut bank,m,272.0,true)
+    assert patch.lines.len()==21 && patch.hole.radius==0.0
+    let row: u64 = 9
+    let z = mix(patch.lines[row].z,patch.lines[row+1].z,1.0/3.0)
+    let sample = ground_span(patch,z)
+    for side in 0..2 {
+        let a = (2*row+side)*GROUND_LANES
+        let b = a+2*GROUND_LANES
+        for lane in 12..26 {
+            let f = a+lane
+            let g = b+lane
+            let x = (patch.knots[f].x+patch.knots[f+1].x+
+                patch.knots[if side==0 { g+1 } else { g }].x)/3.0
+            let p = ground_pin(patch,sample,x)
+            let k = ((2*row+side)*24+lane-12)*72+9
+            let coords: [f64;3] = [p.x,p.y,p.z]
+            for j in 0..3 {
+                let center = (bank[k+j].to_f64()+bank[k+j+12].to_f64()+bank[k+j+24].to_f64())/3.0
+                assert (coords[j]-center).abs()<0.00005
+            }
+        }
+        let x: f64 = if side==0 { -2.57 } else { 2.57 }
+        let p = ground_pin(patch,sample,x)
+        let q = ground_contact(m,z,x)
+        assert (p.y-q.y).abs()<0.0000001 && (p.x-q.x).abs()<0.0000001 && (p.z-q.z).abs()<0.0000001
     }
 }

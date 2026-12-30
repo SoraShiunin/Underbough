@@ -49,10 +49,12 @@ async function start() {
     if (!ptr) throw new Error('Unable to allocate browser input');
     let used = 0, last = 0, request = 0, active = true;
     let started = false, unlocked = false, focused = !document.hidden;
+    let inputScale = 256;
     function resize() {
         const w = Math.max(1,canvas.clientWidth), h = Math.max(1,canvas.clientHeight);
         const ratio = Math.min(devicePixelRatio || 1,Math.sqrt((coarse.matches ? 1440000 : 2880000)/(w*h)),4096/Math.max(w,h));
         const width = Math.max(1,Math.round(w*ratio)), height = Math.max(1,Math.round(h*ratio));
+        inputScale = Math.round(width / w * 256);
         if (width !== canvas.width) canvas.width = width;
         if (height !== canvas.height) canvas.height = height;
     }
@@ -76,7 +78,7 @@ async function start() {
     function present(now) {
         if (!active) return;
         try {
-            const flags = (focused ? 1 : 0) | (document.hidden ? 2 : 0) | (coarse.matches ? 4 : 0);
+            const flags = (focused ? 1 : 0) | (document.hidden ? 2 : 0) | (coarse.matches ? 4 : 0) | (inputScale<<8);
             const dt = last ? (now-last)/1000 : 0;
             last = now;
             if (used) new Float64Array(memory().buffer,ptr,used).set(events.subarray(0,used));
@@ -152,6 +154,7 @@ async function start() {
     }
     for (const [i,name] of ['pointerdown','pointermove','pointerup','pointercancel'].entries())
         canvas.addEventListener(name,e=>pointer(e,i+3),{passive:false});
+    canvas.addEventListener('lostpointercapture',event=>push(6,event.pointerId));
     canvas.addEventListener('wheel',event=>{
         event.preventDefault();
         const scale = event.deltaMode===1 ? 3 : event.deltaMode===2 ? 1 : 100;

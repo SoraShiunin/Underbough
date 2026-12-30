@@ -23,7 +23,13 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 
 ## Editing rules
 
-A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. A descending rider starts preparing the next trail inside the hollow.
+A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. Keep the original contact equations for recorded rides. Use `ground_pin` and `ground_contact` to align visible objects with the triangles between samples.
+
+### Streaming and descents
+
+`stream_advance` builds ground, groves, undergrowth and obstacles in phases. Only replace an old cell with a complete one. Use the independent caster range in `corridor.blood` even if an object is outside the camera. Browser uploads validate handle and size without a blocking GPU error query per batch.
+
+The upper trail stays visible while `stream_landing` warms a second ring. Keep the entrance camera and aspect ratio through the rim. Once `passage_below` clears the lens, swap rings and rebase eye, aim and ball together. Keep the tunnel walls in the original coordinates and retire the upper ring gradually. Change the descent in `passage.blood` and its integration in `stage.blood`.
 
 Keep portrait and landscape hit zones in the shared menu layout. The Android directory supplies EGL/GLES, input, sound, image loading, font coverage, save import and socket bindings. Check the corresponding bindings on all three platforms when changing a shared signature.
 
@@ -37,11 +43,19 @@ Keep live paint on the turntable until Equip ball. The outer Cancel restores the
 
 Tune ground patterns in `surface_pixels.blood`, the bark and foliage atlas in `bark.blood`, and the four repeating stone families, water ripples and trail response in `relief.blood`. Keep the integer offset of 512 in the U coordinate of stone and passage vertices. This selects relief for mapped surfaces within mixed scenery batches without shifting the repeating tile. The reef horizon samples the same limestone used by the seabed.
 
-The native adapter uses filtered colour tiles. The browser packer selects `web/device_material.blood` to derive a two-channel slope texture on upload, bake a shared light field and pass the current sky to WebGL. Use `stage.blood` to tune material response and `panorama.blood` to tune ridges and their depth overlap. The same extinction distance controls far colour submissions and the end of the fade. Shadows keep their own range. Fit both directional shadow maps in `web/device_material.blood` and keep leaf motion and alpha coverage identical in the depth and colour passes of `web/driver.js`. Native builds and browsers without a usable depth target use projected shadows. Preserve tile seams and placement seeds across detail levels.
+The native adapter uses filtered colour tiles. The browser packer selects `web/device_material.blood` to derive a two-channel slope texture on upload, bake a shared light field and pass the current sky to WebGL. Use `stage.blood` to tune material response and `panorama.blood` to tune ridges and their depth overlap. The same extinction distance controls far colour submissions and the end of the fade. Shadows keep their own range. Fit both directional shadow maps in `web/device_material.blood` and keep leaf motion and alpha coverage identical in the depth and colour passes of `web/driver.js`. Native builds and browsers without a usable depth target use projected shadows. The browser evaluates a single sphere shadow on the same receivers as the sun maps. Keep the projected marble disabled whenever those maps are active.
+
+Use `road_field` for the shared transition between biomes. The incoming material weight travels in opaque terrain vertex alpha on WebGL. Use `device_neighbor` only for visible overlapping cells and clear it before other draws. Keep texture phases, normals and ground positions identical at shared edges. Split stone and tread texture preparation across rows using `stone_step` and `material_step`.
 
 Use `garden.blood` for the five illustrated foliage sheets, root placement and tip flex. Keep `garden_atlas` aligned between the two material adapters and include any new sheets in both packers. The native renderer resamples into a shared atlas. WebGL uploads each original straight to the texture. Fine foliage and the hollow redwood arch share the existing streamed cells.
 
 The browser material probe carries the sky colour, moisture, canopy light and current. Salt brine reflects the mountain strip with a direction lookup. Wet tracks use the same sky while they drain. Solar direction and event intensity are computed in Blood. Keep the probe width in `web/device_material.blood` and the WebGL uniform upload in sync.
+
+### Controls and atmosphere
+
+Keep `menu_dispatch` release checks in sync with `web/window.blood` and the native windows. The touch stick uses a circular dead zone and backing pixels per CSS pixel from the high bits of the browser input flags. Steering cannot reveal an invisible button. A second thumb can tap a visible pause button. Keep announcements opt-in and match the HUD opacity.
+
+Use `air_lens` to protect the camera, including the extent of each effect and Freecam zoom. Retain the gap above water and rendered banks. The sound stage shuffles bird calls, suppresses repeated contacts and decodes recordings as needed.
 
 ### Browser
 

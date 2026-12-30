@@ -4,21 +4,42 @@ export function createSound(getMemory, loadAssets) {
     const text = new TextDecoder();
     const streams = new Map();
     const sources = new Set();
+    const spareBuffers = [];
     let context = null, deadline = 0, serial = 0;
+    let reserve = 0, reduceAt = 0;
     let assets = new Map(), loading = null, disposed = false;
+    let settled = false, failures = 0, retryAt = 0, requestedAt = 0;
+
+    // Transport failures are recoverable. Leaving retry scheduling inside
+    // ready() keeps muted or suspended tabs from downloading the bank.
+    function reconnect() {
+        if (!loading && !settled) retryAt = 0;
+    }
 
     // The bank is optional. Playback can begin while it is still in flight.
     function prepare() {
-        if (!loading && !disposed) {
+        if (!loading && !disposed && !settled && performance.now() >= retryAt) {
+            requestedAt = performance.now();
             loading = Promise.resolve().then(loadAssets).then(bank => {
-                if (!disposed && bank instanceof Map) assets = bank;
-            }).catch(error => console.warn("Audio bank unavailable", error));
+                if (disposed) return;
+                if (!(bank instanceof Map)) throw new Error("Missing audio bank");
+                assets = bank;
+                settled = true;
+                globalThis.removeEventListener?.("online", reconnect);
+            }).catch(error => {
+                if (disposed) return;
+                // One timed retry, then wait for reconnect or a user gesture.
+                retryAt = ++failures === 1 ? performance.now() + 2500 : Infinity;
+                globalThis.addEventListener?.("online", reconnect, {once:true});
+                console.warn("Audio bank unavailable", error);
+            }).finally(() => { loading = null; });
         }
         return loading;
     }
 
     function unlock() {
         if (disposed) return;
+        if (retryAt === Infinity && performance.now() - requestedAt >= 15000) reconnect();
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!Audio) return;
         if (!context) {
@@ -34,6 +55,7 @@ export function createSound(getMemory, loadAssets) {
 
     function flush() {
         deadline = 0;
+        reserve = 0;
         for (const source of sources) {
             source.onended = null;
             source.stop();
@@ -49,8 +71,10 @@ export function createSound(getMemory, loadAssets) {
 
     function dispose() {
         disposed = true;
+        globalThis.removeEventListener?.("online", reconnect);
         flush();
         streams.clear();
+        spareBuffers.length = 0;
         assets = new Map();
         context?.close().catch(() => {});
         context = null;
@@ -65,8 +89,9 @@ export function createSound(getMemory, loadAssets) {
         ub_audio_ready() {
             if (context?.state !== "running") return 0;
             // The Blood mixer only requests output when sound is enabled.
+            if (settled) return assets.size ? 2 : 1;
             if (!loading) prepare();
-            return assets.size ? 2 : 1;
+            return loading && !failures && performance.now() - requestedAt < 5000 ? 3 : 1;
         },
         ub_audio_size(p, n) { return lookup(p, n)?.byteLength || 0; },
         ub_audio_copy(p, n, dst, size) {
@@ -99,8 +124,9 @@ export function createSound(getMemory, loadAssets) {
             const right = data.numberOfChannels > 1 ? data.getChannelData(1) : left;
             const out = new Int16Array(getMemory().buffer, dst >>> 0, frames * 2);
             for (let i = 0; i < frames; ++i) {
-                out[i * 2] = pcm(left[slot.cursor + i]);
-                out[i * 2 + 1] = pcm(right[slot.cursor + i]);
+                const sample = pcm(left[slot.cursor + i]);
+                out[i * 2] = sample;
+                out[i * 2 + 1] = left === right ? sample : pcm(right[slot.cursor + i]);
             }
             slot.cursor += frames;
             return frames;
@@ -108,14 +134,26 @@ export function createSound(getMemory, loadAssets) {
         ub_audio_release(id) { streams.delete(id); },
         ub_audio_needed(pages, frames, hz) {
             if (context?.state !== "running") return 0;
-            const queued = Math.max(0, deadline - context.currentTime);
-            return Math.max(0, pages - Math.floor(queued * hz / frames));
+            const now = context.currentTime;
+            // After a late frame keep 50 ms more PCM queued. Let this drain
+            // one page at a time once the frame cadence has recovered.
+            if (deadline && now >= deadline) {
+                reserve = 2;
+                reduceAt = now + 3;
+            } else if (reserve && now >= reduceAt) {
+                --reserve;
+                reduceAt = now + 1;
+            }
+            const queued = Math.max(0, deadline - now);
+            return Math.max(0, pages + reserve - Math.floor(queued * hz / frames));
         },
         ub_audio_write(p, size, hz) {
             if (context?.state !== "running" || size <= 0 || size % 4) return;
             const frames = size / 4;
             const input = new DataView(getMemory().buffer, p >>> 0, size);
-            const buffer = context.createBuffer(2, frames, hz);
+            const spare = spareBuffers.pop();
+            const buffer = spare && spare.length === frames && spare.sampleRate === hz
+                ? spare : context.createBuffer(2, frames, hz);
             const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
             for (let i = 0; i < frames; ++i) {
                 left[i] = input.getInt16(i * 4, true) / 32768;
@@ -128,6 +166,7 @@ export function createSound(getMemory, loadAssets) {
             source.onended = () => {
                 sources.delete(source);
                 source.disconnect();
+                if (!disposed && spareBuffers.length < 8) spareBuffers.push(buffer);
             };
             // After a stall, restart at the current device time. Never spend
             // the next frame synthesizing an unbounded backlog of old pages.
