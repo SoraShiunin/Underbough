@@ -51,7 +51,12 @@ priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u3
             (0.57+0.68*t*t+pick(mut s,0.0,0.17))*(if close { 0.94 } else { 1.0 })
         } else if heavy { 0.69+0.71*t } else { 0.74+0.66*t }
         let w = scale*(if id==0 { 2.89 } else if id==8 || !heavy { 0.92 } else { 1.79 })
-        let radius = if map_reserved(m,z) { pick(mut s,18.0,33.5) }
+        // Keep the root and crown of a saguaro on the open apron. Beyond
+        // it, the massive, overhanging sandstone shelves bury the stem.
+        let desert = id==6 || id==15
+        if desert && map_reserved(m,z) { continue }
+        let radius = if desert { pick(mut s,6.42,8.07) }
+            else if map_reserved(m,z) { pick(mut s,18.0,33.5) }
             else if close && id==0 { 5.86+scale*3.58+pick(mut s,0.0,3.54) }
             else if close { pick(mut s,7.27,11.86) }
             else if k < 4 { pick(mut s,11.82,21.56) }
@@ -126,6 +131,255 @@ priv fn habitat_talus(mut stones: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: 
     }
 }
 
+// Understory material pairs. The lower colour stays in the occluded heart
+// of the plant, while exposed tips pick up the lighter local pigment.
+priv const FRINGE_LEAF: [u32;17] = [
+    0x285c32,0x186539,0x627925,0x515f2f,0x883b20,0x285333,0x546a51,0x364e53,0x345c27,
+    0x594336,0x2a545d,0x1e6046,0x315e4b,0x116360,0x8c6b36,0x526755,0x806869
+]
+priv const FRINGE_TIP: [u32;17] = [
+    0xb0cb4c,0x92c83c,0xd4c955,0xacc058,0xf5a437,0xb7bd54,0xcac482,0xbcd9dc,0xa7cd49,
+    0xc98e69,0x81daca,0x91c76b,0x86b887,0x92d485,0xecc778,0xdaba74,0xffdbac
+]
+priv const FRINGE_BLOOM: [u32;17] = [
+    0xf3edbb,0xffd49f,0xfff3d9,0xc597ff,0xd64420,0xb7743e,0xff813e,0xce4346,0xf9df9e,
+    0xf290c6,0xe79bfe,0xffc99c,0xb494ff,0xefaf73,0xecce89,0xffac3c,0xffc9b8
+]
+priv const FRINGE_TURN: f64 = 2.399963229728653
+
+priv fn fringe_at(p: Point, dir: Point, d: f64, h: f64) -> Point {
+    pt(p.x+dir.x*d,p.y+h,p.z+dir.z*d)
+}
+
+// A paired leaflet or flower petal. The central seam and upturned
+// edges share an origin so no leaflet separates from its stem.
+priv fn fringe_wing(mut v: Vec<f32>, a: Point, b: Point, axis: Point,
+                    width: f64, hue: u32) {
+    let c = lerp3(a,b,0.54)
+    let l = fringe_at(c,axis,-width,width*0.27)
+    let r = fringe_at(c,axis,width,width*0.49)
+    let n = pt(0.0,1.0,0.0)
+    let nl = pt(axis.x*0.48,0.88,axis.z*0.48)
+    let nr = pt(-axis.x*0.48,0.88,-axis.z*0.48)
+    let foot = tint(hue,0.66)
+    let tip = tint(hue,1.18)
+    vert(mut v,a,n,foot,1.0,0.5,0.0)
+    vert(mut v,l,nl,hue,1.0,0.0,0.54)
+    vert(mut v,b,n,tip,1.0,0.5,1.0)
+    vert(mut v,a,n,foot,1.0,0.5,0.0)
+    vert(mut v,b,n,tip,1.0,0.5,1.0)
+    vert(mut v,r,nr,tint(hue,0.92),1.0,1.0,0.54)
+}
+
+priv fn fringe_fern(mut v: Vec<f32>, p: Point, h: f64, span: f64,
+                    theta: f64, dark: u32, light: u32) {
+    // Three unfurling fronds. Each carries five opposed pairs of pinnae
+    // rooted on its actual segmented midrib and one tapering terminal leaf.
+    for i in 0..3 {
+        let angle = theta + i.to_f64()*FRINGE_TURN
+        let dir = pt(angle.cos(),0.0,angle.sin())
+        let side = pt(-dir.z,0.0,dir.x)
+        let rise = h*(0.78+0.19*dir.z)
+        let reach = span*(0.74+0.17*dir.x)
+        let arch = 0.62+0.21*(angle*2.35).sin()
+        let start = p
+        for j in 0..3 {
+            let t = (j+1).to_f64()/3.0
+            let end = fringe_at(p,dir,reach*t*(0.3+0.7*t),rise*t*(1.0+arch*(1.0-1.6*t)))
+            let width = span*0.025*(1.2-0.65*t)
+            let stalk = blend_rgb(dark,light,t*0.81)
+            quad(mut v,fringe_at(start,side,-width,0.0),fringe_at(start,side,width,0.0),
+                fringe_at(end,side,width*0.71,0.0),fringe_at(end,side,-width*0.71,0.0),stalk)
+            let count: u64 = if j==0 { 1 } else { 2 }
+            for k in 0..count {
+                let fraction = if j==0 { 0.70 } else { 0.15+0.46*k.to_f64() }
+                let u = (j.to_f64()+fraction)/3.0
+                let base = lerp3(start,end,fraction)
+                let size = span*(0.135+0.17*(3.14*u).sin())*(1.0-0.28*u)
+                let lean = fringe_at(base,dir,reach*(0.1+0.085*u),rise*(0.16-0.18*u))
+                let rgb = blend_rgb(dark,light,0.10+0.69*u+0.07*dir.x)
+                fringe_wing(mut v,base,fringe_at(lean,side,size,size*0.17),dir,span*0.098,rgb)
+                fringe_wing(mut v,base,fringe_at(lean,side,-size,size*0.07),dir,span*0.090,tint(rgb,0.93))
+            }
+            start = end
+        }
+        let tip = fringe_at(start,dir,reach*0.16,rise*(0.09-0.22*arch))
+        fringe_wing(mut v,start,tip,side,span*0.055,blend_rgb(dark,light,0.75))
+    }
+}
+
+// One folded leaf. A curved midrib, slightly twisted margins and
+// separate normals on the blade catch the light as the trail turns.
+priv fn fringe_blade(mut v: Vec<f32>, p: Point, dir: Point, length: f64, height: f64,
+                     width: f64, arch: f64, dark: u32, tip: u32) {
+    let side = pt(-dir.z,0.0,dir.x)
+    let mid = fringe_at(p,dir,length*0.44,height*0.57+arch)
+    let end = fringe_at(p,dir,length,height)
+    let l = fringe_at(mid,side,-width,-width*0.44)
+    let r = fringe_at(mid,side,width,-width*0.13)
+    let n = unit3(pt(-dir.x*height,length+0.09,-dir.z*height))
+    let nl = unit3(minus(n,times(side,0.57)))
+    let nr = unit3(plus(n,times(side,0.43)))
+    let ne = unit3(pt(dir.x*arch,length*0.51+0.09,dir.z*arch))
+    let center = blend_rgb(dark,tip,0.56)
+    let shade = tint(dark,0.47)
+    let left = blend_rgb(dark,tip,0.31)
+    let right = blend_rgb(dark,tip,0.21)
+    vert(mut v,p,n,shade,1.0,0.5,0.0)
+    vert(mut v,l,nl,left,1.0,0.0,0.44)
+    vert(mut v,mid,n,center,1.0,0.5,0.44)
+    vert(mut v,p,n,shade,1.0,0.5,0.0)
+    vert(mut v,mid,n,center,1.0,0.5,0.44)
+    vert(mut v,r,nr,right,1.0,1.0,0.44)
+    vert(mut v,mid,n,center,1.0,0.5,0.44)
+    vert(mut v,l,nl,left,1.0,0.0,0.44)
+    vert(mut v,end,ne,tip,1.0,0.5,1.0)
+    vert(mut v,mid,n,center,1.0,0.5,0.44)
+    vert(mut v,end,ne,tip,1.0,0.5,1.0)
+    vert(mut v,r,nr,right,1.0,1.0,0.44)
+}
+
+priv fn fringe_flower(mut v: Vec<f32>, root: Point, head: Point, r: f64,
+                      angle: f64, stem: u32, petals: u32) {
+    limb(mut v,root,head,r*0.124,r*0.073,3,stem)
+    for k in 0..5 {
+        let a = angle+k.to_f64()*TAU/5.0
+        let dir = pt(a.cos(),0.0,a.sin())
+        let edge = fringe_at(head,dir,r,r*(0.29+dir.x*0.28))
+        fringe_wing(mut v,head,edge,pt(-dir.z,0.0,dir.x),r*0.38,petals)
+    }
+    limb(mut v,head,pt(head.x,head.y+r*0.31,head.z),r*0.37,0.0,5,0xefaa39)
+}
+
+priv fn fringe_rosette(mut v: Vec<f32>, p: Point, id: i32, h: f64, span: f64,
+                       angle: f64, dark: u32, light: u32, bloom: bool) {
+    let wet = id==5 || id==11
+    let dry = id==6 || id==14 || id==15
+    let cane = id==8
+    let n: u64 = if bloom { 11 } else { 15 }
+    for k in 0..n {
+        let a = angle+k.to_f64()*FRINGE_TURN
+        let dir = pt(a.cos(),0.0,a.sin())
+        let ring = k.to_f64()/n.to_f64()
+        let reach = span*(0.91-0.64*ring)*(0.86+dir.x*0.13)
+        let rise = h*(0.29+0.53*ring)*(0.91+dir.z*0.19)
+        let broad: f64 = if wet || id==14 { 0.051 } else if cane { 0.076 } else if dry { 0.116 } else { 0.156 }
+        let curl = h*(if dry { 0.037 } else if wet { 0.12 } else { 0.22-0.13*ring })
+        let tip = blend_rgb(dark,light,0.57+dir.x*0.15+ring*0.24)
+        fringe_blade(mut v,p,dir,reach,rise,broad*span,curl,dark,tip)
+    }
+    if !bloom { return }
+    for k in 0..2 {
+        let a = angle+FRINGE_TURN*k.to_f64()
+        let dir = pt(a.cos(),0.0,a.sin())
+        let head = fringe_at(p,dir,span*(0.19+0.12*k.to_f64()),h*(0.83+0.17*dir.x))
+        if id==5 {
+            // Bulrush ears end in a fine straw rachis.
+            let tuft = fringe_at(head,dir,span*0.04,h*0.17)
+            limb(mut v,p,head,span*0.029,span*0.019,3,dark)
+            limb(mut v,head,tuft,span*0.067,span*0.055,5,0x894834)
+            limb(mut v,tuft,fringe_at(tuft,dir,0.012*span,0.094*h),span*0.041,0.0,4,0xcfab61)
+        } else {
+            fringe_flower(mut v,p,head,span*0.174,a,dark,FRINGE_BLOOM[id.to_u64()])
+        }
+    }
+}
+
+// Small woody shoots anchor raised sprays of alternating leaves on the
+// maple and birch margins, or the flowering tips of coastal heather.
+priv fn fringe_sprig(mut v: Vec<f32>, p: Point, id: i32, h: f64, span: f64,
+                     angle: f64, dark: u32, light: u32) {
+    for k in 0..3 {
+        let a = angle+k.to_f64()*FRINGE_TURN
+        let dir = pt(a.cos(),0.0,a.sin())
+        let top = fringe_at(p,dir,span*(0.37+dir.z*0.17),h*(0.66+dir.x*0.25))
+        limb(mut v,p,top,0.038*span,0.009*span,3,0x735333)
+        for i in 0..6 {
+            let t = (i.to_f64()+2.0)/7.0
+            let side: f64 = if i%2==0 { -1.0 } else { 1.0 }
+            let start = lerp3(p,top,t)
+            let b = a+side*(1.13+0.27*dir.x-0.31*t)
+            let twig = pt(b.cos(),0.0,b.sin())
+            let length = span*(0.45-0.18*t)
+            let size = span*(0.138-0.061*t)
+            let leaf = blend_rgb(dark,light,0.27+t*0.55+0.13*side)
+            let hue = if id==9 && i>=3 { blend_rgb(leaf,0xe68cba,0.94) } else { leaf }
+            fringe_blade(mut v,start,twig,length,h*(0.03+0.24*t),size,h*0.082,dark,hue)
+        }
+    }
+}
+
+// Short weathered shelves of scree. The crown bevels share all edge
+// positions with the sloping aprons. Salt forms squarer, paler plates.
+priv fn fringe_scree(mut v: Vec<f32>, foot: Point, id: i32, seed: u32, scale: f64) {
+    let rng = decor(seed^0xa3f17ad1)
+    let frost = id==7 || id==16
+    let base: u32 = match id {
+        6 => 0xa66438, 7 => 0x889fad, 12 => 0x455356, 14 => 0xb0753f,
+        15 => 0xb4664b, 16 => 0xa6a7b3, _ => 0x68707a,
+    }
+    let top: u32 = if frost { 0xfffaff } else if id==6 || id>=14 { 0xffc577 }
+        else if id==12 { 0x8c9a7a } else { 0xa9a983 }
+    let angle = random(mut rng)*TAU
+    let sides: u64 = if id==16 { 4 } else { 5 }
+    for j in 0..3 {
+        let a = angle+FRINGE_TURN*j.to_f64()
+        let radius = scale*pick(mut rng,0.36,0.48)/(1.0+0.36*j.to_f64())
+        let height = radius*pick(mut rng,0.47,1.10)
+        let offset = if j==0 { 0.0 } else { radius*1.41 }
+        let center = fringe_at(foot,pt(a.cos(),0.0,a.sin()),offset,0.0)
+        let peak = pt(center.x,center.y+height,center.z)
+        let previous = center
+        let shoulder = center
+        let crown = center
+        for k in 0..=sides {
+            let t = a+TAU*(k%sides).to_f64()/sides.to_f64()
+            let face = pt(t.cos(),0.0,t.sin()*0.79)
+            let d = radius*(1.0+0.09*(t*2.0).sin())
+            let low = fringe_at(center,face,d,-0.17*scale-0.075)
+            let ledge = fringe_at(center,face,d*0.89,height*(0.41+0.092*face.z))
+            let cap = fringe_at(center,face,d*0.61,height*(0.89+0.09*face.x))
+            if k>0 {
+                let hue = blend_rgb(base,top,0.36+0.11*face.x)
+                quad(mut v,previous,shoulder,ledge,low,tint(base,0.81))
+                quad(mut v,shoulder,crown,cap,ledge,hue)
+                tri(mut v,crown,peak,cap,blend_rgb(hue,top,if frost { 0.89 } else { 0.31 }))
+            }
+            previous = low
+            shoulder = ledge
+            crown = cap
+        }
+    }
+}
+
+priv fn fringe_patch(mut v: Vec<f32>, ground: Point, id: i32, seed: u32,
+                     scale: f64, clear: f64) {
+    let rng = decor(seed^0x214da69b)
+    let angle = TAU*random(mut rng)
+    let choice = random(mut rng)
+    let green = tint(FRINGE_LEAF[id.to_u64()],pick(mut rng,0.84,1.17))
+    let light = tint(FRINGE_TIP[id.to_u64()],pick(mut rng,0.83,1.1))
+    let tall: [f64;17] = [1.32,1.46,0.95,0.91,0.92,1.58,0.94,0.55,1.14,1.17,0.86,1.42,0.84,1.36,1.12,1.05,0.41]
+    let h = scale*tall[id.to_u64()]*pick(mut rng,0.81,1.14)
+    // Keep tips clear of the 4.65 m steering limit even in the closest
+    // clusters. The roots penetrate the bank under the rendered foliage.
+    let span = std.f64.min(clear,scale*pick(mut rng,0.87,1.19))
+    let root = pt(ground.x,ground.y-0.064-0.055*scale,ground.z)
+    if (id==0 && choice<0.62) || (id==1 && choice<0.82) ||
+       (id==8 && choice<0.30) || (id==11 && choice<0.22) {
+        fringe_fern(mut v,root,h,span,angle,green,light)
+    } else if (id==4 && choice<0.68) || (id==2 && choice<0.35) || (id==9 && choice<0.61) {
+        fringe_sprig(mut v,root,id,h,span,angle,green,light)
+    } else if (id==10 && choice<0.59) || (id==13 && choice<0.65) {
+        native_plant(mut v,ground,id,seed,std.f64.min(scale*1.23,clear),true)
+    } else {
+        let bloom = if id==8 || id==4 || id==14 { false }
+                    else if id==3 || id==5 || id==9 { true }
+                    else if id==0 || id==1 { choice>0.88 } else { choice>0.42 }
+        fringe_rosette(mut v,root,id,h,span,angle,green,light,bloom)
+    }
+}
+
 priv fn habitat_edge(mut v: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32) {
     let base_count = HABITAT_FIELD[id.to_u64()]
     let rich = id==0 || id==1 || id==4 || id==8 || id==11
@@ -146,12 +400,15 @@ priv fn habitat_edge(mut v: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32) {
         let scale = if rich { (0.73+t*0.79)*pick(mut s,0.79,1.33) }
                     else { (0.43+t*0.57)*pick(mut s,0.61,1.32) }
 
-        if id==16 || (id>=13 && j%3==0) {
-            native_desert(mut v,p,id,s,scale*0.67,false)
+        let clear = x.abs()-5.03
+        if id==16 && j%2==1 {
+            fringe_scree(mut v,p,id,s,std.f64.min(clear,scale*1.25))
+        } else if id==16 || (id>=13 && j%3==0) {
+            native_desert(mut v,p,id,s,std.f64.min(clear*0.54,scale*0.67),false)
         } else if (id==3 || id==6 || id==7 || id==12) && j%3==0 {
-            native_rock(mut v,p,id,s,scale*0.078,false)
+            fringe_scree(mut v,p,id,s,std.f64.min(clear,scale*0.96))
         } else if id != 14 || j%2==1 {
-            native_plant(mut v,p,id,s,scale,true)
+            fringe_patch(mut v,p,id,s,scale,clear)
         }
     }
 }
@@ -173,4 +430,29 @@ pub fn native_habitat(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32) {
     habitat_talus(mut v,m,z,id,key,near)
     if detail==2 { habitat_edge(mut v,m,z,id,key) }
     habitat_sites(mut v,m,z,near)
+}
+
+test "verge plant and scree clumps stay rooted and within ninety triangles" {
+    let v = Vec.with_capacity<f32>(90*36)
+    let p = pt(0.0,0.0,0.0)
+    for i in 0..17 {
+        for j in 0..10 {
+            v.clear()
+            let seed = decor((i*10+j).to_u32())
+            if j==0 || i==16 { fringe_scree(mut v,p,i.to_i32(),seed,0.74) }
+            else { fringe_patch(mut v,p,i.to_i32(),seed,1.0,0.74) }
+            assert v.len()>0 && v.len()<=90*36 && v.len()%36==0
+            let low = 1.0
+            let high = -1.0
+            for k in 0..v.len()/12 {
+                let x = v[k*12+9].to_f64()
+                let y = v[k*12+10].to_f64()
+                let z = v[k*12+11].to_f64()
+                assert x.is_finite() && y.is_finite() && z.is_finite()
+                low = std.f64.min(low,y)
+                high = std.f64.max(high,y)
+            }
+            assert low<0.0 && high>0.0
+        }
+    }
 }

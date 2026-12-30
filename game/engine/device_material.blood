@@ -1,0 +1,16 @@
+/// The native fixed-function renderer consumes the same filtered RGB
+/// tiles. Its reflectance and gloss controls live on the material state.
+namespace underbough
+
+priv const DEVICE_HAZE: i32 = 0
+
+priv fn device_sight(_id: i32, fog: f64) -> f64 { fog*1.38+32.0 }
+
+// Desktop OpenGL and Android GLES use their own fixed-function light state.
+priv fn device_light_field() -> u32 { 0 }
+
+priv fn device_probe(_tex: u32, _field: u32, _id: i32, _eye: Point, _sky: SkyLight, _time: f64) {}
+
+priv fn device_material(side: i32, pixels: [u8], _response: [f32;8]) -> u32 needs { GLDevice } {
+    gl_upload(side,side,pixels,true)
+}

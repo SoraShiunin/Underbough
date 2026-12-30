@@ -522,7 +522,8 @@ priv fn gl_draw_buffer(handle: u32, shadow: bool, lit: bool, textured: bool) nee
 
 /// Flags apply to both streamed and cached draws. They may be combined.
 /// 1 unlit, 2 translucent, 4 cutout, 8 glaze, 16 no fog, 32 decal,
-/// 64 shadow receiver, 128 matte ceramic, 256 pearl ceramic.
+/// 64 shadow receiver, 128 matte ceramic, 256 pearl ceramic,
+/// 512 haze coverage with depth writes in programmable adapters.
 priv fn gl_draw_state(texture: u32, flags: i32) needs { GLDevice } {
     let lit = flags & 1 == 0
     let alpha = flags & 2 != 0
@@ -532,7 +533,7 @@ priv fn gl_draw_state(texture: u32, flags: i32) needs { GLDevice } {
     // Discard the empty parts of a foliage card before depth is written,
     // then blend the filtered leaf edge against whatever lies behind it.
     let cutout = flags & 4 != 0
-    gl_toggle(GL_BLEND,alpha || cutout)
+    gl_toggle(GL_BLEND,alpha || cutout || flags & 512 != 0)
     gl_toggle(GL_ALPHA_TEST,cutout)
     if cutout { GLDevice.alpha(GL_GREATER,0.42) }
     gl_toggle(GL_POLYGON_OFFSET_FILL,flags & 32 != 0)

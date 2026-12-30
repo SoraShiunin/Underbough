@@ -1,0 +1,114 @@
+/// Silicate, sediment, reef limestone and evaporite relief. The scale of
+/// the UV frame comes from each specimen. No noise runs in the draw loop.
+namespace underbough
+
+priv const ROCK_FAMILY: [u64;17] = [0,0,0,0,0,0,1,3,0,0,3,0,0,2,1,1,3]
+
+priv fn stone_colour(u: f64, v: f64, kind: u64, dust: f64) -> TextureTone {
+    let seed = 193+kind.to_u32()*77
+    let fold = texture_noise(u,v,4,5,seed)-0.5
+    let fleck = texture_noise(u,v,43,47,seed+8)-0.5
+    let grit = texture_noise(u,v,106,100,seed+9)-0.5
+    let rift = texture_noise(u,v,13,16,seed+1)-0.5
+    let warp = 0.083*fold + 0.033*rift + 0.006*fleck
+    let s = u + warp - 0.002*grit
+    let t = v + 0.8*warp + 0.007*fleck
+    let cloud = texture_noise(s,t,7,9,seed+13)
+    let boundary = texture_crust(s,t,if kind==2 { 10 } else { 5 },seed+16)
+    let pocket = 1.0-smooth(0.012,0.12,boundary)
+    let seam = 1.0-smooth(0.003,0.044,boundary)
+    let frost = smooth(0.64,0.89,cloud+fleck*0.35+grit*0.18)
+    let grain = 0.122*dust + 0.143*fleck + 0.108*grit
+    let wash = 0.84 + 0.18*fold + 0.098*rift + 0.136*(cloud-0.5)
+    let cleft = (0.25*pocket+0.29*seam)*smooth(0.25,0.70,cloud+0.38*fleck)
+    if kind == 1 {
+        // Cross-bedding and a dark recess beneath each resistant shelf.
+        let z = v+0.22*warp+0.003*fleck
+        let beds = texture_noise(u,z,5,29,seed+3)
+        let gritstone = texture_noise(u,z,13,112,seed+4)
+        let lens = (z*TAU*8.0+1.6*beds+0.58*rift).sin()
+        let lip = smooth(0.65,0.98,lens)
+        let drop = smooth(0.84,0.999,(z*TAU*8.0+1.6*beds+0.58*rift+0.47).sin())
+        let band = 0.13*lip-0.14*drop+0.22*(beds-0.5)+0.18*(gritstone-0.5)
+        let c = wash + 0.59*grain + band - cleft*0.42
+        return texture_rgb(c+0.055,c+0.016*lip,c-0.06*(1.0-beds))
+    }
+    if kind == 2 {
+        // Fluted limestone with little solution holes and mottled algae.
+        let pock = 1.0-smooth(0.04,0.26,fleck+0.5+grit*0.34)
+        let c = wash+grain+0.085*frost-0.18*pock-0.6*cleft
+        return texture_rgb(c-0.09*frost,c+0.046,c+0.06*frost)
+    }
+    if kind == 3 {
+        let c = 0.47+0.51*wash+0.63*grain+0.13*pocket+0.18*frost-0.10*seam
+        let blue = (1.0-cloud)*0.065
+        return texture_rgb(c-blue,c,c+blue)
+    }
+    // A mix of pale quartz grains, green-gold lichen islands and dark joints.
+    let quartz = 1.0-smooth(0.008,0.055,(rift-0.15+0.11*fleck+0.036*grit).abs())
+    let c = wash+grain-cleft+quartz*(0.08+0.19*cloud)
+    return texture_rgb(c+0.026*frost,c+0.088*frost,c-0.135*frost)
+}
+
+priv fn stone_pixels(kind: u64) -> Vec<u8> {
+    let p = Vec.filled<u8>(256*256*4,255)
+    for y in 0..256 {
+        let v = (0.5+y.to_f64())/256.0
+        for x in 0..256 {
+            let k = 4*(y*256+x)
+            let u = (0.5+x.to_f64())/256.0
+            let dust = texture_lattice(x.to_u32(),y.to_u32(),613)-0.5
+            let col = stone_colour(u,v,kind,dust)
+            p[k] = texture_byte(col.red)
+            p[k+1] = texture_byte(col.green)
+            p[k+2] = texture_byte(col.blue)
+        }
+    }
+    move p
+}
+
+/// Shallow broken ripples with short bright ridges at different headings.
+/// Shared by the stream, surf and puddle film, independent of lane depth.
+priv fn water_pixels() -> Vec<u8> {
+    let p = Vec.filled<u8>(128*128*4,255)
+    for y in 0..128 {
+        let v = (0.5+y.to_f64())/128.0
+        for x in 0..128 {
+            let u = (0.5+x.to_f64())/128.0
+            let k = 4*(y*128+x)
+            let drift = texture_noise(u,v,6,9,130)
+            let chop = texture_noise(u,v,22,17,37)
+            let wave = texture_noise(u+drift*0.018,v+drift*0.05,17,47,17)
+            let curl = (TAU*(v*7.0-u*2.0+drift*0.61+chop*0.13)).cos()
+            let crest = smooth(0.51,0.955,0.48*curl+0.66*wave)
+            let c = 0.816+0.132*wave+0.076*chop+0.033*curl
+            p[k] = texture_byte(c-0.045+0.135*crest)
+            p[k+1] = texture_byte(c+0.062*crest)
+            p[k+2] = texture_byte(c+0.062+0.037*crest)
+        }
+    }
+    move p
+}
+
+/// Texture response has two vectors. The first is height in metres, second
+/// octave scale, its contrast and sheen. The second is neutral brightness,
+/// UV tag for the fully textured islands, transmission (negative for
+/// flowing water) and glaze weight.
+priv fn tread_response(id: i32) -> [f32;8] {
+    if id == 0 { return [0.025,4.0,0.49,0.23,0.86,0.0,0.0,0.0] }
+    if id == 7 || id == 16 { return [0.022,3.0,0.22,0.42,0.88,0.0,0.0,0.0] }
+    if id == 5 || id == 11 { return [0.034,4.0,0.32,0.28,0.85,0.0,0.0,0.0] }
+    if id == 14 || id == 13 { return [0.021,5.0,0.28,0.12,0.86,0.0,0.0,0.0] }
+    if id == 3 || id == 6 || id == 12 || id == 15 { return [0.042,4.0,0.43,0.09,0.84,0.0,0.0,0.0] }
+    [0.033,4.0,0.39,0.08,0.85,0.0,0.0,0.0]
+}
+
+test "weathered stone is periodic across both axes" {
+    for k in 0..4 {
+        let c = stone_colour(0.25,0.75,k,0.41)
+        let d = stone_colour(1.25,-0.25,k,0.41)
+        assert (c.red-d.red).abs() < 0.00001
+        assert (c.green-d.green).abs() < 0.00001
+        assert (c.blue-d.blue).abs() < 0.00001
+    }
+}

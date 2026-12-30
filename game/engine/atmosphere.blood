@@ -120,6 +120,40 @@ priv fn air_azimuth(angle: f64, height: f64) -> Point {
     pt(angle.sin(), height, angle.cos())
 }
 
+// A broad colour gradient follows the key around the horizon. Both ends
+// go transparent so it blends into the clear sky and the terrain's fog.
+priv fn air_scatter(mut v: Vec<f32>, eye: Point, sky: SkyLight, water: bool) {
+    let rim = if water { blend_rgb(0x5cdad6,0x195678,sky.night) } else {
+        blend_rgb(0xff9f64,0xffefd0,smooth(0.10,0.68,sky.sun.y))
+    }
+    let light = if water { 0.23+0.32*sky.light } else {
+        (0.66-0.42*sky.sun.y)*(1.0-0.82*sky.night)*(1.0-0.68*sky.wet)
+    }
+    let center = if water { 0.19 } else { 0.077 }
+    let middle = eye
+    let high = eye
+    let low = eye
+    let last = 0.0
+    for k in 0..=48 {
+        let az = TAU*k.to_f64()/48.0
+        let n = air_azimuth(az,center)
+        let sunward = 0.5+0.5*(sky.sun.x*n.x+sky.sun.z*n.z)
+        let fraction = if water { 0.47+0.53*sunward } else { sunward*sunward }
+        let a = light*fraction
+        let p = plus(eye,times(n,294.0))
+        let peak = plus(p,pt(0.0,120.0,0.0))
+        let foot = minus(p,pt(0.0,if water { 112.0 } else { 67.0 },0.0))
+        if k>0 {
+            air_strip(mut v,middle,p,high,peak,rim,rim,last,a,0.0)
+            air_strip(mut v,middle,p,low,foot,rim,rim,last,a,0.0)
+        }
+        middle = p
+        high = peak
+        low = foot
+        last = a
+    }
+}
+
 priv fn air_sun(mut v: Vec<f32>, eye: Point, sky: SkyLight, underwater: bool) {
     let c = plus(eye,times(sky.sun,391.0))
     let lunar = smooth(0.28, 0.85, sky.night)
@@ -184,19 +218,25 @@ priv fn air_clouds(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u3
     let bright = blend_rgb(white,low,sky.wet*0.74)
     let desert = id == 14 || id == 15 || id == 6
     let wind = if desert || id == 9 || id == 12 { 0.0026 } else { 0.0013 }
-    let deck = if desert { 0.36 } else { 0.60 }
-    for _i in 0..13 {
-        let az = random(mut rng)*TAU + t*wind
-        let direction = air_azimuth(az,pick(mut rng,0.10,0.69))
+    let deck = if desert { 0.42 } else { 0.68 }
+    // Stratified directions keep some low cumulus visible even from the
+    // downward chase camera. The upper, slower deck is visible in Freecam.
+    for i in 0..14 {
+        let high = i%3==2
+        let az = (i.to_f64()+pick(mut rng,-0.36,0.36))*TAU/14.0+t*wind*(if high { 0.49 } else { 1.0 })
+        let level = if high { pick(mut rng,0.31,0.69) } else { pick(mut rng,0.089,0.18) }
+        let direction = air_azimuth(az,level)
         let r = pt(az.cos(),0.0,-az.sin())
         let rim = direction.x*sky.sun.x + direction.z*sky.sun.z
         let c = plus(eye,times(direction,315.0))
-        let width = pick(mut rng,45.0,137.0)
-        let height = pick(mut rng,6.0,23.0)
-        let depth = pick(mut rng,0.35,0.78)
+        let width = pick(mut rng,43.0,107.0)
+        let height = pick(mut rng,8.0,21.0)*(if desert { 0.63 } else { 1.0 })
+        let depth = pick(mut rng,0.48,0.86)
         let a = depth * mix(deck,0.92,sky.wet)
         let up = pt(0.0,height,0.0)
-        air_disc(mut v,c,times(r,width*1.14),times(up,0.80),low,a*0.82,0.0,12)
+        let underside = blend_rgb(low,sky.sky,0.23)
+        let lightward = sky.sun.x*r.x+sky.sun.z*r.z
+        air_disc(mut v,c,times(r,width*1.14),times(up,0.72),underside,a*0.84,0.0,12)
         for j in 0..5 {
             let f = j.to_f64() * 0.45 - 0.90
             let side = times(r,f*width)
@@ -205,7 +245,12 @@ priv fn air_clouds(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u3
             let e = times(r,width*pick(mut rng,0.31,0.57))
             let color = blend_rgb(bright,low,bound(0.33 - rim*0.27 + f*0.17,0.0,0.62))
             air_disc(mut v,p,e,times(up,h),color,a,0.0,10)
-            air_disc(mut v,plus(p,times(up,h*0.47)),times(e,0.79),times(up,h*0.51),bright,a*0.55,0.0,9)
+            let shoulder = plus(plus(p,times(up,h*0.47)),times(e,lightward*0.22))
+            air_disc(mut v,shoulder,times(e,0.76),times(up,h*0.55),bright,a*0.63,0.0,9)
+            if j>0 && j<4 {
+                let tuft = plus(plus(shoulder,times(e,0.39)),times(up,h*0.18))
+                air_disc(mut v,tuft,times(e,0.38),times(up,h*0.42),bright,a*0.67,0.0,8)
+            }
         }
     }
 }
@@ -259,7 +304,10 @@ priv fn air_crest(id: i32, az: f64, phase: f64) -> f64 {
         let coast = if id == 9 || id == 12 { 1.0-smooth(-0.15,0.45,az.sin()) } else { 1.0 }
         return 0.08*rough*coast
     }
-    if id == 13 { return 0.087*swell + 0.012*(az*11.0+phase).cos() }
+    if id == 13 {
+        let shelf = smooth(0.42,0.78,rough)
+        return 0.11+0.083*swell+0.064*shelf+detail*0.19+0.007*(az*51.0+phase).sin()
+    }
     rough*0.12 + detail*0.07
 }
 
@@ -273,10 +321,10 @@ priv fn air_ridges(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u3
     let phase = (seed%8192).to_f64()*0.00073 + az0
     let distance = if near { 187.0 } else { 288.0 }
     let water = id == 13
-    let depth = if water { 0.73 } else if near { 0.45 } else { 0.26 }
+    let depth = if water { 0.82 } else if near { 0.45 } else { 0.26 }
     let hue = blend_rgb(sky.horizon,tint(stone[air_index(id)],0.37 + 0.63*sky.light),depth)
-    let opacity = if water { 0.39 } else if near { 0.49 } else { 0.34 }
-    let count: u64 = if near { 144 } else { 196 }
+    let opacity = if water { if near { 0.57 } else { 0.34 } } else if near { 0.49 } else { 0.34 }
+    let count: u64 = if water { 256 } else if near { 144 } else { 196 }
     let da = TAU/count.to_f64()
     let cap = eye
     let slope = eye
@@ -290,7 +338,8 @@ priv fn air_ridges(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u3
         let level = crest-grade-(if near { 0.068 } else { 0.033 })
         let d = air_azimuth(az,level)
         let rim = plus(eye,times(d,distance))
-        let middle = plus(eye,times(air_azimuth(az,level-0.034),distance))
+        let fade = if water && near { 0.012 } else { 0.034 }
+        let middle = plus(eye,times(air_azimuth(az,level-fade),distance))
         let foot = plus(eye,times(air_azimuth(az,-0.23-grade),distance))
         let facing = sky.sun.x*d.x+sky.sun.z*d.z
         let c = blend_rgb(hue,sky.horizon,bound(0.13+0.11*facing+0.09*(az*8.0+phase).sin(),0.0,0.42))
@@ -319,13 +368,13 @@ priv fn air_waterlight(mut v: Vec<f32>, eye: Point, sky: SkyLight, seed: u32, t:
         let wave = t*pick(mut rng,0.071,0.157) + random(mut rng)*TAU
         let az = i.to_f64()*TAU/31.0+pick(mut rng,-0.12,0.12)+wave.sin()*0.031
         let side = pt(az.cos(),0.0,-az.sin())
-        let move_x = 0.17*(sky.sun.x*side.x+sky.sun.z*side.z)
-        let start = plus(eye,times(air_azimuth(az,0.68),192.0))
-        let lower = air_azimuth(az-move_x,pick(mut rng,-0.19,0.018))
+        let move_x = 0.24*(sky.sun.x*side.x+sky.sun.z*side.z)+0.029*wave.cos()
+        let start = plus(eye,times(air_azimuth(az,0.56),192.0))
+        let lower = air_azimuth(az-move_x,pick(mut rng,-0.24,-0.062))
         let end = plus(eye,times(lower,192.0))
-        let width = times(side,pick(mut rng,2.4,11.8))
-        let base = times(width,2.7)
-        let opacity = sky.light*(0.122+0.049*wave.cos())*(0.78+0.35*az.cos())
+        let width = times(side,pick(mut rng,4.0,13.8))
+        let base = times(width,2.3)
+        let opacity = sky.light*(0.174+0.052*wave.cos())*(0.80+0.29*az.cos())
         for sign_id in 0..2 {
             let s = if sign_id == 0 { -1.0 } else { 1.0 }
             let a = plus(start,times(width,s))
@@ -339,6 +388,7 @@ priv fn air_waterlight(mut v: Vec<f32>, eye: Point, sky: SkyLight, seed: u32, t:
 /// in depth writes, so they cannot cut into streamed terrain at a long zoom.
 pub fn native_dome(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sky: SkyLight) {
     let t = finite(time,0.0)
+    air_scatter(mut v,eye,sky,id==13)
     if id != 13 { air_stars(mut v,eye,sky,seed,t) }
     air_sun(mut v,eye,sky,id == 13)
     if id == 7 || id == 10 || id == 13 { air_curtain(mut v,eye,t,id,sky) }
@@ -509,100 +559,165 @@ priv fn air_pos(frame: AirFrame, x: f64, y: f64, z: f64) -> Point {
     plus(frame.center,plus(plus(times(frame.right,x),times(frame.up,y)),times(frame.forward,z)))
 }
 
-/// Elliptic body around a cross section, with a separate back and belly.
-priv fn air_body(mut v: Vec<f32>, g: AirFrame, head: f64, tail: f64, width: f64, height: f64,
-                 back: u32, belly: u32, opacity: f64) {
-    let nose = air_pos(g,0.0,0.042,head)
-    let end = air_pos(g,0.0,-0.01,-tail)
-    let spine = air_pos(g,0.0,height,head*0.15)
-    let low = air_pos(g,0.0,-height,head*0.12)
-    for k in 0..2 {
-        let side = air_pos(g,if k == 0 { width } else { -width },0.0,0.0)
-        air_tri(mut v,nose,side,spine,back,opacity)
-        air_tri(mut v,side,end,spine,tint(back,0.88),opacity)
-        air_tri(mut v,nose,low,side,belly,opacity)
-        air_tri(mut v,end,side,low,tint(belly,0.87),opacity)
+/// Visitors share the translucent air pass, which leaves depth writes off.
+/// Emit just the outward-facing skin of each closed section. Otherwise the
+/// underside shines through the back as bright bands when the animal banks.
+priv fn air_facet(mut v: Vec<f32>, eye: Point, side: f64, a: Point, b: Point, c: Point,
+                  ca: u32, cb: u32, cc: u32, opacity: f64) {
+    let n = cross3(minus(b,a),minus(c,a))
+    let view = minus(eye,a)
+    if side*(view.x*n.x+view.y*n.y+view.z*n.z) <= 0.0 { return }
+    air_v(mut v,a,ca,opacity)
+    air_v(mut v,b,cb,opacity)
+    air_v(mut v,c,cc,opacity)
+}
+
+priv fn air_join(mut v: Vec<f32>, eye: Point, side: f64, a: [Point], b: [Point],
+                 ca: [u32], cb: [u32], opacity: f64) {
+    for j in 0..a.len() {
+        let k = (j+1)%a.len()
+        air_facet(mut v,eye,side,a[j],b[j],b[k],ca[j],cb[j],cb[k],opacity)
+        air_facet(mut v,eye,side,a[j],b[k],a[k],ca[j],cb[k],ca[k],opacity)
     }
 }
 
-priv fn air_manta(mut v: Vec<f32>, g: AirFrame, phase: f64, opacity: f64) {
-    let back: u32 = 0x1c344b
-    let edge: u32 = 0x34708b
-    let belly: u32 = 0xb7d5cd
-    let distance: [f64;7] = [0.02,0.39,0.83,1.29,1.77,2.16,2.45]
-    let leading: [f64;7] = [1.04,1.14,0.93,0.62,0.27,-0.02,-0.29]
-    let trailing: [f64;7] = [-0.99,-0.96,-0.79,-0.54,-0.36,-0.26,-0.32]
-    let thickness: [f64;7] = [0.18,0.21,0.138,0.12,0.06,0.035,0.008]
-    for k in 0..2 {
-        let side = if k == 0 { -1.0 } else { 1.0 }
-        let previous: [Point; 4] = [g.center; 4]
-        for j in 0..7 {
-            let span = distance[j]
-            let x = span*side
-            let y = 0.11*(span*2.7).cos() + 0.32*span*(phase-0.66*span).sin()
-            let mid = 0.5*(leading[j]+trailing[j])
-            let d = thickness[j]
-            let next: [Point;4] = [
-                air_pos(g,x,y,leading[j]),air_pos(g,x,y+d,mid+0.14),
-                air_pos(g,x,y+0.39*d,trailing[j]),air_pos(g,x,y-0.69*d,mid)
-            ]
-            if j != 0 {
-                for n in 0..4 {
-                    let m = (n+1)%4
-                    let a = if n >= 2 { belly } else if j == 2 { edge } else { back }
-                    let b = if n == 0 { edge } else { a }
-                    air_strip(mut v,previous[n],next[n],previous[m],next[m],a,b,opacity,opacity,1.0)
-                }
-            }
-            previous = next
-        }
-        let fin = air_pos(g,side*0.52,0.06,1.11)
-        let tip = air_pos(g,side*0.36,-0.09,1.49)
-        let inner = air_pos(g,side*0.29,0.01,0.87)
-        air_tri(mut v,inner,fin,tip,edge,opacity)
-        air_tri(mut v,fin,air_pos(g,side*0.47,-0.09,1.27),tip,belly,opacity)
-        for j in 0..4 {
-            let z = 0.40 - j.to_f64()*0.19
-            air_tri(mut v,air_pos(g,side*0.12,-0.12,z),air_pos(g,side*0.42,-0.105,z-0.074),
-                    air_pos(g,side*0.28,-0.16,z-0.11),back,opacity*0.63)
-        }
+/// A rounded breast that narrows towards the rump. The two end rings close
+/// at a point and the back, shoulder and breast shades meet at shared edges.
+priv fn air_body(mut v: Vec<f32>, g: AirFrame, eye: Point, head: f64, tail: f64, width: f64,
+                 height: f64, back: u32, belly: u32, opacity: f64) {
+    let nose = air_pos(g,0.0,0.047,head)
+    let previous: [Point;4] = [nose;4]
+    let sides = blend_rgb(back,belly,0.38)
+    let colors: [u32;4] = [sides,back,sides,belly]
+    for j in 0..3 {
+        let size = if j == 0 { 1.0 } else if j == 1 { 0.73 } else { 0.0 }
+        let z = if j == 0 { head*0.28 } else if j == 1 { -tail*0.47 } else { -tail }
+        let next: [Point;4] = [
+            air_pos(g,width*size,0.0,z),air_pos(g,0.0,height*size,z),
+            air_pos(g,-width*size,0.0,z),air_pos(g,0.0,-height*size,z)
+        ]
+        air_join(mut v,eye,1.0,previous,next,colors,colors,opacity)
+        previous = next
     }
-    let a = air_pos(g,-0.10,0.055,-0.73)
-    let b = air_pos(g,0.10,0.055,-0.73)
-    for j in 1..=5 {
-        let t = j.to_f64()/5.0
-        let x = t*0.17*(phase-2.2*t).sin()
-        let y = 0.055 + t*0.16
-        let r = mix(0.097,0.014,t)
-        let c = air_pos(g,x-r,y,-0.73-t*2.13)
-        let d = air_pos(g,x+r,y,-0.73-t*2.13)
-        air_strip(mut v,a,b,c,d,back,edge,opacity,opacity,1.0)
+}
+
+priv fn air_manta(mut v: Vec<f32>, g: AirFrame, eye: Point, phase: f64, opacity: f64, light: f64) {
+    let gain = 0.42+0.74*light
+    let back = tint(0x102536,gain)
+    let edge = tint(0x24596a,gain)
+    let belly = tint(0x659399,gain)
+    let ridge = tint(0x275877,gain)
+    let spot = tint(0x75b4b8,gain)
+    let span: [f64;8] = [0.0,0.31,0.59,0.93,1.38,1.86,2.24,2.47]
+    let leading: [f64;8] = [1.01,1.09,1.06,0.82,0.54,0.24,-0.05,-0.30]
+    let trailing: [f64;8] = [-1.17,-1.05,-0.86,-0.65,-0.58,-0.53,-0.41,-0.30]
+    let thickness: [f64;8] = [0.32,0.29,0.225,0.166,0.122,0.082,0.039,0.0]
+    // A flexible tail grows from the spine and lags behind the body wave.
+    let a = air_pos(g,-0.092,0.066,-1.02)
+    let b = air_pos(g,0.092,0.066,-1.02)
+    for j in 1..=6 {
+        let t = j.to_f64()/6.0
+        let x = t*0.24*(phase-2.46*t).sin()
+        let y = 0.066 + t*(0.14+0.115*(phase-1.96*t).cos())
+        let r = 0.012+0.08*(1.0-t)*(1.0-t)
+        let c = air_pos(g,x-r,y,-1.02-t*2.08)
+        let d = air_pos(g,x+r,y,-1.02-t*2.08)
+        air_strip(mut v,a,b,c,d,back,back,opacity,opacity,1.0)
         a = c
         b = d
     }
+    let view = minus(eye,g.center)
+    let near = if view.x*g.right.x+view.y*g.right.y+view.z*g.right.z > 0.0 { 1.0 } else { -1.0 }
+    for k in 0..2 {
+        let side = if k == 0 { -near } else { near }
+        let previous: [Point;6] = [g.center;6]
+        let colors: [u32;6] = [back;6]
+        for j in 0..8 {
+            let r = span[j]
+            let t = r/2.47
+            let wave = phase-1.63*t
+            // A travelling flex, with the tips folding in on the upstroke
+            // and the trailing margin following the leading edge.
+            let swing = wave.sin()
+            let x = side*r*(1.0-0.085*t*swing*swing)
+            let y = 0.028-0.125*(3.52*t).sin()+0.99*t*t*swing
+            let rear = y+0.092+0.20*t*((wave-0.87).sin()-swing)
+            let z = leading[j]
+            let chord = trailing[j]-z
+            let d = thickness[j]
+            let next: [Point;6] = [
+                air_pos(g,x,y,z),air_pos(g,x,y+d*0.78,z+chord*0.17),
+                air_pos(g,x,y+d,z+chord*0.41),air_pos(g,x,mix(rear,y,t),trailing[j]),
+                air_pos(g,x,y-d*0.77,z+chord*0.45),air_pos(g,x,y-d*0.62,z+chord*0.16)
+            ]
+            let band = if j == 2 { spot } else if j == 3 { edge } else { back }
+            let ventral = blend_rgb(belly,back,smooth(0.18,0.91,t))
+            let paint: [u32;6] = [edge,band,ridge,back,ventral,blend_rgb(edge,ventral,0.58)]
+            if j != 0 {
+                air_join(mut v,eye,side,previous,next,colors,paint,opacity)
+                // Small paired markings lie on the curved shoulder, so they
+                // remain attached to it at both extremes of the stroke.
+                if j >= 3 && j <= 5 {
+                    for q in 0..2 {
+                        let f = 0.24+0.43*q.to_f64()
+                        let p = lerp3(previous[2],next[2],f)
+                        let s = lerp3(previous[3],next[3],f)
+                        let mid = lerp3(p,s,0.21+0.13*q.to_f64())
+                        let l = times(minus(next[2],previous[2]),0.083)
+                        let w = times(minus(s,p),0.047)
+                        air_facet(mut v,eye,side,minus(mid,l),minus(mid,w),plus(mid,l),ridge,spot,spot,opacity)
+                        air_facet(mut v,eye,side,minus(mid,l),plus(mid,l),plus(mid,w),ridge,spot,edge,opacity)
+                    }
+                }
+            }
+            previous = next
+            colors = paint
+        }
+        // Curled cephalic lobes frame the mouth, with the eyes set wide
+        // apart at their outer roots. Keep their colour in the water palette.
+        let root = air_pos(g,side*0.53,0.12,1.02)
+        let inner = air_pos(g,side*0.25,0.034,1.02)
+        let bend = air_pos(g,side*0.48,-0.13,1.32)
+        let lip = air_pos(g,side*0.30,-0.084,1.28)
+        let tip = air_pos(g,side*0.33,-0.065+0.036*phase.sin(),1.54)
+        air_strip(mut v,root,inner,bend,lip,back,edge,opacity,opacity,1.0)
+        air_tri(mut v,bend,lip,tip,ridge,opacity)
+        air_tri(mut v,root,bend,tip,edge,opacity)
+        let brow = air_pos(g,side*0.52,0.089,1.11)
+        let outer = air_pos(g,side*0.67,0.076,1.046)
+        let low = air_pos(g,side*0.58,-0.012,1.103)
+        air_tri(mut v,brow,outer,low,back,opacity)
+        air_tri(mut v,brow,outer,lerp3(low,brow,0.69),spot,opacity)
+    }
 }
 
-priv fn air_insect(mut v: Vec<f32>, g: AirFrame, id: i32, phase: f64, opacity: f64) {
+priv fn air_insect(mut v: Vec<f32>, g: AirFrame, eye: Point, id: i32, phase: f64, opacity: f64, light: f64) {
     let lantern = id == 0 || id == 8
     let moth = id == 10
-    let dark: u32 = 0x203546
-    let color: u32 = if moth { 0xf2defa } else if lantern { 0xffd56b } else if id == 1 { 0x6cdece } else { 0x26a7d1 }
-    air_body(mut v,g,0.49,0.82,0.12,0.09,dark,color,opacity)
-    let beat = 0.60*phase.sin()
+    let dark: u32 = 0x182f3a
+    let color: u32 = if moth { 0xb291cb } else if lantern { 0xffc14c } else if id == 1 { 0x319c8d } else { 0x2479a5 }
+    let rim = tint(color,if moth || lantern { 1.16 } else { 0.56+0.58*light })
+    let sheen = blend_rgb(rim,if moth { 0xeecaff } else { 0x98c9a8 },0.40)
     for k in 0..2 {
         let s = if k == 0 { -1.0 } else { 1.0 }
         for j in 0..2 {
-            let wing = j.to_f64()
-            let start = 0.56 - wing*1.03
-            let end = start - (if moth { 0.49 } else { 0.21 })
-            let root = air_pos(g,0.0,0.034,0.21-wing*0.21)
-            let outside = air_pos(g,s*(1.12-0.24*wing),0.21+beat,start)
-            let tip = air_pos(g,s*(1.16-0.24*wing),0.18+beat,end)
-            let middle = air_pos(g,s*0.57,0.09+0.48*beat,end-0.064)
-            air_tri(mut v,root,outside,tip,color,opacity)
-            air_tri(mut v,root,middle,tip,blend_rgb(color,0xffffff,0.48),opacity)
+            let w = j.to_f64()
+            let angle = 0.31+0.72*(phase-0.84*w).sin()
+            let span = (1.14-0.28*w)*angle.cos()
+            let lift = (1.14-0.28*w)*angle.sin()
+            let z = 0.42-0.76*w
+            let root = air_pos(g,s*0.058,0.048,0.23-w*0.26)
+            let base = air_pos(g,s*0.062,0.026,0.02-w*0.26)
+            let tip = air_pos(g,s*span,lift+0.07,z)
+            let lead = air_pos(g,s*span*0.73,0.16+0.68*lift,z+0.10)
+            let rear = air_pos(g,s*span*0.88,0.11+lift*0.86,z-(if moth { 0.45 } else { 0.22 }))
+            let fold = air_pos(g,s*span*0.53,0.08+0.38*lift,0.01-w*0.49)
+            air_strip(mut v,root,base,lead,fold,dark,rim,opacity,opacity,0.85)
+            air_strip(mut v,lead,fold,tip,rear,sheen,rim,opacity*0.85,opacity*0.74,0.75)
+            air_tri(mut v,root,lead,lerp3(fold,lead,0.82),dark,opacity*0.72)
         }
     }
+    air_body(mut v,g,eye,0.49,0.82,0.12,0.11,dark,rim,opacity)
     if lantern {
         let c = air_pos(g,0.0,0.0,-0.51)
         air_glow(mut v,c,unit3(g.forward),0.16,color,opacity*0.71,7)
@@ -610,55 +725,90 @@ priv fn air_insect(mut v: Vec<f32>, g: AirFrame, id: i32, phase: f64, opacity: f
     }
 }
 
-priv fn air_bird(mut v: Vec<f32>, g: AirFrame, id: i32, phase: f64, opacity: f64, light: f64) {
+priv fn air_bird(mut v: Vec<f32>, g: AirFrame, eye: Point, id: i32, phase: f64, opacity: f64, light: f64) {
     let kite = id == 3 || id == 6
     let swift = id == 2 || id == 12
     let heron = id == 11
-    let gain = 0.59+0.41*light
-    let dark = tint(if kite { 0x583728 } else { 0x243341 },gain)
-    let back = tint(if kite { 0x9f622e } else if swift { 0x25435b } else { 0xb4c5d2 },gain)
-    let belly = tint(if kite { 0xc68a46 } else if swift { 0xe5cbaa } else { 0xf5f2e4 },gain)
-    air_body(mut v,g,0.46,if heron { 0.67 } else { 0.43 },0.16,0.13,back,belly,opacity)
-    let head = if heron { 0.96 } else { 0.38 }
-    let h = if heron { 0.22 } else { 0.081 }
-    let beak = air_pos(g,0.0,h-0.025,head+(if heron { 0.55 } else { 0.26 }))
-    let flight = if kite { 0.10 } else if heron { 0.37 } else { 0.31 }
-    let beat = flight * phase.sin()
+    let gain = 0.46+0.54*light
+    let dark = tint(if kite { 0x42281f } else { 0x1d2c38 },gain)
+    let back = tint(if kite { 0x92572e } else if swift { 0x314c63 } else { 0x738a98 },gain)
+    let breast = tint(if kite { 0xc58245 } else if swift { 0xb19d83 } else { 0xc4c5b9 },gain)
+    let mantle = blend_rgb(back,breast,0.42)
+    let bill = tint(if swift { 0x9a6636 } else { 0xc48231 },gain)
+    let head = if heron { 0.87 } else { 0.40 }
+    let h = if heron { 0.23 } else { 0.086 }
+    let beak = air_pos(g,0.0,h-0.035,head+(if heron { 0.59 } else if swift { 0.17 } else { 0.29 }))
+    // Glides interrupt the stroke. The wrist folds a fraction later than
+    // the elbow, and the outer feathers fan out as the wing straightens.
+    let flap = if kite { 0.15 } else if heron { 0.49 } else { 0.40 }
+    let flight = flap*(0.62+0.38*(phase*0.32).cos())
+    let arm = 0.21+flight*phase.sin()
+    let tip = -0.16+flight*1.38*(phase-0.78).sin()
+    let wrist = 0.75*arm.cos()
+    let lift = 0.067+0.75*arm.sin()
+    let reach = if swift { 0.94 } else if kite { 0.79 } else { 0.87 }
+    let fold = 0.13*flight*(phase-1.6).cos()
+    let view = minus(eye,g.center)
+    let near = if view.x*g.right.x+view.y*g.right.y+view.z*g.right.z > 0.0 { 1.0 } else { -1.0 }
     for k in 0..2 {
-        let s = if k == 0 { -1.0 } else { 1.0 }
-        let face = air_pos(g,0.095*s,h,head)
-        let crest = air_pos(g,0.0,h+0.10,head)
-        let chin = air_pos(g,0.0,h-0.095,head)
-        let neck = air_pos(g,s*0.098,0.081,0.19)
-        air_tri(mut v,face,beak,chin,tint(0xdd9032,gain),opacity)
-        air_tri(mut v,face,crest,beak,belly,opacity)
-        air_tri(mut v,face,crest,neck,back,opacity)
-        air_tri(mut v,face,chin,neck,belly,opacity)
+        let s = if k == 0 { -near } else { near }
+        if k == 1 {
+            air_body(mut v,g,eye,0.48,if heron { 0.68 } else { 0.51 },0.158,0.168,back,breast,opacity)
+        }
+        let length = if swift { 0.91 } else { 0.70 }
+        let depth = if swift { 0.54 } else { 0.64 }
+        let fan = air_pos(g,s*(if kite { 0.30 } else { 0.215 }),0.046+0.048*arm,-length)
+        let rudder = air_pos(g,0.0,0.061,-depth)
+        let root = air_pos(g,s*0.057,0.012,-0.23)
+        air_strip(mut v,root,air_pos(g,0.0,0.03,-0.29),fan,rudder,back,dark,opacity,opacity,1.0)
         if heron {
-            air_tri(mut v,air_pos(g,s*0.049,-0.06,-0.39),air_pos(g,s*0.088,-0.06,-0.39),
+            air_tri(mut v,air_pos(g,s*0.039,-0.06,-0.39),air_pos(g,s*0.098,-0.06,-0.39),
                     air_pos(g,s*0.09,-0.15,-1.16),dark,opacity)
         }
-        let depth = if swift { 0.84 } else { 0.61 }
-        air_tri(mut v,air_pos(g,0.0,0.021,-0.11),air_pos(g,s*0.21,0.07,-depth),air_pos(g,0.0,0.04,-0.48),back,opacity)
-        let root = air_pos(g,0.0,0.03,0.20)
-        let joint = air_pos(g,s*0.61,0.21+beat*0.61,0.32)
-        let elbow = air_pos(g,s*0.48,0.18+beat*0.48,-0.04)
-        let wrist = air_pos(g,s*0.79,0.105+beat*0.79,-0.18)
-        let shoulder = air_pos(g,s*0.03,0.0,-0.26)
-        air_tri(mut v,root,joint,elbow,back,opacity)
-        air_tri(mut v,elbow,joint,wrist,belly,opacity)
-        air_tri(mut v,root,elbow,shoulder,belly,opacity)
-        air_tri(mut v,shoulder,elbow,wrist,back,opacity)
-        let n: u64 = if kite { 7 } else { 5 }
-        let sweep = if kite { 0.47 } else if swift { 0.21 } else { 0.35 }
-        for j in 0..n {
-            let t = j.to_f64()/n.to_f64()
-            let r = 1.36 + (if kite { 0.13 } else { 0.31 }) * (t*1.39).cos() - 0.33*t
-            let z = if swift { -0.76 + sweep*t } else { 0.14 - sweep*t - 0.21*t*t }
-            let tip = air_pos(g,s*r,0.16-0.17*t + r*flight*(phase-0.39).sin(),z)
-            let a = lerp3(joint,wrist,t)
-            let b = lerp3(joint,wrist,std.f64.min(1.0,t+1.57/n.to_f64()))
-            air_tri(mut v,a,tip,b,if j+2 >= n { dark } else { back },opacity)
+        let face = air_pos(g,0.118*s,h,head)
+        let crown = air_pos(g,0.0,h+0.12,head-0.05)
+        let throat = air_pos(g,0.0,h-0.115,head)
+        let neck = air_pos(g,s*0.079,0.081,0.19)
+        let nose = air_pos(g,0.0,h+0.025,head+0.105)
+        air_tri(mut v,face,crown,neck,back,opacity)
+        air_tri(mut v,face,throat,neck,breast,opacity)
+        air_tri(mut v,face,crown,nose,dark,opacity)
+        air_tri(mut v,face,nose,throat,mantle,opacity)
+        air_tri(mut v,lerp3(face,nose,0.53),beak,throat,bill,opacity)
+        let chord = if kite || heron { 0.71 } else if swift { 0.46 } else { 0.56 }
+        let previous: [Point;4] = [g.center;4]
+        let colors: [u32;4] = [back;4]
+        for j in 0..5 {
+            let t = if j <= 2 { 0.0 } else if j == 3 { 0.57 } else { 1.0 }
+            let u = if j == 0 { 0.10 } else if j == 1 { 0.56 } else { 1.0 }
+            let x = wrist*u+reach*tip.cos()*t
+            let y = 0.052+(lift-0.052)*u+reach*tip.sin()*t
+            let z = 0.18+0.13*u-(if swift { 0.85 } else { 0.39 })*t*t-fold*t
+            let width = chord*(1.0-0.20*u-0.80*t*t)
+            let thick = 0.074*(1.0-0.38*u)*(1.0-t)
+            let next: [Point;4] = [
+                air_pos(g,s*x,y,z),air_pos(g,s*x,y-0.066*width+thick,z-0.31*width),
+                air_pos(g,s*x,y-0.22*width,z-width),air_pos(g,s*x,y-0.066*width-thick,z-0.31*width)
+            ]
+            let feather = if j >= 3 { dark } else { back }
+            let paint: [u32;4] = [feather,if j == 4 { dark } else { mantle },dark,if j >= 3 { back } else { breast }]
+            if j != 0 {
+                air_join(mut v,eye,s,previous,next,colors,paint,opacity)
+                // Narrow gaps occur at the tips only. The flight feathers
+                // share a continuous web all the way out to the wrist.
+                if j >= 3 {
+                    for q in 0..3 {
+                        let f = q.to_f64()/3.0
+                        let p = lerp3(previous[2],next[2],f)
+                        let b = lerp3(previous[2],next[2],f+0.333333)
+                        let r = if kite { 0.155 } else if swift { 0.078 } else { 0.11 }
+                        let end = plus(lerp3(p,b,0.72),plus(times(g.right,s*r),times(g.forward,-r*(1.35-0.39*t))))
+                        air_tri(mut v,p,b,end,if q == 1 { back } else { dark },opacity)
+                    }
+                }
+            }
+            previous = next
+            colors = paint
         }
     }
 }
@@ -709,9 +859,9 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
             let tangent = minus(air_station(samples,z+0.5),air_station(samples,z-0.5))
             let travel = plus(times(tangent,dz_dt),pt(dx_dt,-0.16*t.sin(),0.0))
             let g = air_frame(center,travel,size,0.12*(t*0.72).cos())
-            if marine { air_manta(mut v,g,time*beat+phase,alpha) }
-            else if bug { air_insect(mut v,g,id,time*beat+phase,alpha) }
-            else { air_bird(mut v,g,id,time*beat+phase,alpha,sky.light) }
+            if marine { air_manta(mut v,g,eye,time*beat+phase,alpha,sky.light) }
+            else if bug { air_insect(mut v,g,eye,id,time*beat+phase,alpha,sky.light) }
+            else { air_bird(mut v,g,eye,id,time*beat+phase,alpha,sky.light) }
         }
     }
 }

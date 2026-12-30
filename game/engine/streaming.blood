@@ -221,7 +221,7 @@ priv fn cast_cell(c: TrailCell, b: Batch, sky: SkyLight) needs { GLDevice } {
     }
 }
 
-priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32,
+priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32, minerals: [u32], water_tile: u32,
                      pose_data: [f64], pass: i32, flight: bool) needs { GLDevice } {
     let len = (cache.front-cache.back+1).to_u64()
     let ahead = pose_data[5] >= pose_data[2]
@@ -232,23 +232,24 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
             if c.index != n { continue }
             let dz = c.mid.z-pose_data[2]
             if !flight && ahead && dz < -42.0 { continue }
-            // Continue to prepare beyond the fog. Once fog transmittance
-            // falls below 1/1000 the entire cell can skip submission.
+            // Cull only colour submissions outside this adapter's haze.
+            // Keep the full generation reserve and independent shadow window.
             if dz.abs() > cache.visible && pass != 1 { continue }
             if pass == 0 {
                 let t = textures[c.id.to_u64()]
-                batch_draw(c.ground,t,64)
-                batch_draw(c.banks,t,64)
+                batch_draw(c.ground,t,64 | DEVICE_HAZE)
+                batch_draw(c.banks,t,64 | DEVICE_HAZE)
             } else if pass == 1 {
                 if c.detail > 0 && dz.abs() < cache.range[7] && sky.light > 0.045 {
                     cast_cell(c,c.stand,sky)
                     cast_cell(c,c.trees,sky)
                 }
             } else if pass == 2 {
-                batch_draw(c.stand,0,0)
+                let weathering = minerals[ROCK_FAMILY[c.id.to_u64()]]
+                batch_draw(c.stand,weathering,DEVICE_HAZE)
                 batch_draw(c.trees,bark,4)
             }
-            else { batch_draw(c.water,0,2) }
+            else { batch_draw(c.water,water_tile,2) }
         }
     }
 }

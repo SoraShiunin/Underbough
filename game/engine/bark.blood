@@ -1,29 +1,59 @@
-/// A single, prefiltered woodland atlas for the whole stand. The left
-/// half carries a continuous bark relief. The upper and lower right cells
-/// are opaque sprays punched through to sky between the leaflets.
+/// Single mipmapped 512px atlas. UV zero remains neutral for tiny unpainted
+/// primitives. Across the first half sit cedar, cane and paper birch. The
+/// other half carries two branching silhouettes for the whole canopy.
 namespace underbough
 
+priv const BARK_START: f64 = 0.0234375
+priv const BARK_SPAN: f64 = 0.328125
+priv const CANE_START: f64 = 0.3828125
+priv const BIRCH_START: f64 = 0.4453125
+priv const RIND_SPAN: f64 = 0.046875
+
+/// A split widens where the bark is dry and breaks into lifted scales.
 priv fn bark_tone(u: f64, v: f64) -> f64 {
-    // Stretch the flecks along the grain and divert fissures around scars.
-    let meander = texture_noise(u,v,7,3,179)
-    let fold = texture_noise(u,v,19,6,3401)
+    let meander = texture_noise(u,v,6,3,179)
+    let fold = texture_noise(u,v,15,7,3401)
     let ax = texture_fract(2.0*u+0.38)-0.5
     let ay = texture_fract(v*2.0+ax*0.2+0.36)-0.5
-    let knot = 1.0/(1.0+211.0*ax*ax+82.0*ay*ay)
-    let drift = u + (meander-0.5)*0.073 + (fold-0.5)*0.017 + ax*knot*0.54
-    let long = texture_noise(drift,v,18,4,5573)
-    let grain = texture_noise(drift+0.003*fold,v,57,9,47)
-    let flake = texture_noise(drift,v,114,42,847)
-    let rift = texture_noise(drift+0.012*long,v,25,5,331)
-    let pores = texture_noise(drift,v,207,168,713)
-    let chipped = texture_noise(u+0.01*grain,v,48,67,711)
-    let crack = 1.0-smooth(0.01,0.146,(rift-0.47+0.086*(flake-0.5)).abs())
-    let rim = 1.0-smooth(0.005,0.092,(rift-0.647).abs())
-    let seam = 1.0-smooth(0.01,0.103,(grain-0.51+0.067*(pores-0.5)).abs())
-    let fissure = (crack*0.43+seam*0.19)*(0.72+0.62*chipped)
-    let w = 0.411+long*0.40+flake*0.19+pores*0.12+grain*0.115+0.143*rim
-    let stain = knot*(0.19+0.23*(knot*31.0).cos()) + 0.09*(fold-0.5)
-    bound(w-fissure-stain,0.166,1.0)
+    let knot = 1.0/(1.0+294.0*ax*ax+72.0*ay*ay)
+    let drift = u + (meander-0.5)*0.065 + (fold-0.5)*0.022 + ax*knot*0.67
+    let long = texture_noise(drift,v,13,3,5573)
+    let grain = texture_noise(drift+0.003*fold,v,44,10,47)
+    let flake = texture_noise(drift,v,76,43,847)
+    let rift = texture_noise(drift+0.018*long,v,19,4,331)
+    let pores = texture_noise(drift,v,156,271,713)
+    let chipped = texture_noise(u+0.01*grain,v,39,80,711)
+    let crack = 1.0-smooth(0.018,0.158,(rift-0.47+0.096*(flake-0.5)).abs())
+    let rim = 1.0-smooth(0.008,0.105,(rift-0.646).abs())
+    let seam = 1.0-smooth(0.007,0.101,(grain-0.51+0.067*(pores-0.5)).abs())
+    let fissure = (crack*0.49+seam*0.23)*(0.58+0.84*chipped)
+    let w = 0.43+long*0.32+flake*0.204+pores*0.13+grain*0.11+0.138*rim
+    let stain = knot*(0.14+0.19*(knot*29.0).cos()) + 0.07*(fold-0.5)
+    bound(w-fissure-stain,0.16,1.0)
+}
+
+/// Bamboo repeats once per internode. The two fine bands and weathered
+/// sheath stop exactly at the swelling in the mesh, including on far canes.
+priv fn cane_tone(u: f64, v: f64) -> f64 {
+    let wax = texture_noise(u,v,4,3,182)
+    let grain = texture_noise(u+0.034*wax,v,14,4,513)
+    let pore = texture_noise(u,v,21,79,71)
+    let dry = texture_noise(u,v,9,24,851)
+    let y = texture_fract(v+0.022*(dry-0.5)+0.011*(grain-0.5))
+    let collar = smooth(0.908,0.927,y)*(1.0-smooth(0.953,0.971,y))
+    let scar = smooth(0.959,0.967,y)*(1.0-smooth(0.981,0.999,y))
+    let stain = smooth(0.68,0.86,dry+0.12*(pore-0.5))
+    bound(0.593+wax*0.18+grain*0.174+pore*0.094-0.22*stain+0.22*collar-0.32*scar,0.29,1.0)
+}
+
+priv fn birch_tone(u: f64, v: f64) -> f64 {
+    let patch = texture_noise(u,v,4,8,833)
+    let row = v+0.024*(patch-0.5)
+    let curl = texture_noise(u,row,3,64,178)
+    let pore = texture_noise(u,row,17,144,573)
+    let split = smooth(0.65,0.84,texture_noise(u,row,4,98,47)+0.17*(pore-0.5))
+    let plate = smooth(0.57,0.72,patch)*smooth(0.42,0.79,curl)
+    bound(0.82+0.096*pore+0.13*curl-0.26*plate-0.56*split,0.14,1.0)
 }
 
 /// Rasterize a tapered woody offshoot or a folded lancet. Units here are
@@ -52,56 +82,70 @@ priv fn bark_stroke(mut pixels: [u8], size: u64, needles: bool, a: Point, b: Poi
             let t = (dx*u+dy*v)/(len*dim)
             if t < 0.0 || t >= 1.0 { continue }
             let side = v*dx-u*dy
-            let profile = if blade { 0.06+3.89*t*(1.0-t) } else { 1.0-0.42*t }
-            let cover = w*profile-side.abs()+0.63
+            // Slightly offset the midrib. Alternate bright and shaded planes
+            // meet at a fine vein which survives filtering on closer leaves.
+            let profile = if blade { (0.046+3.84*t*(1.0-t))*(1.18-0.36*t) } else { 1.0-0.63*t }
+            let rib = side-w*t*(1.0-t)*0.84
+            let cover = w*profile-rib.abs()+0.61
             if cover <= 0.01 { continue }
-            let value = tone*(if blade { 0.80+0.31*t+0.18*side/w } else { 0.94+0.10*t })
+            let vein = if blade && !needles { 0.13*(1.0-smooth(0.07,0.71,rib.abs())) } else { 0.0 }
+            let tone0 = if blade { 0.69+0.41*t+0.17*bound(rib/w,-1.0,1.0)+vein } else { 0.83+0.21*t }
+            let value = tone*tone0
             let i = (y*size+x)*4
-            let shade = bound(255.0*value,40.0,255.0).to_u8()
             let alpha = bound(cover*255.0,0.0,255.0).to_u8()
-            if alpha > pixels[i+3] || cover >= 0.72 {
-                pixels[i] = shade
-                pixels[i+1] = shade
-                pixels[i+2] = bound(225.0*value,27.0,255.0).to_u8()
+            if alpha > pixels[i+3] || cover >= 0.78 {
+                let red = if blade { 232.0+23.0*t } else { 277.0 }
+                let blue = if blade { 247.0-43.0*t } else { 132.0 }
+                pixels[i] = bound(red*value,30.0,255.0).to_u8()
+                pixels[i+1] = bound((if blade { 255.0 } else { 182.0 })*value,27.0,255.0).to_u8()
+                pixels[i+2] = bound(blue*value,22.0,255.0).to_u8()
                 pixels[i+3] = std.num.max(pixels[i+3],alpha)
             }
         }
     }
 }
 
+/// Distinct forks leave wedges of sky between neighbouring sprays. Thin
+/// needles are grouped along smaller twigs to keep them visible in mipmaps.
 priv fn bark_spray(mut pixels: [u8], size: u64, needles: bool) {
     let seed: u32 = if needles { 0x4918bf52 } else { 0xbf377da3 }
     let stem = pt(0.50,-0.01,0.0)
-    let crown = pt(0.49,0.959,0.0)
-    bark_stroke(mut pixels,size,needles,stem,crown,0.013,0.48,false)
-    for k in 0..19 {
-        let t = 0.033+0.0435*k.to_f64()
+    let mid = pt(if needles { 0.534 } else { 0.458 },0.423,0.0)
+    let crown = pt(if needles { 0.46 } else { 0.562 },0.973,0.0)
+    bark_stroke(mut pixels,size,needles,stem,mid,0.018,0.71,false)
+    bark_stroke(mut pixels,size,needles,mid,crown,0.010,0.77,false)
+    let forks: u64 = if needles { 11 } else { 9 }
+    for k in 0..forks {
+        let t = 0.035+(k.to_f64()+pick(mut seed,0.0,0.41))*0.801/forks.to_f64()
         let x = if k%2 == 0 { -1.0 } else { 1.0 }
-        let fork = lerp3(stem,crown,t)
-        let reach = (0.104+0.293*(3.25*t+0.4).sin())*pick(mut seed,0.83,1.09)
-        let tip = pt(fork.x+reach*x,fork.y+(0.19+0.136*(1.0-t))*pick(mut seed,0.69,1.10),0.0)
-        bark_stroke(mut pixels,size,needles,fork,tip,0.007,0.56,false)
-        let phase = pick(mut seed,0.0,6.0)
-        let count: u64 = if needles { 13 } else { 10 }
+        let fork = if t < 0.423 { lerp3(stem,mid,t/0.423) } else { lerp3(mid,crown,(t-0.423)/0.55) }
+        let reach = (0.057+0.29*(3.25*t+0.64).sin())*pick(mut seed,0.69,1.08)
+        let lift = pick(mut seed,0.089,0.272)*(1.03-0.45*t)
+        let tip = pt(fork.x+reach*x,fork.y+lift,0.0)
+        let elbow = pt(fork.x+reach*x*0.49,fork.y+lift*0.34,0.0)
+        bark_stroke(mut pixels,size,needles,fork,elbow,0.0092,0.79,false)
+        bark_stroke(mut pixels,size,needles,elbow,tip,0.0061,0.81,false)
+        let count: u64 = if needles { 10 } else { 6 }
+        let base_tone = pick(mut seed,0.75,1.08)
         for j in 0..count {
-            let f = 0.08+0.93*j.to_f64()/count.to_f64()
-            let seat = lerp3(fork,tip,f)
+            let f = 0.093+0.926*j.to_f64()/count.to_f64()
+            let seat = if f<0.5 { lerp3(fork,elbow,2.0*f) } else { lerp3(elbow,tip,2.0*f-1.0) }
             let sign0 = if j%2 == 0 { -1.0 } else { 1.0 }
-            let a = 0.53+sign0*pick(mut seed,0.49,1.06)
-            let width = pick(mut seed,0.060,0.164)*(1.12-0.49*f)
+            let a = 0.52+sign0*pick(mut seed,0.73,1.26)
+            let width = pick(mut seed,0.052,0.146)*(1.17-0.42*f)
             let bud = pt(seat.x+width*x*a.cos(),seat.y+width*a.sin(),0.0)
-            bark_stroke(mut pixels,size,needles,seat,bud,0.0048,0.65,false)
-            let leaves: u64 = if needles { 11 } else { 7 }
-            let green = 0.73+0.13*(phase+4.0*f).cos()+0.20*f
+            bark_stroke(mut pixels,size,needles,seat,bud,0.0058,0.72,false)
+            let leaves: u64 = if needles { 9 } else { 5 }
+            let green = base_tone*(0.89+0.21*f+0.084*t)
             for b in 0..leaves {
                 let fraction = b.to_f64()/leaves.to_f64()
                 let base = lerp3(seat,bud,fraction)
                 let side = if b%2 == 0 { 1.0 } else { -1.0 }
-                let angle = a+side*pick(mut seed,0.51,1.30)*(1.0-0.49*fraction)
-                let length = pick(mut seed,0.036,0.088)
+                let angle = a+side*pick(mut seed,0.57,1.19)*(1.0-0.63*fraction)
+                let length = if needles { pick(mut seed,0.047,0.094) } else { pick(mut seed,0.072,0.128) }
                 let end = pt(base.x+length*angle.cos()*x,base.y+length*angle.sin(),0.0)
-                let r = if needles { 0.00452 } else { length*0.322 }
-                bark_stroke(mut pixels,size,needles,base,end,r,green*pick(mut seed,0.81,1.27),true)
+                let r = if needles { 0.00765 } else { length*0.284 }
+                bark_stroke(mut pixels,size,needles,base,end,r,green*pick(mut seed,0.88,1.19),true)
             }
         }
     }
@@ -113,14 +157,38 @@ pub fn bark_pixels(size: u64) -> Vec<u8> {
     let image = Vec.filled<u8>(size*size*4,0)
     for y in 0..size {
         let v = (y.to_f64()+0.5)/size.to_f64()
+        let last = bark_tone(-BARK_START/BARK_SPAN,v)
         for x in 0..size/2 {
-            let u = ((x.to_f64()+0.5)/size.to_f64()-0.03125)/0.4375
-            let value = bark_tone(u,v)
+            let u = (x.to_f64()+0.5)/size.to_f64()
             let i = (y*size+x)*4
-            image[i] = (255.0*value).to_u8()
-            image[i+1] = (241.0*value+14.0*value*value).to_u8()
-            image[i+2] = (231.0*value+24.0*value*value).to_u8()
+            if u < 0.375 {
+                let value = bark_tone((u-BARK_START)/BARK_SPAN,v)
+                // A lifted edge catches light opposite each dark fissure.
+                let relief = bound(value+(value-last)*0.32,0.11,1.0)
+                last = value
+                image[i] = (255.0*relief).to_u8()
+                image[i+1] = (236.0*relief+19.0*relief*relief).to_u8()
+                image[i+2] = (202.0*relief+53.0*relief*relief).to_u8()
+            } else if u < 0.4375 {
+                let tone = cane_tone((u-CANE_START)/RIND_SPAN,v)
+                image[i] = (255.0*tone*tone).to_u8()
+                image[i+1] = (255.0*tone).to_u8()
+                image[i+2] = (238.0*tone).to_u8()
+            } else {
+                let tone = birch_tone((u-BIRCH_START)/RIND_SPAN,v)
+                image[i] = (255.0*tone).to_u8()
+                image[i+1] = (252.0*tone).to_u8()
+                image[i+2] = (245.0*tone).to_u8()
+            }
             image[i+3] = 255
+        }
+        // Give the fully transparent apron a leaf-coloured bleed so that
+        // downsampling preserves hue on the alpha-tested silhouette.
+        for x in size/2..size {
+            let i = (y*size+x)*4
+            image[i] = 160
+            image[i+1] = 174
+            image[i+2] = 147
         }
     }
     let samples = size*size*4

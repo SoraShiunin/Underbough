@@ -9,7 +9,7 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 | Hollow entry, tunnel and landing | passage.blood, shaft.blood, contacts_native.blood |
 | Routes, forks, biome transitions and surfaces | roadmap.blood, sections.blood, terrain.blood, ground.blood, biomes.blood |
 | Plants, bark, roots, rock and landmarks | habitats.blood, trees.blood, bark.blood, geology.blood, landmarks.blood |
-| Mesh primitives, UVs and material tiles | geometry.blood, mesh.blood, materials.blood, surface_pixels.blood |
+| Mesh primitives, UVs and material tiles | geometry.blood, mesh.blood, materials.blood, surface_pixels.blood, relief.blood, device_material.blood |
 | Light, fog, sky, scenery, animals and precipitation | atmosphere.blood, panorama.blood, sky.blood, graphics.blood |
 | View distance, upload schedule, detail tiers and draw order | corridor.blood, streaming.blood, stage.blood, lens.blood |
 | Ball presets, patterns, paint and editor | glazes.blood, ceramic.blood, pigments.blood |
@@ -24,6 +24,12 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. A descending rider starts preparing the next trail inside the hollow.
 
 Keep portrait and landscape hit zones in the shared menu layout. The Android directory supplies EGL/GLES, input, sound, image loading, font coverage, save import and socket bindings. Check the corresponding bindings on all three platforms when changing a shared signature.
+
+### Surface detail
+
+Tune ground patterns in `surface_pixels.blood`, the bark and foliage atlas in `bark.blood`, and the four repeating stone families, water ripples and trail response in `relief.blood`. Keep the integer offset of 512 in the U coordinate of stone and passage vertices. This selects relief for mapped surfaces within mixed scenery batches without shifting the repeating tile. The reef horizon samples the same limestone used by the seabed.
+
+The native adapter uses filtered colour tiles. The browser packer selects `web/device_material.blood` to derive a two-channel slope texture on upload, bake a shared light field and pass the current sky to WebGL. Use `stage.blood` to tune material response and `panorama.blood` to tune ridges and their depth overlap. The same extinction distance controls far colour submissions and the end of the fade. Shadows keep their own range. Preserve tile seams and placement seeds across detail levels.
 
 ### Browser
 

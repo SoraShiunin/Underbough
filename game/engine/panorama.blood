@@ -14,13 +14,15 @@ pub struct Panorama {
     priv habitat: i32 = -1
     priv watershed: RidgeBand
     priv spur: RidgeBand
+    priv foothills: RidgeBand
 }
 
 pub fn panorama_new(texture: u32) -> Panorama {
     Panorama {
         texture,
         watershed: RidgeBand { verts: [], transmission: [] },
-        spur: RidgeBand { verts: [], transmission: [] }
+        spur: RidgeBand { verts: [], transmission: [] },
+        foothills: RidgeBand { verts: [], transmission: [] }
     }
 }
 
@@ -33,7 +35,7 @@ priv const VISTA_REACH: [f64;17] = [
 priv const VISTA_ROWS: [u64;17] = [2,2,2,0,2,2,1,0,2,2,2,2,2,1,1,1,0]
 priv const VISTA_COLOR: [u32;17] = [
     0xd8edde,0xb5f3b2,0xffedb5,0xe7f4ff,0xffb77d,0xc0e1ca,0xffd5a5,0xeff8ff,
-    0xd8f9bd,0xb9c6eb,0xd5afff,0x8bc4ce,0x929fbe,0x1a87bf,0xffce8a,0xffb6a6,0xffe6ea
+    0xd8f9bd,0xb9c6eb,0x9667ff,0x8bc4ce,0x929fbe,0x053849,0xffce8a,0xffb6a6,0xffe6ea
 ]
 
 @derive(Copy)
@@ -61,23 +63,25 @@ priv fn vista_column(i: u64, step: u64, foreground: bool) -> VistaColumn {
     let reach = VISTA_REACH[i]*coast
     let strength = if i == 3 || i == 7 || i == 16 { 0.89 } else { 0.83 }
     let radius = if foreground { 216.0 } else { 321.0 }
-    let h = if foreground { reach*(0.59+0.079*x+0.048*(angle*5.0).sin()) } else { reach }
+    let roll = 0.021*(angle*4.0+1.1).cos()+0.014*(angle*7.0-0.8).sin()
+    let h = if foreground { reach*(0.56+0.079*x+0.063*(angle*5.0).sin())+roll }
+        else { reach*0.88-roll*0.38 }
     // A downward angle following the trail is essential. The skyline
     // descends ahead of the eye and climbs in the opposite direction.
     let top = h + 0.042 - 0.105*z - near*0.058
-    let floor = -0.104 - 0.176*z - near*0.018
+    let floor = -0.123 - 0.178*z - near*0.054
     VistaColumn {
         x: x*radius, z: z*radius, top: top*radius, base: floor*radius,
-        u: 0.0, strength: strength*coast*(1.0-near*0.32)
+        u: 0.0, strength: strength*coast*(0.90-near*0.17)
     }
 }
 
-priv fn vista_overlap(c: VistaColumn, column: u64) -> VistaColumn {
+priv fn vista_overlap(c: VistaColumn, column: f64) -> VistaColumn {
     let v = c
-    let x = column.to_f64()
+    let x = column
     v.u = (3.0 + 1529.0*x/34.0)/1536.0
-    if column < 2 { v.strength *= smooth(0.0,2.0,x) }
-    if column > 32 {
+    if column < 2.0 { v.strength *= smooth(0.0,2.0,x) }
+    if column > 32.0 {
         let f = smooth(32.0,34.0,x)
         v.strength *= (1.0-f)/(1.0-v.strength*f)
     }
@@ -99,12 +103,12 @@ priv fn vista_build(mut band: RidgeBand, i: u64, foreground: bool) {
     band.strength = -1.0
     let row = VISTA_ROWS[i]
     let level: [f64;4] = [0.0,0.48,0.79,1.0]
-    let opacity: [f64;4] = [0.95,1.0,0.46,0.0]
+    let opacity: [f64;4] = [0.93,1.0,0.72,0.0]
     let repeats: u64 = if foreground { 2 } else { 3 }
     for panel in 0..repeats {
-        let a = vista_overlap(vista_column(i,32*panel,foreground),0)
+        let a = vista_overlap(vista_column(i,32*panel,foreground),0.0)
         for k in 1..=34 {
-            let b = vista_overlap(vista_column(i,32*panel+k,foreground),k)
+            let b = vista_overlap(vista_column(i,32*panel+k,foreground),k.to_f64())
             for j in 0..3 {
                 vista_vertex(mut band,a,row,level[j],opacity[j])
                 vista_vertex(mut band,b,row,level[j],opacity[j])
@@ -118,11 +122,139 @@ priv fn vista_build(mut band: RidgeBand, i: u64, foreground: bool) {
     }
 }
 
+// Fill the interval between the high ridgeline and the playable valley
+// with the detailed lower part of the same atlas. A single shared angular
+// index across all panels keeps the crest continuous through the overlaps.
+priv fn vista_front(i: u64, step: u64) -> VistaColumn {
+    let phase = i.to_f64()*0.731
+    let angle = TAU*(step%320).to_f64()/320.0 + 0.41
+    let x = angle.sin()
+    let z = angle.cos()
+    let coast = if i == 9 || i == 12 { 1.0-smooth(-0.15,0.26,x) } else { 1.0 }
+    let swell = 0.47+0.22*(angle*3.0+phase).cos()+0.13*(angle*7.0-phase).sin()
+    let creases = 1.0-(angle*13.0+phase+1.3*(angle*5.0+phase).cos()).sin().abs()
+    let pockets = (angle*29.0+phase).sin()*(angle*11.0-phase).cos()
+    let fringe = (angle*85.0+phase*2.0).sin()+0.61*(angle*147.0-phase).sin()
+    let shape = swell+0.31*creases+0.066*pockets
+    let height = if i == 13 {
+        // Scalloped reef heads with rounded caps on a low limestone bench.
+        let crown = smooth(0.10,0.75,(angle*37.0+1.6*pockets).sin()+0.28*fringe)
+        let turret = smooth(0.48,0.81,shape+0.13*pockets)
+        0.031+0.065*swell+0.065*turret+0.025*crown+0.013*pockets+0.004*fringe
+    } else if i == 14 {
+        0.061*swell+0.005*(angle*13.0+phase).cos()
+    } else if i == 6 || i == 15 {
+        0.049*swell+0.059*smooth(0.48,0.66,shape)+0.011*pockets+0.002*fringe
+    } else if i == 3 || i == 7 || i == 16 {
+        (0.127*shape+0.009*fringe)*(if i == 16 { 0.62 } else { 1.0 })
+    } else {
+        let low = if i == 5 || i == 9 || i == 11 || i == 12 { 0.067 } else { 0.114 }
+        low*shape+0.008*fringe+0.007*pockets
+    }
+    let grade = -0.143*z-0.036
+    let crest = grade+height*coast
+    let weight = if i == 13 { 0.48+0.14*pockets+0.054*fringe }
+        else { 0.944+0.030*pockets+0.019*(angle*8.0-phase).sin() }
+    let radius = if i == 13 { 76.0 } else { 121.0 }
+    VistaColumn {
+        x: x*radius, z: z*radius, top: crest*radius, base: grade*radius,
+        u: 0.0, strength: weight*coast
+    }
+}
+
+priv fn vista_slope(mut band: RidgeBand, c: VistaColumn, i: u64, level: u64) {
+    // Clip a continuous texture at the skyline. Mapping the same texel to
+    // every crest would stretch the woods vertically over taller ridges.
+    let water = i == 13
+    let radius = if water { 76.0 } else { 121.0 }
+    let crest = (c.top-c.base)/radius
+    let toe = (0.019*(c.x*0.17+c.z*0.24).sin()+0.014*(c.z*0.67-c.x*0.35).sin())
+    let depth = if level == 0 { -crest } else if level == 1 { 0.012-crest }
+        else if level == 2 { 0.142+toe } else { 0.419+toe }
+    // Two half-circle panels give 460 horizontal texels per radian. Use
+    // the same vertical density until the foot rolls down into the haze.
+    let ripple = 0.009*(c.x*0.075+c.z*0.036).sin()
+    let texel = if level == 3 { 0.606+ripple } else {
+        bound(0.775+depth*1.18+ripple,0.574,0.970)
+    }
+    // The reef reuses the repeatable limestone from the wreck's seabed.
+    // The other habitats stay within their own panorama strip.
+    let u = if water { c.u*9.0+toe } else { c.u }
+    let w = if water { depth*3.1+2.0*ripple }
+        else { (VISTA_ROWS[i].to_f64()*339.0 + 6.0 + texel*324.0)/1024.0 }
+    let curve: [f64;4] = [1.0,0.997,0.813,0.644]
+    let alpha: [f64;4] = [0.0,1.0,0.90,0.0]
+    let p = times(pt(c.x,c.base-radius*depth,c.z),curve[level])
+    let weight = c.strength*alpha[level]
+    vert(mut band.verts,p,pt(0.0,1.0,0.0),0xffffff,weight,u,w)
+    band.transmission.push(weight.to_f32())
+}
+
+priv fn vista_tip(mut band: RidgeBand, anchor: VistaColumn, x: f64, y: f64, opacity: f64) {
+    let v = pt(anchor.x+anchor.z*x/76.0,anchor.top+y,anchor.z-anchor.x*x/76.0)
+    vert(mut band.verts,v,pt(0.0,1.0,0.0),0xffffff,opacity,x*0.12,y*0.15)
+    band.transmission.push(opacity.to_f32())
+}
+
+// Small fans of curled kelp break up the submerged skyline. Each blade
+// is a tapered ribbon in the same static batch as the limestone.
+priv fn vista_kelp(mut band: RidgeBand) {
+    let seed: u32 = 81623
+    for i in 0..52 {
+        let c = vista_front(13,(i*6+pick(mut seed,0.0,5.9).to_u64())%320)
+        let size = pick(mut seed,0.74,2.38)
+        let flow = pick(mut seed,-0.36,0.36)
+        for j in 0..5 {
+            let lean = (j.to_f64()-2.0)*0.37+flow
+            let h = size*pick(mut seed,0.76,1.79)*(1.13-0.31*lean.abs())
+            let w = size*pick(mut seed,0.055,0.136)
+            let x = lean*size
+            let k = pick(mut seed,-0.19,0.19)*size
+            let opacity = pick(mut seed,0.34,0.64)
+            for tip in 0..3 {
+                // Three triangles, shared corners, no alpha overdraw at the joint.
+                if tip == 0 {
+                    vista_tip(mut band,c,x*0.21-w,-0.77,opacity)
+                    vista_tip(mut band,c,x*0.21+w,-0.77,opacity)
+                    vista_tip(mut band,c,x*0.79+k-w,h*0.47,opacity)
+                } else {
+                    vista_tip(mut band,c,x*0.79+k-w,h*0.47,opacity)
+                    vista_tip(mut band,c,x*0.79+k+w,h*0.47,opacity)
+                    if tip == 1 { vista_tip(mut band,c,x*0.21+w,-0.77,opacity) }
+                    else { vista_tip(mut band,c,x+h*flow*0.4,h,opacity*0.47) }
+                }
+            }
+        }
+    }
+}
+
+priv fn vista_foothills(mut band: RidgeBand, i: u64) {
+    band.verts.clear()
+    band.transmission.clear()
+    band.strength = -1.0
+    if i == 13 { vista_kelp(mut band) }
+    for panel in 0..2 {
+        let a = vista_overlap(vista_front(i,160*panel),0.0)
+        for k in 1..=170 {
+            let b = vista_overlap(vista_front(i,160*panel+k),0.2*k.to_f64())
+            for j in 0..3 {
+                vista_slope(mut band,a,i,j)
+                vista_slope(mut band,b,i,j)
+                vista_slope(mut band,b,i,j+1)
+                vista_slope(mut band,a,i,j)
+                vista_slope(mut band,b,i,j+1)
+                vista_slope(mut band,a,i,j+1)
+            }
+            a = b
+        }
+    }
+}
+
 // Only the colour lanes are rewritten when the weather actually changes.
 // Geometry lives in local coordinates and can be shared by moving cameras.
 priv fn vista_grade(mut band: RidgeBand, i: u64, sky: SkyLight, near: bool) {
     let daylight = if i == 16 { 0xffe5ec } else { 0xfffaf0 }
-    let hue = blend_rgb(daylight,VISTA_COLOR[i],if near { 0.88 } else { 0.46 })
+    let hue = blend_rgb(daylight,VISTA_COLOR[i],if i == 13 { 0.99 } else if near { 0.88 } else { 0.46 })
     let evening = blend_rgb(hue,0xffa87d,0.64*(1.0-smooth(0.15,0.40,sky.sun.y)))
     let shade = blend_rgb(evening,0x405987,sky.night)
     let paint = tint(shade,0.80+0.20*sky.light)
@@ -148,17 +280,20 @@ priv fn vista_select(mut p: Panorama, id: i32, sky: SkyLight) {
     if p.habitat != i.to_i32() {
         vista_build(mut p.watershed,i,false)
         vista_build(mut p.spur,i,true)
+        vista_foothills(mut p.foothills,i)
         p.habitat = i.to_i32()
     }
     vista_grade(mut p.watershed,i,sky,false)
     vista_grade(mut p.spur,i,sky,true)
+    vista_grade(mut p.foothills,i,sky,true)
 }
 
 /// Render after native_dome and before depth-writing terrain. The analytic
 /// horizon remains the entire fallback when the image is unavailable.
 pub fn panorama_draw(mut p: Panorama, id: i32, eye: Point, sky: SkyLight) needs { GLDevice } {
-    if p.texture == 0 || id == 13 { return }
+    if p.texture == 0 { return }
     vista_select(mut p,id,sky)
+    if id == 13 { return }
     let far = 0.026*(eye.x*0.002).sin() - 0.016*(eye.z*0.0012).sin()
     let near = 0.052*((eye.x-eye.z)*0.0021).sin()
     gl_push(eye.x,eye.y,eye.z,far,0.0,0.0,1.0)
@@ -166,6 +301,17 @@ pub fn panorama_draw(mut p: Panorama, id: i32, eye: Point, sky: SkyLight) needs 
     gl_pop()
     gl_push(eye.x,eye.y,eye.z,near,0.0,0.0,1.0)
     gl_draw(p.spur.verts,p.texture,19)
+    gl_pop()
+}
+
+/// The programmable adapter fades terrain and scenery into this layer.
+/// The fixed-function version draws it behind the trees and landmarks.
+pub fn panorama_front(mut p: Panorama, id: i32, eye: Point, limestone: u32) needs { GLDevice } {
+    let material = if id == 13 { limestone } else { p.texture }
+    if material == 0 || p.habitat != id { return }
+    let front = 0.076*((eye.x*1.6-eye.z)*0.0027).sin()
+    gl_push(eye.x,eye.y,eye.z,front,0.0,0.0,1.0)
+    gl_draw(p.foothills.verts,material,19)
     gl_pop()
 }
 
@@ -181,6 +327,12 @@ test "panorama keeps UVs inside one atlas strip and shades in place" {
         let row = VISTA_ROWS[i].to_f32()*339.0
         assert p.watershed.verts.len()==3*34*3*6*12
         assert p.spur.verts.len()==2*34*3*6*12
+        let fronds: u64 = if i==13 { 52*5*9 } else { 0 }
+        assert p.foothills.verts.len()==(2*170*3*6+fronds)*12
+        assert p.foothills.verts.len()==p.foothills.transmission.len()*12
+        let start = vista_front(i,0)
+        let end = vista_front(i,320)
+        assert start.top==end.top && start.base==end.base
         for j in 0..p.watershed.transmission.len() {
             let idx = j*12
             let u = p.watershed.verts[idx]

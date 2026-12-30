@@ -150,9 +150,11 @@ priv fn glaze_profile(mut p: [f64], g: Glaze, ghost: bool) -> Point {
     p[5] = 1.0
     p[6] = 0.66
     if stock {
-        glaze_vec(mut p,7,pt(0.904,0.842,0.703))
-        glaze_vec(mut p,10,pt(0.634,0.205,0.130))
-        glaze_vec(mut p,13,pt(0.214,0.157,0.115))
+        // The original pigment IDs remain the keys for saved Redwood balls.
+        // Firing produces a warm ivory slip and a vermilion centre stripe.
+        glaze_vec(mut p,7,pt(1.0,0.928,0.791))
+        glaze_vec(mut p,10,pt(0.933,0.166,0.115))
+        glaze_vec(mut p,13,pt(0.264,0.132,0.059))
     } else {
         glaze_rgb(mut p,7,g.body)
         glaze_rgb(mut p,10,g.band)
@@ -166,11 +168,14 @@ priv fn glaze_profile(mut p: [f64], g: Glaze, ghost: bool) -> Point {
 
 /// Retain the strip's floating point pigments. A cell's U/V, RGB, alpha,
 /// smooth radial normal and local position occupy a single 12-float record.
-priv fn glaze_emit(mut v: Vec<f32>, raw: [f64], used: u64, alpha: f32) {
+priv fn glaze_emit(mut v: Vec<f32>, raw: [f64], used: u64, alpha: f32, axis: Point) {
     let offset: u64 = 0
     while offset < used {
-        v.push(0.0)
-        v.push(0.0)
+        // Map the actual latitude after each enamel's wave distortion.
+        // Match the U scale around the widest part of the sphere.
+        let t = axis.x*raw[offset+3]+axis.y*raw[offset+4]+axis.z*raw[offset+5]
+        v.push(raw[offset+10].to_f32())
+        v.push((0.5+t*(0.32+0.18*t*t*t*t)).to_f32())
         for i in 6..9 { v.push(raw[offset+i].to_f32()) }
         v.push(alpha)
         for i in 3..6 { v.push(raw[offset+i].to_f32()) }
@@ -189,9 +194,8 @@ pub fn bake_glaze(mut v: Vec<f32>, g: Glaze, ghost: bool) {
     for row in 0..rows {
         let used = ceramic_strip(mut p,mut strip,row.to_u32())
         assert used > 0 && used%36 == 0
-        glaze_emit(mut v,strip,used.to_u64(),alpha)
+        glaze_emit(mut v,strip,used.to_u64(),alpha,axis)
     }
-    if p[4] != 0.0 { glaze_patina(mut v,mut p,axis) }
 }
 
 pub fn bake_ball(mut v: Vec<f32>, index: i32, body: u32, trim: u32, ghost: bool) {
@@ -203,112 +207,39 @@ pub fn bake_ball(mut v: Vec<f32>, index: i32, body: u32, trim: u32, ghost: bool)
     bake_glaze(mut v,g,ghost)
 }
 
-/// Redwood's stamp and chips follow the turned body as it rotates. Work on
-/// the tangent plane, then project back onto the sphere for radial normals.
-priv fn glaze_mark(mut v: Vec<f32>, n: Point, radius: f64, color: u32) {
-    vert(mut v,times(n,radius),n,color,1.0,0.0,0.0)
-}
-
-priv fn glaze_spot(mut v: Vec<f32>, mut seed: u32, n: Point, size: f64, aspect: f64,
-                   color: u32, count: u64, lift: f64) {
-    let x = glaze_basis(n)
-    let y = cross3(n,x)
-    let phase = random(mut seed)*TAU
-    let r = 0.66+lift
-    let previous = n
-    for j in 0..=count {
-        let a = TAU*j.to_f64()/count.to_f64()
-        let w = size*(0.95+0.09*(3.0*a+phase).sin()+0.055*(5.0*a-0.7*phase).cos())
-        let current = unit3(plus(n,plus(times(x,a.cos()*w),times(y,a.sin()*w*aspect))))
-        if j != 0 {
-            glaze_mark(mut v,n,r,color)
-            glaze_mark(mut v,previous,r,color)
-            glaze_mark(mut v,current,r,color)
-        }
-        previous = current
-    }
-}
-
-priv fn glaze_ribbon(mut v: Vec<f32>, a: Point, b: Point, c: Point, d: Point, color: u32) {
-    glaze_mark(mut v,a,0.66115,color)
-    glaze_mark(mut v,b,0.66115,color)
-    glaze_mark(mut v,c,0.66115,color)
-    glaze_mark(mut v,a,0.66115,color)
-    glaze_mark(mut v,c,0.66115,color)
-    glaze_mark(mut v,d,0.66115,color)
-}
-
-priv fn glaze_on_band(axis: Point, n: Point) -> bool {
-    (axis.x*n.x+axis.y*n.y+axis.z*n.z).abs() < 0.265
-}
-
-priv fn glaze_normal(mut seed: u32) -> Point {
-    let h = random(mut seed)*2.0-1.0
-    let a = TAU*random(mut seed)
-    let width = (1.0-h*h).sqrt()
-    pt(width*a.cos(),h,width*a.sin())
-}
-
-priv fn glaze_patina(mut v: Vec<f32>, mut p: [f64], axis: Point) {
-    let seed: u32 = 674301
-    let maker = unit3(pt(0.572,-0.147,-0.807))
-    glaze_spot(mut v,mut seed,maker,0.059,0.84,0x855e3a,18,0.0012)
-    glaze_spot(mut v,mut seed,maker,0.037,0.79,0x473422,14,0.00185)
-    let cut = unit3(plus(maker,pt(0.010,0.012,0.005)))
-    glaze_spot(mut v,mut seed,cut,0.019,0.48,0xb2936a,10,0.0022)
-    for _ in 0..56 {
-        let n = glaze_normal(mut seed)
-        let size = 0.003+0.011*random(mut seed)*random(mut seed)
-        let aspect = 0.58+random(mut seed)*0.57
-        let color: u32 = if glaze_on_band(axis,n) { 0x682819 } else { 0x9e896d }
-        glaze_spot(mut v,mut seed,n,size,aspect,color,5,0.0012)
-    }
-    // Sample both meandering edges of the original stripe.
-    for j in 0..20 {
-        let angle = random(mut seed)*TAU
-        let edge = if j%2 == 1 { 1.0 } else { -1.0 }
-        let lat = edge*(EDGE_ANGLE+0.002+random(mut seed)*0.019)
-        let status = porcelain_point(mut p,lat,angle)
-        assert status == 0
-        let n = pt(p[104],p[105],p[106])
-        let size = 0.012+random(mut seed)*0.015
-        let aspect = 0.30+random(mut seed)*0.5
-        glaze_spot(mut v,mut seed,n,size,aspect,0xb4926b,5,0.00165)
-    }
-    // Curved slip scratches. A few have an exposed, lighter clay lip.
-    for i in 0..22 {
-        let n = glaze_normal(mut seed)
-        let bx = glaze_basis(n)
-        let by = cross3(n,bx)
-        let turn = random(mut seed)*TAU
-        let tangent = plus(times(bx,turn.cos()),times(by,turn.sin()))
-        let side = cross3(n,tangent)
-        let span = 0.040+random(mut seed)*0.110
-        let width = 0.0036+random(mut seed)*0.005
-        let bend = (random(mut seed)-0.5)*0.032
-        let red = glaze_on_band(axis,n)
-        let color: u32 = if red { 0x792b1b } else { 0xa18e70 }
-        let lip: u32 = if red { 0xba5b3b } else { 0xe9d5b1 }
-        let outer = n
-        let middle = n
-        let inner = n
-        for k in 0..5 {
-            let t = k.to_f64()*0.25
-            let arch = (t*TAU*0.5).sin()
-            let w = width*(0.12+0.88*arch)
-            let a = plus(n,plus(times(tangent,span*(t-0.5)),times(side,bend*arch)))
-            let left = unit3(plus(a,times(side,w)))
-            let mid = unit3(a)
-            let right = unit3(plus(a,times(side,-0.45*w)))
-            if k != 0 {
-                glaze_ribbon(mut v,middle,mid,left,outer,color)
-                if i%3 == 0 { glaze_ribbon(mut v,inner,right,mid,middle,lip) }
-            }
-            outer = left
-            middle = mid
-            inner = right
+/// A fired porcelain tile covers half a revolution. Fine crazing and kiln
+/// speckles live in its filtered albedo so they follow the paint exactly,
+/// without depth competition or floating slivers when the ball turns.
+pub fn ceramic_pixels() -> Vec<u8> {
+    let n: u64 = 256
+    let rgba = Vec.filled<u8>(n*n*4,255)
+    for y in 0..n {
+        let v = (0.5+y.to_f64())/256.0
+        // Ease the detail into one consistent colour at both pole fans.
+        let mask = smooth(0.016,0.128,std.f64.min(v,1.0-v))
+        if mask == 0.0 { continue }
+        for x in 0..n {
+            let u = (0.5+x.to_f64())/256.0
+            let i = (y*n+x)*4
+            let pool = texture_noise(u,v,6,9,437)
+            let bloom = texture_noise(u,v,14,13,7081)
+            let grain = texture_lattice(x.to_u32(),y.to_u32(),5329)
+            let dx = 0.032*(pool-0.5)+0.007*(texture_noise(u,v,29,25,126)-0.5)
+            let dy = 0.021*(bloom-0.5)+0.004*(grain-0.5)
+            let gap = texture_crust(u+dx,v+dy,13,932)
+            // The glassy coat hides most hairlines. Keep isolated amber fissures
+            // where the glaze is thin rather than a full grid of dark seams.
+            let line = (1.0-smooth(0.004,0.072,gap))*(0.12+0.88*smooth(0.24,0.86,pool))
+            let lip = smooth(0.048,0.097,gap)*(1.0-smooth(0.097,0.15,gap))
+            let spot = smooth(0.825,0.994,texture_noise(u,v,83,98,2931))
+            let clay = 0.018*(1.0-bloom)+0.016*pool+0.022*grain-0.032*lip
+            let stain = 0.165*line+0.145*spot*spot
+            rgba[i] = texture_byte(1.0-mask*(0.64*clay+0.69*stain))
+            rgba[i+1] = texture_byte(1.0-mask*(clay+stain))
+            rgba[i+2] = texture_byte(1.0-mask*(1.18*clay+1.23*stain))
         }
     }
+    rgba
 }
 
 test "native glaze presets, journal enamels and editable pigments" {
@@ -329,7 +260,9 @@ test "native glaze presets, journal enamels and editable pigments" {
             let y = mesh[k+10]
             let z = mesh[k+11]
             let r2 = x*x+y*y+z*z
-            assert r2 >= 0.43555 && r2 < 0.4386 && mesh[k+5] == 1.0
+            assert (r2-0.4356).abs() < 0.00001 && mesh[k+5] == 1.0
+            assert mesh[k] >= 0.0 && mesh[k] <= 2.0
+            assert mesh[k+1] >= -0.000001 && mesh[k+1] <= 1.000001
             assert x*mesh[k+6]+y*mesh[k+7]+z*mesh[k+8] > 0.6599
             k += 12*173
         }
@@ -339,4 +272,16 @@ test "native glaze presets, journal enamels and editable pigments" {
     bake_ball(mut mesh,13,0,0,true)
     assert mesh.len() == 572*36
     assert mesh[5] == 0.45 && mesh[3] > mesh[2]
+}
+
+test "ceramic crackle is opaque and softens to ivory at each pole" {
+    let tile = ceramic_pixels()
+    assert tile.len() == 256*256*4
+    let dark: u64 = 0
+    for k in 0..tile.len()/4 {
+        assert tile[k*4+3] == 255
+        if k < 256 || k >= 255*256 { assert tile[k*4+2] == 255 }
+        if tile[k*4+1] < 225 { dark += 1 }
+    }
+    assert dark > 100 && dark < 8192
 }

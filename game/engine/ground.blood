@@ -222,7 +222,19 @@ priv fn ground_distant(line: TrailLine, x: f64, shore: f64) -> Point {
     let height = if line.left == line.right { low } else {
         mix(low,road_ridge(line.z,x,line.seed,line.right),line.t)
     }
-    pt(p.x,shore+height,p.z)
+    // The textured foothills take over past the playable valley. An
+    // opaque ridge pushed through its fog used to hide the horizon.
+    let d = x.abs()
+    let skirt = smooth(62.0,164.0,d)
+    let sea = if x > 0.0 { mix(ground_coast(line.left),ground_coast(line.right),line.t) } else { 0.0 }
+    let drop = skirt*std.f64.max(0.0,d-70.0)*0.20*(1.0-sea)
+    pt(p.x,shore+height*(1.0-skirt)-drop,p.z)
+}
+
+priv fn ground_sample(line: TrailLine, x: f64) -> Point {
+    let edge: f64 = if x < 0.0 { -52.0 } else { 54.0 }
+    if x.abs() <= edge.abs() { return map_at(line,x) }
+    ground_distant(line,x,map_at(line,edge).y)
 }
 
 priv fn ground_ring(mut knots: [GroundKnot], base: u64, line: TrailLine, hole: GroundMouth) {
@@ -292,9 +304,9 @@ pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
                     times(minus(knots[here+k+1].p,knots[here+k-1].p),side)
                 }
                 let along = if row_index==0 {
-                    minus(map_at(start_high,x),map_at(start_low,x))
+                    minus(ground_sample(start_high,x),ground_sample(start_low,x))
                 } else if row_index+1==rows.len() {
-                    minus(map_at(end_high,x),map_at(end_low,x))
+                    minus(ground_sample(end_high,x),ground_sample(end_low,x))
                 } else {
                     minus(knots[next+k].p,knots[back+k].p)
                 }
@@ -339,9 +351,9 @@ priv struct GroundWave {
 
 priv fn ground_wave(line: TrailLine, paint: GroundPigment, west: bool, i: u64) -> GroundWave {
     let z = line.z
-    let a = if west { -18.66 } else { line.a-0.44 }
-    let b = if west { -8.13-0.66*(z*0.264).sin() } else { line.b+0.52 }
     let sea = if west { 0.0 } else { paint.coast }
+    let a = if west { -18.66 } else { line.a-0.44-0.54*sea }
+    let b = if west { -8.13-0.66*(z*0.264).sin() } else { line.b+0.52 }
     let t = GROUND_SURF[i]
     let x = if i <= 8 { mix(a,b,t) } else { b+t-1.0 }
     let crest = (z*0.91+x*2.39+line.phase).sin()
@@ -352,17 +364,23 @@ priv fn ground_wave(line: TrailLine, paint: GroundPigment, west: bool, i: u64) -
     let normal = unit3(pt(0.083*crest,1.0,0.12+0.11*ripple))
     let bank = std.f64.min(x-a,mix(b-x,100.0,sea))
     let rim = 1.0-smooth(0.2,1.4,bank)
-    let glint = smooth(0.17,1.0,0.49*crest+0.51*ripple)
-    let foam = rim*(0.21+0.64*glint)*(0.52+0.48*sea)
+    // A broken backwash line follows the contour of the actual beach.
+    // Wind streaks belong to the texture at sea, where the mesh is wider.
+    let spacing = 1.23+0.44*(0.71*z+0.39*ripple).sin()+0.28*crest
+    let breaker = 1.0-smooth(0.04,0.62,(bank-spacing).abs())
+    let glint = smooth(0.17,1.0,0.49*crest+0.51*ripple)*(1.0-0.92*sea*smooth(2.0,9.0,bank))
+    let froth = (0.50+0.47*glint)*rim + (0.37+0.13*ripple)*breaker
+    let foam = bound(mix(rim*(0.16+0.56*glint),froth,sea),0.0,0.94)
     let distance = smooth(9.0,115.0,x)
-    let pigment = blend_rgb(paint.stream, 0x285979, distance*0.69)
+    let lagoon = blend_rgb(paint.stream,0x337880,sea*0.39)
+    let pigment = blend_rgb(lagoon,0x234d69,distance*0.81)
     let highlight = blend_rgb(pigment,0xaccfe8,0.17+glint*0.35)
     let color = blend_rgb(highlight,0xf6fff9,foam)
     let flow = if west { paint.west } else {
         mix(paint.water*smooth(0.045,0.30,line.rill),1.0,sea)
     }
     let cover = if i >= 8 { sea } else if i == 0 { 0.0 } else { flow }
-    GroundWave { p: position, n: normal, color, alpha: cover*(0.75+0.12*glint+0.10*distance) }
+    GroundWave { p: position, n: normal, color, alpha: cover*(0.73+0.11*glint+0.11*distance+0.14*foam) }
 }
 
 priv fn ground_wave_put(mut surface: Vec<f32>, a: GroundWave) {

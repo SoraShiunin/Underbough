@@ -1,0 +1,115 @@
+/// Attach the Blood material to the corresponding WebGL texture once,
+/// while its handle is live. No per-draw calls through this interface.
+namespace underbough
+
+priv const DEVICE_HAZE: i32 = 512
+
+priv fn device_extinction(id: i32) -> f64 {
+    if id == 13 { 2.26 } else if id == 9 || id == 12 { 1.91 } else { 1.49 }
+}
+
+// The fragment stage reaches zero coverage at this radial distance.
+// Leave 64 m for the full cell, bank sweep and overhanging landmarks.
+priv fn device_sight(id: i32, fog: f64) -> f64 {
+    fog*device_extinction(id)/1.93+64.0
+}
+
+// A world-anchored light projection. Red is canopy transmission, green
+// is the refracted grid of the sea surface. Both channels are periodic.
+priv fn device_light_field() -> u32 needs { GLDevice } {
+    let pixels = Vec.filled<u8>(256*256*4,255)
+    for y in 0..256 {
+        let v = (0.5+y.to_f64())/256.0
+        for x in 0..256 {
+            let u = (0.5+x.to_f64())/256.0
+            let k = (y*256+x)*4
+            let a = texture_noise(u,v,6,5,21)
+            let b = texture_noise(u,v,15,12,376)
+            let c = texture_noise(u,v,34,32,1517)
+            let d = texture_noise(u,v,87,68,227)
+            let openings = 0.39*a+0.29*b+0.21*c+0.11*d
+            let light = smooth(0.39,0.64,openings)
+            let edge = texture_crust(u+0.043*b+0.026*a,v+0.022*b+0.063*a,9,1194)
+            let wave = 0.48*(1.0-smooth(0.01,0.11,edge))+0.52*(1.0-smooth(0.0,0.39,edge))
+            pixels[k] = texture_byte(light)
+            pixels[k+1] = texture_byte(wave)
+            pixels[k+2] = texture_byte(0.65*a+0.35*b)
+        }
+    }
+    gl_upload(256,256,pixels,true)
+}
+
+priv const CANOPY_COVER: [f64;17] = [
+    0.93,0.81,0.61,0.0,0.79,0.53,0.0,0.16,0.87,0.0,0.63,0.46,0.0,0.0,0.0,0.0,0.0
+]
+
+priv fn device_probe(tex: u32, field: u32, id: i32, eye: Point, sky: SkyLight, time: f64) needs { ImageHost } {
+    let i = id.to_u64()
+    let floor = GROUND_TONES[5*i]
+    let r = ((floor>>16)&255).to_f32()/255.0
+    let g = ((floor>>8)&255).to_f32()/255.0
+    let b = (floor&255).to_f32()/255.0
+    let top = if id == 13 || tex == 0 { -1.0 } else { (VISTA_ROWS[i].to_f64()*339.0 + 8.0)/1024.0 }
+    let underwater = id == 13
+    let intensity = sky.light*(1.0-0.60*sky.wet)
+    let shade = if field == 0 { 0.0 } else if underwater { -1.28*intensity } else { CANOPY_COVER[i]*intensity }
+    let rate = if underwater { 1.0/8.4 } else { 1.0/13.7 }
+    let wind = if underwater { 0.011*time } else { 0.003*(time*0.52).sin() }
+    // Project the whole scene onto a single light plane. Reduce the large
+    // world offset before conversion to f32 on exceptionally long rides.
+    let slope = -1.0/std.f64.max(0.42,sky.sun.y)
+    let sx = sky.sun.x*slope
+    let sz = sky.sun.z*slope
+    let x = texture_fract((eye.x+eye.y*sx)*rate+wind)
+    let z = texture_fract((eye.z+eye.y*sz)*rate+0.67*wind)
+    // Normalized by fog density, so the veil also moves in with weather.
+    // Keep silhouettes readable in blue water and let coasts dissolve later.
+    let surf = id == 9 || id == 12
+    let start: f32 = if underwater { 0.92 } else if surf { 0.64 } else { 0.44 }
+    let end = device_extinction(id).to_f32()
+    let params: [f32;16] = [r,g,b,top.to_f32(),
+        x.to_f32(),z.to_f32(),rate.to_f32(),shade.to_f32(),
+        sx.to_f32(),sz.to_f32(),texture_fract(wind*4.0).to_f32(),texture_fract(wind*3.0).to_f32(),
+        start,end,if underwater { 0.68 } else { 0.91 },texture_fract(time*0.024).to_f32()]
+    ImageHost.probe(tex,field,params)
+}
+
+// Store signed central differences in two channels. Filter the slopes
+// together across mip levels so relief remains stable at grazing angles.
+priv fn slope_pair(c: u8, d: u8) -> u8 {
+    let n = 128+c.to_i32()-d.to_i32()
+    std.num.min(255,std.num.max(0,n)).to_u8()
+}
+
+priv fn slope_map(size: i32, pixels: [u8]) -> Vec<u8> {
+    let n = size.to_u64()
+    let mask = n-1
+    let lum = Vec.filled<u8>(n*n,0)
+    for i in 0..n*n {
+        let k = i*4
+        // Transparent foliage must not produce an opaque dark outline.
+        let sum = pixels[k].to_u32()+2*pixels[k+1].to_u32()+pixels[k+2].to_u32()
+        lum[i] = if pixels[k+3]<64 { 208 } else { (sum/4).to_u8() }
+    }
+    let out = Vec.filled<u8>(2*n*n,0)
+    for y in 0..n {
+        let at = y*n
+        let up = ((y+mask)&mask)*n
+        let down = ((y+1)&mask)*n
+        for x in 0..n {
+            let k = (at+x)*2
+            out[k] = slope_pair(lum[at+((x+1)&mask)],lum[at+((x+mask)&mask)])
+            out[k+1] = slope_pair(lum[down+x],lum[up+x])
+        }
+    }
+    move out
+}
+
+priv fn device_material(side: i32, pixels: [u8], response: [f32;8]) -> u32 needs { GLDevice, ImageHost } {
+    let name = gl_upload(side,side,pixels,true)
+    if name != 0 {
+        let grad = if response[0]>0.0 { slope_map(side,pixels) } else { Vec.new<u8>() }
+        ImageHost.surface(name,response,side,grad)
+    }
+    name
+}

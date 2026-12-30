@@ -3,6 +3,8 @@
 namespace underbough
 
 pub extern service ImageHost {
+    fn surface(handle: u32, response: [f32], size: i32, slopes: [u8]) = "ub_surface"
+    fn probe(handle: u32, field: u32, params: [f32]) = "ub_probe"
     fn size(name: [u8], mut dimensions: [i32]) -> i32 = "ub_image_size"
     fn read(name: [u8], mut data: [u8]) -> bool = "ub_image_copy"
 }

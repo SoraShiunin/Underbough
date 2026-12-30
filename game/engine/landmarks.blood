@@ -28,48 +28,157 @@ priv fn lm_staff(mut v: Vec<f32>, a: Point, b: Point, r: f64, c: u32, near: bool
 
 /// Grow a tuft, fern crown, flower or sea anemone around a common calyx.
 priv fn lm_rosette(mut v: Vec<f32>, p: Point, width: f64, height: f64, c: u32, accent: u32, near: bool) {
-    let count = lm_lod(near,21,7)
+    let count = lm_lod(near,10,7)
+    let spin = 0.76*p.x+0.97*p.z+p.y
     for i in 0..count {
         let q = i.to_f64()
         let t = q/count.to_f64()
-        let a = q*2.39996
-        let tip = lm_radial(p,a,width*(1.0-0.8*t),height*(0.14+0.87*t+0.08*(q*3.0).sin()))
-        plume(mut v,p,tip,width*(0.22+0.08*t),height*0.25,blend_rgb(c,accent,t))
+        let a = q*2.39996+spin
+        let tip = lm_radial(p,a,width*(1.0-0.76*t),height*(0.16+0.91*t+0.09*(q*3.0).sin()))
+        let tone = blend_rgb(c,accent,0.15+0.72*t)
+        if !near {
+            plume(mut v,p,tip,width*(0.37+0.08*t),height*0.26,tone)
+            continue
+        }
+        let r = width*(0.175+0.049*(a*1.25).cos())
+        let rib = lm_shift(lerp3(p,tip,0.44),0.0,height*(0.34-0.16*t),0.0)
+        let arch = lm_shift(lerp3(p,tip,0.83),0.0,height*(0.18-0.086*t),0.0)
+        let side = pt(-a.sin()*r,0.0,a.cos()*r)
+        let edge = lm_shift(rib,0.0,-0.43*r,0.0)
+        let end = lm_shift(arch,0.0,-0.17*r,0.0)
+        let l = plus(edge,side)
+        let r1 = minus(edge,side)
+        let l2 = plus(end,times(side,0.64))
+        let r2 = minus(end,times(side,0.64))
+        let hue = blend_rgb(tone,accent,0.55)
+        tri(mut v,p,l,rib,tint(tone,0.75))
+        tri(mut v,p,rib,r1,tint(tone,0.65))
+        lm_bed(mut v,rib,l,l2,arch,tone,hue)
+        lm_bed(mut v,r1,rib,arch,r2,tint(tone,0.82),tone)
+        tri(mut v,arch,l2,tip,hue)
+        tri(mut v,r2,arch,tip,tint(hue,0.93))
     }
 }
 
-/// Strata drift together. Taper toward the crown, breaking the skyline with
-/// a common set of vertical joints shared by every layer of the rock.
+/// A face, including both triangles of a flat quad, keeps the same projection.
+/// Work in local metres before the trail bends and use the stand's stone tag.
+/// The two metre grain is continuous across coplanar shelves and seams.
+priv fn lm_stone(mut v: Vec<f32>, start: u64) {
+    let k = start
+    while k+35 < v.len() {
+        let x = v[k+6].abs()
+        let y = v[k+7].abs()
+        let z = v[k+8].abs()
+        let horizontal: u64 = if x > y && x > z { 11 } else { 9 }
+        let vertical: u64 = if y >= x && y >= z { 11 } else { 10 }
+        for j in 0..3 {
+            let i = k+12*j
+            v[i] = 512.0+v[i+horizontal]*0.5
+            v[i+1] = v[i+vertical]*0.5
+        }
+        k += 36
+    }
+}
+
+/// Retain a fractured plane normal while the lower edge picks up the
+/// adjacent bed's shadow. A,B are the lower edge and D,C the upper edge.
+priv fn lm_bed(mut v: Vec<f32>, a: Point, b: Point, c: Point, d: Point, low: u32, high: u32) {
+    let n = unit3(cross3(minus(c,a),minus(d,b)))
+    vert(mut v,a,n,low,1.0,0.0,0.0)
+    vert(mut v,b,n,low,1.0,1.0,0.0)
+    vert(mut v,c,n,high,1.0,1.0,1.0)
+    vert(mut v,a,n,low,1.0,0.0,0.0)
+    vert(mut v,c,n,high,1.0,1.0,1.0)
+    vert(mut v,d,n,high,1.0,0.0,1.0)
+}
+
+/// Both cuts pass through the same major shelves. Each buttress has its
+/// own drainage flutes, offset bedding planes and a chipped top bevel.
 priv fn lm_tor(mut v: Vec<f32>, center: Point, w: f64, d: f64, top: f64, lean: f64, base: u32, cap: u32, near: bool) {
-    let count = lm_lod(near,17,8)
-    let rows = lm_lod(near,11,4)
-    let phase = center.z*0.33+center.x*0.8
+    let start = v.len()
+    let count = lm_lod(near,18,9)
+    let phase = center.z*0.33+center.x*0.8+w*0.57
+    let height: [f64; 11] = [0.0,0.189,0.321,0.407,0.436,0.594,0.714,0.762,0.856,0.959,1.0]
+    let profile: [f64; 11] = [1.01,0.98,0.84,0.77,0.865,0.81,0.726,0.767,0.641,0.695,0.612]
+    let light: [f64; 11] = [0.53,0.69,0.96,0.80,0.69,1.04,0.86,0.76,1.07,0.93,1.06]
     let low: [Point; 18] = [pt(0.0,0.0,0.0); 18]
     let high: [Point; 18] = [pt(0.0,0.0,0.0); 18]
-    for j in 0..=rows {
-        let t = j.to_f64()/rows.to_f64()
-        let size = 1.0-0.34*t+0.082*(t*18.0+phase).cos()
-        let rim = if j == rows { 0.9 } else { 1.0 }
-        let pigment = if j == rows { cap } else { tint(base,0.82+t*0.26+0.10*(j.to_f64()*2.2+phase).cos()) }
+    let radial: [Point; 18] = [pt(0.0,0.0,0.0); 18]
+    let groove: [f64; 18] = [0.0; 18]
+    for i in 0..count {
+        let a = TAU*i.to_f64()/count.to_f64()+phase
+        let ridge = 0.074*(3.0*a+phase).sin()+0.049*(5.0*a+0.27*phase).cos()
+        let lip = 0.37*(2.0*a).sin()+0.18*(5.0*a).cos()+0.073*(8.0*a).sin()
+        radial[i] = pt(w*a.cos(),lip,-d*a.sin())
+        groove[i] = ridge
+    }
+    let previous: u64 = 0
+    for j in 0..11 {
+        if !near && (j==1 || j==3 || j==5 || j==7) { continue }
+        let t = height[j]
+        let f = j.to_f64()
+        let band = (phase+f*2.7).sin()
+        let pigment = if j==10 { cap } else { blend_rgb(base,cap,if j==9 { 0.28 } else { 0.079+0.065*band }) }
         for i in 0..count {
-            let a = TAU*i.to_f64()/count.to_f64()+phase
-            let wave = 0.063*(3.0*a+t).sin()+0.062*(a*7.0+phase).cos()
-            let r = size*rim*(1.0+wave)
-            let y = mix(-4.1,top,t)+t*(0.34*(2.0*a).sin()+0.22*(5.0*a).cos())
-            high[i] = lm_shift(center,w*r*a.cos()+t*lean,y,-d*r*a.sin())
+            let dir = radial[i]
+            let chip = (dir.x*3.1+dir.z*4.9+f*2.3).sin()
+            let r = profile[j]*(1.0+groove[i]+0.024*band+0.027*chip)
+            let y = mix(-4.1,top,t)+t*dir.y+0.085*chip
+            high[i] = lm_shift(center,dir.x*r+t*lean,y,dir.z*r)
         }
         if j>0 {
             for i in 0..count {
                 let k = (i+1)%count
-                let color = tint(pigment,0.94+0.08*(i.to_f64()*3.32).sin())
-                quad(mut v,low[i],low[k],high[k],high[i],color)
-                if j == rows {
-                    tri(mut v,high[i],high[k],lm_shift(center,lean,top+0.13,0.0),cap)
+                let wall = 0.98+0.61*(groove[i]+groove[k])+0.038*band
+                let shade = if j==10 { 0.76 } else { light[previous] }
+                lm_bed(mut v,low[i],low[k],high[k],high[i],tint(pigment,shade*wall),tint(pigment,light[j]*wall))
+                if j == 10 {
+                    tri(mut v,high[i],high[k],lm_shift(center,lean,top+0.13,0.0),tint(cap,1.0+0.29*groove[i]))
                 }
             }
         }
         low = high
+        previous = j
     }
+    lm_stone(mut v,start)
+}
+
+/// A split, wind-polished lintel. The undercut and the lateral shear are
+/// visible in silhouette even when only the three principal rings remain.
+priv fn lm_capstone(mut v: Vec<f32>, p: Point, w: f64, h: f64, d: f64, c: u32, crown: u32, near: bool) {
+    let start = v.len()
+    let n = lm_lod(near,14,7)
+    let profile: [f64; 5] = [0.58,0.93,1.0,0.86,0.71]
+    let rise: [f64; 5] = [-0.91,-0.41,0.15,0.27,0.83]
+    let shade: [f64; 5] = [0.67,0.92,1.02,0.79,1.12]
+    let phase = p.z*0.66+p.x*0.74
+    let center = lm_shift(p,w*0.091,h,0.0)
+    let base = lm_shift(p,-w*0.08,-h,0.0)
+    let prev: [Point; 14] = [base; 14]
+    for j in 0..5 {
+        if !near && (j==1 || j==3) { continue }
+        let row: [Point; 14] = [p; 14]
+        for i in 0..n {
+            let a = TAU*i.to_f64()/n.to_f64()+phase
+            let notch = 0.076*(3.0*a+phase).sin()+0.039*(5.0*a+rise[j]).cos()
+            let r = profile[j]*(1.0+notch)
+            let y = h*(rise[j]+0.18*a.sin()+notch)
+            row[i] = lm_shift(p,w*(r*a.cos()+0.094*rise[j]),y,-d*r*a.sin())
+        }
+        for i in 0..n {
+            let k = (i+1)%n
+            if j==0 {
+                tri(mut v,base,row[k],row[i],tint(c,0.62))
+            } else {
+                let wall = if j==4 { blend_rgb(c,crown,0.74) } else { c }
+                let face = tint(wall,0.96+0.07*(row[i].z+phase).sin())
+                lm_bed(mut v,prev[i],prev[k],row[k],row[i],tint(face,shade[j-1]),tint(face,shade[j]))
+                if j==4 { tri(mut v,row[i],row[k],center,crown) }
+            }
+        }
+        prev = row
+    }
+    lm_stone(mut v,start)
 }
 
 /// A flared base with woody buttresses that spread in the running direction.
@@ -87,22 +196,52 @@ priv fn lm_stump(mut v: Vec<f32>, p: Point, foot: Point, width: f64, bark: u32, 
     }
 }
 
+/// Asymmetric branch fans with a shaded underside. A torn outline is more
+/// legible at the scale of these crowns than a collection of smooth spheres.
+priv fn lm_bough(mut v: Vec<f32>, p: Point, r: f64, h: f64, color: u32, n: u64, branch: bool) {
+    let spin = 0.75*p.x+0.34*p.y+0.93*p.z
+    let low = lm_shift(p,-0.14*r,-h,0.0)
+    let top = lm_shift(p,r*0.16,h,0.09*r)
+    let first = p
+    let last = p
+    for i in 0..=n {
+        let a = TAU*i.to_f64()/n.to_f64()+spin
+        let spread = r*(1.0+0.136*(a*3.0+spin).sin()+0.116*(a*5.0).cos())
+        let lift = h*(0.26*(a*2.0).sin()+0.18*(a*7.0+spin).cos())
+        let tip = if i==n { first } else { lm_radial(p,-a,spread,lift) }
+        if i==0 { first = tip }
+        else {
+            let shade = tint(color,0.98+0.085*(a*4.0+spin).cos())
+            tri(mut v,last,tip,top,tint(shade,1.08))
+            tri(mut v,tip,last,low,tint(shade,0.68))
+            if branch {
+                let fork = lm_shift(lerp3(p,tip,0.56),0.0,h*0.2,0.0)
+                let end = lm_shift(lm_radial(p,-a+0.27,spread*1.23,lift),0.0,-0.4*h,0.0)
+                plume(mut v,fork,end,r*0.56,h*0.62,shade)
+                if i%2==1 {
+                    let sap = lm_radial(fork,-a-0.44,r*0.74,h*0.53)
+                    plume(mut v,fork,sap,r*0.37,h*0.41,tint(shade,1.14))
+                }
+            }
+        }
+        last = tip
+    }
+}
+
 priv fn lm_canopy(mut v: Vec<f32>, p: Point, size: f64, dark: u32, gold: u32, near: bool) {
-    lm_dot(mut v,p,size*0.81,size*0.33,size*0.76,dark,near)
-    let count = lm_lod(near,11,4)
+    lm_bough(mut v,p,size*0.86,size*0.49,dark,lm_lod(near,14,7),near)
+    let count = lm_lod(near,9,5)
     for i in 0..count {
         let k = i.to_f64()
-        let a = k*2.39996
-        let r = size*(0.38+0.063*(k*2.6).cos())
-        let t = k/count.to_f64()
-        let q = lm_radial(p,a,size*(0.8-t*0.48),size*(0.08+0.25*t))
-        let color = blend_rgb(dark,gold,0.32+t*0.68)
-        globe(mut v,q,pt(r,r*0.66,r),lm_lod(near,7,4),lm_lod(near,4,2),color)
+        let a = k*2.39996+p.x*0.82+p.y*0.56
+        let r = size*(0.392+0.067*(k*2.6).cos())
+        let t = if i<5 { k*0.104 } else { 0.48+(k-5.0)*0.154 }
+        let q = lm_radial(p,a,size*(0.74-t*0.45),size*(0.04+0.36*t+0.09*a.sin()))
+        let color = blend_rgb(dark,gold,0.27+t*0.66+0.093*(a*3.0).cos())
+        lm_bough(mut v,q,r,r*0.62,color,lm_lod(near,8,4),near)
         if near {
-            for j in 0..6 {
-                let b = a+j.to_f64()*1.04
-                plume(mut v,lm_radial(q,b,r*0.54,0.0),lm_radial(q,b,r*1.41,-0.23*r),r*0.26,r*0.26,tint(color,1.08+0.19*b.sin()))
-            }
+            let fork = lm_shift(p,0.0,-0.17*size,0.0)
+            limb(mut v,fork,q,r*0.11,r*0.041,4,blend_rgb(0x653c27,dark,0.42))
         }
     }
 }
@@ -112,13 +251,21 @@ priv fn lm_bark(mut v: Vec<f32>, a: Point, b: Point, radius: f64, c: u32, near: 
     if near {
         let dir = minus(b,a)
         let axis = unit3(cross3(dir,pt(0.0,0.0,1.0)))
-        for i in 1..8 {
-            let t = i.to_f64()/9.0
+        let front = unit3(cross3(dir,axis))
+        for i in 1..6 {
+            let t = i.to_f64()/6.0
             let r = radius*(1.0-0.33*t)
-            let p = lm_shift(lerp3(a,b,t),0.0,0.0,-r)
-            let start = plus(p,times(axis,r*0.38*lm_side(i)))
-            let end = minus(p,times(axis,r*(0.35+0.32*(t*23.0).cos())*lm_side(i)))
-            limb(mut v,start,end,r*0.055,r*0.044,4,0x645749)
+            let core = lerp3(a,b,t)
+            let angle = 0.73*(31.0*t+a.x).sin()
+            let radial = plus(times(front,angle.cos()),times(axis,angle.sin()))
+            let lateral = plus(times(front,-angle.sin()),times(axis,angle.cos()))
+            let p = plus(core,times(radial,r*0.99))
+            let width = r*(0.32+0.13*(t*23.0).cos())
+            let base = plus(core,times(radial,0.91*r))
+            let start = plus(base,times(lateral,width))
+            let end = minus(base,times(lateral,width*0.86))
+            limb(mut v,start,p,r*0.009,r*0.078,4,0x766050)
+            limb(mut v,p,end,r*0.079,r*0.016,4,0x493935)
         }
     }
 }
@@ -567,6 +714,7 @@ priv fn lm_swamp(mut v: Vec<f32>, id: i32, variant: i32, near: bool) {
 /// sandstone wave share a continuous section, with a different deposition
 /// curve and bed sequence for each.
 priv fn lm_wave(mut v: Vec<f32>, id: i32, near: bool) {
+    let begin = v.len()
     let n = lm_lod(near,37,13)
     let ice: [u32; 14] = [0x5683a6,0x6799ba,0x62add3,0x81d0ed,0xa0e0f1,0xbee8ff,0xd4f2ff,
        0xebf8ff,0xf4ffff,0xe5edfa,0xd7e9f4,0xb5c6e4,0x788cb3,0x577490]
@@ -591,7 +739,8 @@ priv fn lm_wave(mut v: Vec<f32>, id: i32, near: bool) {
             for j in 0..14 {
                 let k = (j+1)%14
                 let color = if id==7 { ice[j] } else { clay[j] }
-                quad(mut v,prev[j],prev[k],row[k],row[j],tint(color,0.96+0.05*(t*51.0).sin()))
+                let wall = tint(color,0.98+0.07*(t*51.0).sin())
+                lm_bed(mut v,prev[j],row[j],row[k],prev[k],tint(wall,0.84),blend_rgb(wall,if id==7 { ice[k] } else { clay[k] },0.29))
                 if near && id!=7 && j>0 && j<10 {
                     lm_staff(mut v,prev[j],row[j],0.044,blend_rgb(color,0xffdb9c,0.63),false)
                 }
@@ -612,6 +761,7 @@ priv fn lm_wave(mut v: Vec<f32>, id: i32, near: bool) {
         }
         prev = row
     }
+    lm_stone(mut v,begin)
 }
 
 priv fn lm_scope(mut v: Vec<f32>, near: bool) {
@@ -727,6 +877,7 @@ priv fn lm_granite(mut v: Vec<f32>, variant: i32, near: bool) {
         lm_cable(mut v,near)
     } else if variant==0 {
         lm_tor(mut v,pt(15.2,0.0,1.8),6.2,5.31,6.6,-0.4,0x586371,0x919aa8,near)
+        let start = v.len()
         let core = pt(16.81,10.2,1.0)
         let n = lm_lod(near,36,13)
         let last: [Point; 6] = [core; 6]
@@ -747,6 +898,7 @@ priv fn lm_granite(mut v: Vec<f32>, variant: i32, near: bool) {
             }
             last = row
         }
+        lm_stone(mut v,start)
     } else {
         for j in 0..3 {
             let s = lm_side(j)
@@ -754,21 +906,33 @@ priv fn lm_granite(mut v: Vec<f32>, variant: i32, near: bool) {
             let center = pt(s*14.0,0.0,1.0-7.91*j.to_f64()*s)
             lm_tor(mut v,center,5.17,4.8,y,-1.31*s,0x707b7d,0x829562,near)
             let knob = lm_shift(center,-1.46*s,y+1.55,0.0)
-            lm_dot(mut v,knob,3.1,2.3,3.56,0x6f7473,near)
+            lm_capstone(mut v,knob,3.1,2.3,3.56,0x6f7473,0x91998a,near)
             let slab_top = lm_shift(knob,0.53*s,3.7,0.0)
-            lm_dot(mut v,slab_top,4.92,1.76,4.31,0x8f947a,near)
+            lm_capstone(mut v,slab_top,4.92,1.76,4.31,0x8f947a,0xb7ae89,near)
             lm_conifer(mut v,lm_shift(slab_top,0.0,0.4,0.0),9.2-1.1*j.to_f64(),near)
         }
     }
 }
 
 priv fn lm_bamboo(mut v: Vec<f32>, a: Point, b: Point, r: f64, near: bool) {
-    limb(mut v,a,b,r,r*0.9,lm_lod(near,10,5),0x6d8b40)
-    if near {
-        for j in 1..13 {
-            let t = j.to_f64()/13.0
-            let collar = r*(1.17-0.13*t)
-            limb(mut v,lerp3(a,b,t),lerp3(a,b,t+0.009),collar,collar,8,0xb7bd67)
+    // The stalk and gold node share their boundary rings. Taper gently
+    // between nodes rather than stacking detached collars over a straight pole.
+    let segments = lm_lod(near,8,4)
+    let sides = lm_lod(near,7,4)
+    let angle = a.x*1.17+a.z*2.6
+    let low = a
+    let old_r = r*1.05
+    for j in 1..=segments {
+        let t = j.to_f64()/segments.to_f64()
+        let gap = if j==segments { 0.0 } else { 0.007+0.002*(angle+8.0*t).sin() }
+        let shoulder = lerp3(a,b,t-gap)
+        let stem = r*(1.03-0.26*t)
+        let hue = blend_rgb(0x506e31,0xa0ae4f,0.12+0.55*t+0.18*(angle+31.7*t).cos())
+        limb(mut v,low,shoulder,old_r,stem,sides,hue)
+        if j<segments {
+            low = lerp3(a,b,t)
+            old_r = stem*1.126
+            limb(mut v,shoulder,low,stem,old_r,sides,0xb0ae62)
         }
     }
 }
@@ -979,6 +1143,7 @@ priv fn lm_silver(mut v: Vec<f32>, variant: i32, near: bool) {
 /// Pierced fins have a bevel on each edge. Where the profile rolls back
 /// through the center, the inside wall catches the light from the far side.
 priv fn lm_eye(mut v: Vec<f32>, center: Point, w: f64, h: f64, d: f64, pigment: u32, trim: u32, near: bool) {
+    let start = v.len()
     let count = lm_lod(near,32,14)
     let last: [Point; 8] = [center; 8]
     let radius: [f64; 8] = [0.91,1.08,1.54,1.73,1.71,1.43,1.13,0.87]
@@ -1002,6 +1167,7 @@ priv fn lm_eye(mut v: Vec<f32>, center: Point, w: f64, h: f64, d: f64, pigment: 
         }
         last = row
     }
+    lm_stone(mut v,start)
 }
 
 priv fn lm_erosion(mut v: Vec<f32>, id: i32, variant: i32, near: bool) {
@@ -1032,11 +1198,10 @@ priv fn lm_erosion(mut v: Vec<f32>, id: i32, variant: i32, near: bool) {
         }
     } else if variant==1 {
         lm_tor(mut v,pt(14.0,0.0,1.0),4.09,4.46,15.7,-0.46,rock,0x7b4032,near)
-        lm_dot(mut v,pt(13.45,17.1,1.0),6.53,3.24,5.32,0xc56030,near)
-        lm_dot(mut v,pt(13.06,19.84,0.68),5.41,1.24,4.73,0xde9146,near)
+        lm_capstone(mut v,pt(13.42,17.67,1.0),6.53,3.42,5.32,0xb0562e,0xe29d4c,near)
         lm_tor(mut v,pt(15.0,0.0,-7.0),4.31,4.54,9.78,-0.68,rock,top,near)
         lm_tor(mut v,pt(-13.0,0.0,-3.0),4.5,4.6,6.4,0.29,rock,top,near)
-        lm_dot(mut v,pt(-12.4,6.91,-2.93),4.09,1.86,3.94,0xaf5533,near)
+        lm_capstone(mut v,pt(-12.4,6.91,-2.93),4.09,1.86,3.94,0xaf5533,0xdb8d42,near)
     } else {
         lm_tor(mut v,pt(14.0,0.0,2.0),5.63,7.7,11.44,-1.7,rock,top,near)
         lm_tor(mut v,pt(18.0,0.0,6.0),4.21,5.92,19.5,-1.22,rock,top,near)
@@ -1059,16 +1224,11 @@ priv fn lm_erosion(mut v: Vec<f32>, id: i32, variant: i32, near: bool) {
 }
 
 priv fn lm_column(mut v: Vec<f32>, a: Point, b: Point, r: f64, near: bool) {
-    let shade: [u32; 5] = [0x42454a,0x4a4b52,0x363746,0x595860,0x6e7478]
-    let widths: [f64; 6] = [1.24,1.06,0.94,1.01,0.86,0.79]
-    let rows = lm_lod(near,5,2)
-    for i in 0..rows {
-        let low = lerp3(a,b,i.to_f64()/rows.to_f64())
-        let high = lerp3(a,b,(i+1).to_f64()/rows.to_f64())
-        limb(mut v,low,high,r*widths[i],r*widths[i+1],6,shade[i])
-    }
-    let end = lm_shift(b,0.0,0.23,0.0)
-    limb(mut v,b,end,r*widths[rows],0.0,6,0xadb2a7)
+    let phase = a.z*0.79+b.x*0.38
+    let gain = 0.97+0.13*(phase*1.47).cos()
+    // Keep the arch and ridge sockets fixed. The same split seams and
+    // sea-weathered crowns continue from the beach into the landmark.
+    geo_prism(mut v,a,b,r,0.18*phase.sin(),phase,gain,true,true,near)
 }
 
 priv fn lm_basalt(mut v: Vec<f32>, variant: i32, near: bool) {
@@ -1093,6 +1253,7 @@ priv fn lm_basalt(mut v: Vec<f32>, variant: i32, near: bool) {
             let center = pt(14.53,4.4,k*0.68-2.6)
             let last = lm_shift(center,r,0.0,0.0)
             lm_column(mut v,lm_shift(last,0.52,-9.6,0.0),last,1.3,near)
+            let begin = v.len()
             let n = lm_lod(near,14,6)
             for j in 1..=n {
                 let t = j.to_f64()/n.to_f64()
@@ -1103,6 +1264,7 @@ priv fn lm_basalt(mut v: Vec<f32>, variant: i32, near: bool) {
                 last = q
             }
             lm_dot(mut v,last,0.58,0.41,0.63,0x829394,false)
+            lm_stone(mut v,begin)
         }
     } else {
         for j in 0..15 {
@@ -1132,45 +1294,74 @@ priv fn lm_badlands(mut v: Vec<f32>, variant: i32, near: bool) {
             let w = 3.16+0.59*(k*4.0).sin()
             lm_tor(mut v,q,w,w*1.16,h,0.71*s,0xbd6c43,0xf2bc74,near)
             let top = lm_shift(q,0.71*s,h+0.38,0.0)
-            lm_dot(mut v,top,w*1.14,1.26,w*1.07,0x7c4031,near)
-            lm_dot(mut v,lm_shift(top,0.0,0.98,0.0),w*0.88,0.69,w,0xbe7749,near)
+            lm_capstone(mut v,top,w*1.14,1.51,w*1.07,0x803e2c,0xcf8956,near)
         }
     } else {
-        let palette: [u32; 10] = [0x884433,0xb55638,0xdd814d,0xf8c086,0xb25b38,
-            0x91412f,0xc06541,0xffd697,0xd97547,0xb56538]
+        // The channel opens over a talus apron. Resistant caprock keeps a
+        // long ledge while the softer beds underneath retreat into flutes.
+        // Identical cross sections in both cuts prevent a moving skyline.
+        let start = v.len()
+        let beds: [f64; 17] = [0.0,0.154,0.232,0.312,0.373,0.405,0.439,0.507,0.58,
+            0.624,0.692,0.717,0.763,0.843,0.909,0.965,1.0]
+        let section: [f64; 17] = [-1.46,-1.23,-0.41,0.14,0.26,-0.39,-0.36,-0.24,
+            0.51,0.21,0.51,0.08,-0.58,-0.36,0.48,0.09,0.74]
+        let palette: [u32; 19] = [0x873f2d,0xad5133,0xbe663d,0xdf9454,0x854431,
+            0xe7a863,0xbc6c43,0x97452f,0xbd6640,0xb75139,0x8c4334,0xb76545,0xf3b568,
+            0xc07746,0x995033,0xefa868,0xf3c080,0xce7d4a,0x884432]
         for side in 0..2 {
             let s = lm_side(side)
-            let n = lm_lod(near,40,13)
-            let last: [Point; 12] = [pt(0.0,0.0,0.0); 12]
+            let n = lm_lod(near,48,16)
+            let last: [Point; 20] = [pt(0.0,0.0,0.0); 20]
             for i in 0..=n {
                 let z = 34.0*i.to_f64()/n.to_f64()-18.0
-                let turn = (z*0.37+0.6).sin()
-                let gully = 0.7*(z*0.89+s).sin()+0.39*(z*1.63+s).sin()
-                let bend = 10.1+1.23*s*turn+0.68*gully
-                let open = 6.78*smooth(8.7,17.0,z.abs())
-                let roof = 21.7+2.42*(0.31*z+1.7*s).sin()+0.85*gully-0.26*open
-                let row: [Point; 12] = [pt(0.0,0.0,0.0); 12]
-                for j in 0..11 {
-                    let k = j.to_f64()
-                    let t = k*0.1
-                    let x = bend+0.78*(k*1.3+z*0.19).cos()-t*1.84+open
-                    let h = mix(-4.68,roof,t)+0.4*(t*24.0+z*0.31).sin()
+                let turn = (z*0.37+0.64).sin()
+                let gully = 0.71*(z*0.86+s).sin()+0.38*(z*1.64+s).sin()
+                let notch = smooth(0.19,1.08,gully)
+                let ledge = (z*0.41+1.8*s).sin()
+                let open = smooth(8.57+s*1.48,17.4,(z+0.64).abs())
+                let bend = 10.76+1.18*s*turn+0.71*gully+4.46*open
+                let roof = 21.78+1.88*ledge+0.81*(z*1.61).sin()-2.35*notch-open*(11.91+s*2.85)
+                let row: [Point; 20] = [pt(0.0,0.0,0.0); 20]
+                for j in 0..17 {
+                    let t = beds[j]
+                    let fold = (16.71*t+z*0.34+s).cos()
+                    let lip = (38.73*t-z*1.81).sin()
+                    let x = std.f64.max(6.72,bend+section[j]+0.62*fold+0.19*lip+1.06*notch-1.42*t)
+                    let h = mix(-4.68,roof,t)+0.27*fold+0.08*lip
                     row[j] = pt(x*s,h,z)
                 }
-                row[11] = pt(22.5*s,-4.5,z)
+                let ridge = 18.84+0.45*ledge+0.18*gully
+                row[17] = pt(ridge*s,roof-0.16+0.43*turn,z)
+                row[18] = pt((ridge+2.53)*s,roof*0.71,z)
+                row[19] = pt((23.2+0.61*gully)*s,-4.62,z)
                 if i>0 {
-                    for j in 0..11 {
-                        let color = tint(palette[j%10],0.89+0.13*gully)
-                        if side==0 { quad(mut v,last[j],last[j+1],row[j+1],row[j],color) }
-                        else { quad(mut v,row[j],row[j+1],last[j+1],last[j],color) }
+                    for j in 0..19 {
+                        let wash = 0.99-0.18*notch-0.057*gully+0.061*ledge
+                        let toe = tint(palette[j],wash*(if j==5 || j==12 { 0.73 } else { 0.91 }))
+                        let lip = tint(blend_rgb(palette[j],palette[(j+1)%19],0.25),wash*1.07)
+                        if side==0 { lm_bed(mut v,row[j],last[j],last[j+1],row[j+1],toe,lip) }
+                        else { lm_bed(mut v,last[j],row[j],row[j+1],last[j+1],toe,lip) }
                     }
                 }
                 if i==0 || i==n {
-                    for j in 0..10 { tri(mut v,row[j],row[j+1],row[11],palette[j]) }
+                    // Wrap the strata around the broken end of the bluff. A
+                    // fan would make each layer converge at a single point.
+                    let rim = row[19]
+                    for j in 0..16 {
+                        let t = beds[j+1]
+                        let next = if j==15 { row[17] } else if t<=beds[10] {
+                            lerp3(row[19],row[18],t/beds[10])
+                        } else { lerp3(row[18],row[17],(t-beds[10])/(1.0-beds[10])) }
+                        let color = tint(palette[j],0.9+0.084*(t*31.4).sin())
+                        if (i==0)==(side==0) { lm_bed(mut v,row[j],rim,next,row[j+1],color,tint(color,1.12)) }
+                        else { lm_bed(mut v,rim,row[j],row[j+1],next,color,tint(color,1.12)) }
+                        rim = next
+                    }
                 }
                 last = row
             }
         }
+        lm_stone(mut v,start)
     }
 }
 
@@ -1300,18 +1491,26 @@ priv fn lm_brig(mut v: Vec<f32>, near: bool) {
 }
 
 priv fn lm_coral(mut v: Vec<f32>, root: Point, size: f64, near: bool) {
-    let branches = lm_lod(near,6,2)
+    let phase = root.z*0.87+root.x*0.92
+    let branches = lm_lod(near,5,3)
+    let color = blend_rgb(0xb24e47,0xdf7250,0.5+0.5*phase.sin())
     for i in 0..branches {
-        let a = i.to_f64()*2.4
-        let elbow = lm_radial(root,a,0.55*size,size*(0.39+0.12*a.cos()))
-        let point = lm_radial(elbow,a,0.16*size,size*0.57)
-        limb(mut v,root,elbow,0.18*size,0.12*size,5,0xd8654b)
-        limb(mut v,elbow,point,0.13*size,0.036*size,5,0xed9b62)
+        let a = i.to_f64()*2.4+phase
+        let scale = size*(0.91+0.17*(a*1.7).sin())
+        let elbow = lm_radial(root,a,0.59*scale,scale*(0.41+0.15*a.cos()))
+        let tip = lm_radial(elbow,a+0.23,0.19*scale,scale*0.57)
+        let accent = blend_rgb(color,0xffcb82,0.53+0.17*a.cos())
+        limb(mut v,root,elbow,0.17*scale,0.118*scale,5,color)
+        limb(mut v,elbow,tip,0.124*scale,0.038*scale,5,accent)
         if near {
             for k in 0..3 {
-                let start = lerp3(elbow,point,0.21*k.to_f64())
-                let tip = lm_radial(start,2.4*k.to_f64(),0.24*size,0.22*size)
-                limb(mut v,start,tip,0.071*size,0.012*size,5,0xefaf73)
+                let f = k.to_f64()
+                let start = lerp3(elbow,tip,0.246*f)
+                let outward = a+lm_side(k)*(1.12+0.13*f)
+                let fork = lm_radial(start,outward,(0.29-0.057*f)*scale,0.132*scale)
+                let end = lm_radial(fork,outward,0.032*scale,(0.29-0.051*f)*scale)
+                limb(mut v,start,fork,0.068*scale,0.041*scale,3,accent)
+                limb(mut v,fork,end,0.046*scale,0.018*scale,3,0xffc88e)
             }
         }
     }
@@ -1323,15 +1522,24 @@ priv fn lm_reef(mut v: Vec<f32>, variant: i32, near: bool) {
     } else if variant==1 {
         for j in 0..3 {
             let z = 8.6*(j.to_f64()-1.0)
-            let h = if j==1 { 19.0 } else { 14.1 }
-            let top = pt(0.0,h,z-0.37)
+            let h = if j==1 { 18.65 } else { 13.7+0.91*j.to_f64() }
+            let top = pt(1.38*(j.to_f64()-1.0),h,z-0.37)
             for k in 0..2 {
                 let s = lm_side(k)
-                let path: [Point; 5] = [pt(s*10.8,-5.1,z),pt(s*10.25,4.5,z),pt(s*9.67,9.3,z),pt(s*7.7,h*0.79,z+0.5),top]
+                let shelf = (z+2.18*s).cos()
+                let path: [Point; 5] = [pt(s*10.8,-5.1,z),pt(s*10.25,4.5,z),pt(s*(9.67+0.68*shelf),9.24+0.72*shelf,z),
+                    pt(s*(6.96-0.69*shelf),h*(0.83+0.049*shelf),z+0.54),top]
                 let r: [f64; 5] = [3.25,2.95,2.28,1.66,1.37]
+                let begin = v.len()
                 for i in 0..4 {
                     limb(mut v,path[i],path[i+1],r[i]+0.12,r[i+1],lm_lod(near,12,6),blend_rgb(0x567169,0xcac6a0,i.to_f64()*0.31))
                 }
+                // Welded limestone shoulders bridge changes in inclination.
+                for i in 2..4 {
+                    let size = r[i]
+                    lm_dot(mut v,path[i],size*1.04,size*0.92,size*1.09,if i==2 { 0x8c9981 } else { 0xb7b796 },near)
+                }
+                lm_stone(mut v,begin)
                 lm_coral(mut v,lm_shift(path[3],s*0.24,0.0,-1.31),2.64,near)
                 if near {
                     lm_coral(mut v,lm_shift(path[2],-0.41*s,0.46,-1.72),1.63,true)
@@ -1423,6 +1631,7 @@ priv fn lm_dunes(mut v: Vec<f32>, variant: i32, near: bool) {
     if variant==0 {
         lm_bones(mut v,near)
     } else if variant==1 {
+        let start = v.len()
         let pigments: [u32; 6] = [0x99572d,0xc9793d,0xeead51,0x76513a,0xde8b40,0xffc674]
         for j in 0..4 {
             let k = j.to_f64()
@@ -1451,6 +1660,7 @@ priv fn lm_dunes(mut v: Vec<f32>, variant: i32, near: bool) {
                 last = row
             }
         }
+        lm_stone(mut v,start)
     } else {
         lm_tor(mut v,pt(15.0,0.0,-1.0),5.41,7.11,4.97,-0.11,0xd3904e,0xdab275,near)
         lm_dot(mut v,pt(14.69,5.11,-1.0),4.63,0.24,5.81,0x52a695,near)
@@ -1488,31 +1698,74 @@ priv fn lm_dunes(mut v: Vec<f32>, variant: i32, near: bool) {
     }
 }
 
+/// Flattened twinned gypsum, with a split face and an oblique termination.
+/// The pale edge is part of the crystal rather than a separate line mesh.
+priv fn lm_blade(mut v: Vec<f32>, root: Point, end: Point, yaw: f64, r: f64,
+                 phase: f64, cool: f64, near: bool) {
+    let axis = minus(end,root)
+    let lateral = pt(-yaw.sin(),0.0,yaw.cos())
+    let normal = unit3(cross3(lateral,axis))
+    let facets: [u32; 4] = [0xa96464,0xd18c80,0xffdbac,0xeeb6a1]
+    let cold: [u32; 4] = [0x966d89,0xc994a2,0xf5dbc8,0xe5bac1]
+    let height: [f64; 4] = [0.24,0.49,0.763,0.927]
+    let width: [f64; 4] = [0.58,1.0,0.89,0.57]
+    let light: [f64; 4] = [0.68,0.89,1.06,1.17]
+    let previous: [Point; 4] = [root; 4]
+    let previous_light = 0.51
+    let split = 0.093*phase.cos()
+    let point = plus(end,times(lateral,r*split*0.86))
+    for j in 0..4 {
+        if !near && (j==0 || j==2) { continue }
+        let t = height[j]
+        let w = width[j]*r
+        let mid = lerp3(root,end,t)
+        let span = plus(times(lateral,w*(0.268+0.052*phase.sin())),times(axis,t*split))
+        let bevel = times(normal,w*(0.094-0.032*t))
+        let edge: [Point; 4] = [plus(mid,span),minus(mid,bevel),minus(mid,span),
+            plus(plus(mid,bevel),times(lateral,split*w))]
+        for b in 0..4 {
+            let k = (b+1)%4
+            let color = blend_rgb(facets[b],cold[b],cool)
+            let edge_color = tint(color,light[j])
+            if j==0 || (!near && j==1) {
+                tri(mut v,root,edge[k],edge[b],tint(color,0.68))
+            } else {
+                lm_bed(mut v,previous[b],previous[k],edge[k],edge[b],tint(color,previous_light),edge_color)
+            }
+            if j==3 { tri(mut v,edge[b],edge[k],point,blend_rgb(edge_color,0xfff0d7,0.61)) }
+        }
+        previous = edge
+        previous_light = light[j]
+    }
+}
+
 priv fn lm_gypsum(mut v: Vec<f32>, origin: Point, size: f64, near: bool) {
+    let start = v.len()
+    let phase = origin.x*0.47+origin.z*0.91
+    let wind = 0.32*phase.sin()
+    let tilt = 0.26*phase.cos()
     for layer in 0..3 {
         let k = layer.to_f64()
-        let n = lm_lod(near,13,7)-layer*2
+        let n = 12-layer*2
         for j in 0..n {
-            let a = TAU*j.to_f64()/n.to_f64()+k*2.39
-            let r = size*(1.0-0.21*k+0.18*(5.0*a+1.17*k).cos())
-            let lift = 0.12+0.38*k+0.23*(3.0*a).sin()
-            let center = lm_shift(origin,r*a.cos()*0.53,r*(0.39+lift*0.61),r*a.sin()*0.5)
-            let end = lm_shift(origin,r*a.cos(),r*(0.82+lift),r*a.sin())
-            let lateral = pt(-a.sin()*r*0.27,r*0.04,a.cos()*r*0.27)
-            let normal = pt(-a.cos()*r*0.12,r*0.092,-a.sin()*r*0.12)
-            let edge: [Point; 4] = [plus(center,lateral),minus(center,normal),minus(center,lateral),plus(center,normal)]
-            let color: [u32; 4] = [0xd39691,0xdda29b,0xf7ceb3,0xffe2c7]
-            for b in 0..4 {
-                let next = (b+1)%4
-                tri(mut v,origin,edge[b],edge[next],blend_rgb(0x916677,color[b],0.57))
-                tri(mut v,edge[b],end,edge[next],color[b])
-                if near {
-                    let bead = lerp3(edge[b],end,0.61)
-                    lm_staff(mut v,bead,end,r*0.013,0xffecd3,false)
-                }
+            let split = j%2==1
+            if !near && split { continue }
+            let f = j.to_f64()*2.931+k*4.32+phase
+            let a = TAU*j.to_f64()/n.to_f64()+k*2.39+phase+0.21*f.sin()
+            let r = size*(0.91+0.094*phase.sin()+0.174*(a*3.0+f).cos())*(if split { 0.79 } else { 1.0 })
+            let spread = r*(1.0-0.276*k)
+            let lift = r*(0.56+0.402*k+0.176*(3.0*a).sin()+tilt*a.sin())
+            let foot = lm_radial(origin,a,size*(0.23-0.071*k),-size*0.094)
+            let end = lm_shift(origin,spread*a.cos()+wind*lift,lift,spread*a.sin()+tilt*lift)
+            let cool = 0.46+0.25*(a+phase).cos()+0.21*f.cos()
+            lm_blade(mut v,foot,end,a,r,f,cool,near)
+            if near && !split && layer==0 {
+                let twin = lm_shift(lerp3(foot,end,0.78),r*0.22*a.sin(),-r*0.108,-r*0.22*a.cos())
+                lm_blade(mut v,foot,twin,a-0.19,r*0.53,f-0.84,cool,false)
             }
         }
     }
+    lm_stone(mut v,start)
 }
 
 priv fn lm_cube_corner(p: Point, u: f64, b: f64, d: f64, axis: u64, yaw: f64, roll: f64) -> Point {
@@ -1524,6 +1777,7 @@ priv fn lm_cube_corner(p: Point, u: f64, b: f64, d: f64, axis: u64, yaw: f64, ro
 }
 
 priv fn lm_hopper(mut v: Vec<f32>, p: Point, r: f64, yaw: f64, roll: f64, near: bool) {
+    let begin = v.len()
     let width: [f64; 7] = [1.0,0.92,0.84,0.68,0.56,0.39,0.31]
     let depth: [f64; 7] = [1.0,1.0,0.85,0.85,0.68,0.68,0.54]
     let color: [u32; 7] = [0xd0bfb7,0xfbf0dd,0xe9d5bd,0xdec7c5,0x997996,0xc3d4d7,0xaf8da3]
@@ -1551,6 +1805,7 @@ priv fn lm_hopper(mut v: Vec<f32>, p: Point, r: f64, yaw: f64, roll: f64, near: 
             quad(mut v,old[3],old[2],old[1],old[0],0xb29bb1)
         }
     }
+    lm_stone(mut v,begin)
 }
 
 priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
@@ -1563,6 +1818,7 @@ priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
             lm_gypsum(mut v,origin,r,near)
         }
     } else if variant==1 {
+        let begin = v.len()
         let vents: [Point; 6] = [pt(15.34,18.86,4.8),pt(11.27,12.58,4.52),pt(18.75,9.6,-1.7),
                                   pt(13.2,8.57,9.13),pt(-12.56,12.66,-2.0),pt(-12.21,6.1,-6.4)]
         let width: [f64; 6] = [3.98,2.52,2.92,2.54,3.69,2.78]
@@ -1590,6 +1846,7 @@ priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
                 }
             }
         }
+        lm_stone(mut v,begin)
         lm_dot(mut v,pt(13.7,-0.12,-4.5),4.9,1.18,6.25,0x7394a6,near)
     } else {
         lm_tor(mut v,pt(16.74,0.0,0.94),7.04,8.39,7.84,-0.2,0xd7b4ab,0xe9cccb,near)

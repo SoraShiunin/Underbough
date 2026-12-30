@@ -83,63 +83,103 @@ priv struct TexturePatch {
     grain: f64
 }
 
-/// Knot seams bend both the earlywood and the much narrower darker rings.
-/// Pores are elongated along the trail. Bark at the edge uses the same UVs.
+/// Let grain curl around knots. Taper each knot to zero before its local
+/// coordinates wrap so the surrounding fibres continue through the seam.
 priv fn texture_wood(p: TexturePatch) -> TextureTone {
-    let u = p.u
-    let v = p.v
-    let drift = texture_noise(u, v, 7, 3, 312) - 0.5
-    let a = texture_fract(u * 3.0 + drift * 0.36 + 0.34) - 0.5
-    let b = texture_fract(v * 2.0 + u + 0.17) - 0.5
-    let knot = 1.0 / (1.0 + 74.0 * a * a + 42.0 * b * b)
-    let x = u + 0.019 * drift + 0.023 * (p.wash - 0.5) + 0.095 * a * knot
-    let wave = 54.0 * x + 0.19 * p.scale + 0.12 * p.chips + 2.8 * knot
-    let ring = (wave * TAU).sin()
-    let late = smooth(0.56, 1.0, ring)
-    let stream = texture_noise(x, v, 116, 5, 996)
-    let pores = texture_noise(x, v, 232, 15, 455)
-    let fissure = smooth(0.72, 0.97, pores) * smooth(0.38, 0.83, p.scale)
-    let pitch = smooth(0.42, 0.90, knot) * (0.26 + 0.10 * ring)
-    let shade = 0.72 + 0.14 * p.wash + 0.14 * stream + 0.085 * pores +
-                0.071 * p.grain + 0.025 * p.grit - 0.124 * late - 0.31 * fissure - pitch
-    texture_rgb(shade + 0.035, shade - 0.047 * late, shade - 0.071 * late - 0.03 * stream)
+    let drift = texture_noise(p.u,p.v,7,3,312) - 0.5
+    let a = texture_fract(3.0*p.u + drift*0.52 + 0.34) - 0.5
+    let b = texture_fract(2.0*p.v + p.u + 0.23*p.wash + 0.17) - 0.5
+    let radius = 77.0*a*a + 44.0*b*b
+    let knot = (1.0-smooth(5.0,10.0,radius))/(1.0+radius)
+    let x = p.u + 0.023*drift + 0.020*(p.wash-0.5) + 0.138*a*knot
+    let wave = 48.0*x + 0.21*p.scale + 0.094*p.chips + 2.4*knot
+    let ring = (wave*TAU).sin()
+    let late = smooth(0.47,1.0,ring)
+    let stream = texture_noise(x,p.v,116,5,996)
+    let pores = texture_noise(x,p.v,232,15,455)
+    // Open a handful of old resin checks along the fibres. Their widths
+    // and lengths follow the figure, with pale split wood on one edge.
+    let seam = texture_fract(x*13.0 + 0.22*drift + 0.086*p.scale + 0.024*p.chips) - 0.5
+    let pressure = smooth(0.41,0.82,0.62*stream+0.38*p.wash)
+    let crack = 1.0-smooth(0.004,0.019+0.028*pressure,seam.abs())
+    let rim = 1.0-smooth(0.0,0.026,(seam-0.032).abs())
+    let pitch = smooth(0.32,0.91,knot)*(0.27+0.091*ring)
+    let shade = 0.719 + 0.14*p.wash + 0.13*stream + 0.088*pores +
+                0.063*p.grain + 0.025*p.grit - 0.127*late - pitch +
+                pressure*(0.092*rim - 0.383*crack)
+    texture_rgb(shade+0.035,shade-0.045*late,shade-0.068*late-0.036*stream)
 }
 
-/// Forest floors are peppered with little paired blades, broad leaves or
-/// dry bamboo sheaths. The midrib picks up light against the darker margin.
-priv fn texture_litter(p: TexturePatch, id: i32, base: TextureTone) -> TextureTone {
-    let size = if id == 4 { 25.0 } else if id == 8 { 18.0 } else { 34.0 }
-    let x = texture_fract(p.u) * size
-    let y = texture_fract(p.v) * size
-    let key = id.to_u32() + 985
-    let a = texture_lattice(x.floor().to_u32(), y.floor().to_u32(), key)
-    if a > p.wash * 0.78 + (if id == 4 { 0.22 } else { -0.07 }) { return base }
-    let b = texture_lattice(x.floor().to_u32(), y.floor().to_u32(), key + 1)
-    let theta = TAU * b
-    let dx = texture_fract(x) - 0.5 + (a - 0.4) * 0.23
-    let dy = texture_fract(y) - 0.5 + (b - 0.5) * 0.22
-    let s = theta.sin()
-    let c = theta.cos()
-    let t = (c * dx + s * dy) / (0.28 + 0.13 * b)
-    if t.abs() >= 1.0 { return base }
-    let w = (-s * dx + c * dy + 0.042 * t * t).abs()
-    let blade = if id == 8 { 0.055 } else if id == 4 { 0.22 } else { 0.13 }
-    let lobes = if id == 4 { 0.81 + 0.28 * (t * 13.0).cos() } else { 1.0 }
-    let margin = w - blade * lobes * (1.0 - t * t)
-    let rim = 1.0 - smooth(-0.02, 0.035, margin)
-    let fill = 1.0 - smooth(-0.062, 0.0, margin)
-    let rib = (1.0 - smooth(0.0, 0.021, w)) * 0.12
-    let dye = 0.37 + 0.49 * b + rib
-    let color = if id == 4 {
-        texture_rgb(0.86 + rib, 0.76 * dye, dye * 0.42)
-    } else if id == 10 {
-        texture_rgb(0.73 + rib, dye * 0.75, 0.95)
-    } else if id == 2 || id == 8 {
-        texture_rgb(dye + 0.19, dye + 0.08, 0.51 * dye)
-    } else {
-        texture_rgb(dye * 0.8, dye + 0.15, dye * 0.64)
+/// A joined blade and side lobes around one petiole. The signed distance
+/// is negative inside the blade. Keep edges soft enough for the small mips.
+priv fn texture_blade(t: f64, w: f64, id: i32) -> f64 {
+    if id != 4 {
+        let span = if id == 8 { 0.14 } else if id == 2 { 0.47 } else { 0.33 }
+        return w - span*(1.0-t*t)
     }
-    texture_mix(texture_mix(base, texture_rgb(0.41, 0.39, 0.31), rim * 0.79), color, fill)
+    let along = t+0.63
+    let axis = (t-0.18)/0.82
+    let mid = w-0.31*(1.0-axis*axis)
+    let lobe = (0.54*along+0.842*w-0.64)/0.64
+    let side = (0.842*along-0.54*w).abs()-0.268*(1.0-lobe*lobe)
+    let basal = (w-0.39)/0.42
+    let lower = (along-0.08).abs()-0.219*(1.0-basal*basal)
+    let stem = std.f64.max(w-0.044,(t+0.74).abs()-0.31)
+    std.f64.min(std.f64.min(mid,side),std.f64.min(lower,stem))
+}
+
+/// Contact samples cross their cell boundaries. Each centre moves through
+/// 84% of its cell and may carry leaves of different sizes or none at all.
+/// The 2x2 search is sufficient for the maximum footprint of 0.53 cells.
+priv fn texture_litter(p: TexturePatch, id: i32, base: TextureTone) -> TextureTone {
+    let n: u32 = if id == 4 { 15 } else if id == 8 { 16 } else { 22 }
+    let size = n.to_f64()
+    let x = (1.0+texture_fract(p.u))*size
+    let y = (1.0+texture_fract(p.v))*size
+    let ix = (x-0.5).floor().to_u32()
+    let iy = (y-0.5).floor().to_u32()
+    let key = id.to_u32()+985
+    let result = base
+    let scatter = smooth(0.20,0.67,0.67*p.wash+0.33*p.scale)
+    if scatter <= 0.0 { return base }
+    for j in 0..2 {
+        let sy = iy+j.to_u32()
+        let row = sy%n
+        for i in 0..2 {
+            let sx = ix+i.to_u32()
+            let col = sx%n
+            let a = texture_lattice(col,row,key)
+            if a > (if id == 4 { 0.64 } else { 0.44 }) { continue }
+            let dx = x-sx.to_f64()-0.08-0.84*texture_lattice(col,row,key+1)
+            let dy = y-sy.to_f64()-0.08-0.84*texture_lattice(col,row,key+2)
+            let radius = 0.184+0.25*texture_lattice(col,row,key+3)
+            if dx*dx+dy*dy > 1.44*radius*radius { continue }
+            let theta = TAU*texture_lattice(col,row,key+4)
+            let s = theta.sin()
+            let c = theta.cos()
+            let t = (c*dx+s*dy)/radius
+            let fold = (-s*dx+c*dy)/radius+0.058*t*t
+            let margin = texture_blade(t,fold.abs(),id)+0.05*(p.grit-0.5)
+            if margin >= 0.10 { continue }
+            let edge = 1.0-smooth(-0.051,0.10,margin)
+            let rib = 0.135*(1.0-smooth(0.0,0.092,fold.abs()))
+            let blade = 0.95-0.18*smooth(-0.18,0.005,margin)+0.11*fold+rib
+            let age = texture_lattice(col,row,key+5)
+            let dye = 0.63+0.29*age
+            let tone = if id == 4 {
+                texture_rgb(1.02-0.28*age,0.89-0.59*age,0.26+0.19*age)
+            } else if id == 10 {
+                texture_rgb(0.76+0.12*age,dye*0.81,0.95)
+            } else if id == 2 || id == 8 {
+                texture_rgb(dye+0.15,dye+0.091,0.56*dye)
+            } else {
+                texture_rgb(0.72*dye,dye+0.14,0.59*dye)
+            }
+            let pigment = texture_rgb(tone.red*blade,tone.green*blade,tone.blue*blade)
+            result = texture_mix(result,pigment,edge*scatter*0.91)
+        }
+    }
+    result
 }
 
 priv fn texture_forest(p: TexturePatch, id: i32) -> TextureTone {
@@ -168,84 +208,120 @@ priv fn texture_forest(p: TexturePatch, id: i32) -> TextureTone {
 /// fissure, while quartz catches light in interrupted secondary veins.
 priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
     let n: u32 = if id == 16 { 7 } else if id == 12 { 8 } else if id == 7 { 4 } else { 6 }
-    let x = p.u + 0.036 * p.wash + 0.009 * p.chips + 0.002 * p.grit
-    let y = p.v + 0.031 * p.scale + 0.003 * p.grit
-    let gap = texture_crust(x, y, n, 742 + id.to_u32())
-    let rim = 1.0 - smooth(0.0, 0.079, gap)
-    let cut = 1.0 - smooth(0.005, 0.034, gap)
-    let mineral = 0.51 * p.wash + 0.24 * p.scale + 0.18 * p.chips + 0.07 * p.grit
-    let dust = 0.048 * (p.grain - 0.5)
+    let x = p.u + 0.036*p.wash + 0.009*p.chips + 0.002*p.grit
+    let y = p.v + 0.031*p.scale + 0.003*p.grit
+    let gap = texture_crust(x,y,n,742+id.to_u32())
+    let rim = 1.0-smooth(0.0,0.079,gap)
+    let cut = 1.0-smooth(0.005,0.034,gap)
+    let mineral = 0.51*p.wash + 0.24*p.scale + 0.18*p.chips + 0.07*p.grit
+    let dust = 0.048*(p.grain-0.5)
     if id == 16 {
-        let brine = smooth(0.32, 0.62, mineral)
-        let rise = 0.17 * rim + 0.058 * cut - 0.036 * smooth(0.22, 0.5, gap)
-        let glaze = 0.84 + 0.10 * p.chips + 0.022 * p.grit + rise + dust
-        let wet = brine * (1.0 - rim)
-        return texture_rgb(glaze - 0.23 * wet, glaze - 0.088 * wet, glaze + 0.045 * wet)
+        let brine = smooth(0.30,0.63,mineral)
+        // Salt rims advance in interrupted, chalky fronts around pools.
+        let lace = 1.0-smooth(0.0,0.033,(gap-0.12-0.05*p.chips).abs())
+        let crust = smooth(0.37,0.87,p.grit*0.52+p.chips*0.48)
+        let rise = 0.138*rim+0.07*cut+0.111*lace*crust-0.038*smooth(0.22,0.5,gap)
+        let glaze = 0.829+0.114*p.chips+0.035*crust+rise+dust
+        let wet = brine*(1.0-rim)
+        return texture_rgb(glaze-0.225*wet,glaze-0.094*wet,glaze+0.037*wet)
     }
     if id == 7 {
-        let frost = smooth(0.23, 0.58, mineral + 0.15 * gap)
-        let crystal = smooth(0.91, 1.0, p.grain) * p.grit
-        let blue = (1.0 - frost) * (1.0 - 0.52 * cut)
-        let clear = 0.917 + p.chips * 0.059 + 0.075 * crystal + dust * 0.51
-        return texture_rgb(clear - 0.24 * blue, clear - 0.095 * blue, clear + 0.041 * blue)
+        let scour = texture_noise(x+y,y+0.041*p.wash,7,48,788)
+        let frost = smooth(0.22,0.65,mineral+0.13*gap+0.23*(scour-0.5))
+        let crystal = smooth(0.88,1.0,p.grain)*p.grit
+        let blue = (1.0-frost)*(1.0-0.52*cut)
+        let clear = 0.85+p.chips*0.063+0.117*crystal+0.093*scour+dust*0.51
+        let fissure = cut*(1.0-frost)
+        return texture_rgb(clear-0.23*blue-0.138*fissure,clear-0.083*blue-0.079*fissure,clear+0.05*blue)
     }
-    let vein = 1.0 - smooth(0.008, 0.05, (p.scale + 0.08 * p.chips - 0.61).abs())
-    let ridge = 0.09 * rim - 0.38 * cut
-    let lichen = smooth(0.54, 0.70, mineral)
-    let material = 0.6 + 0.33 * mineral + 0.102 * p.grit + 0.056 * p.chips + dust
+    let vein = 1.0-smooth(0.008,0.05,(p.scale+0.08*p.chips-0.61).abs())
+    let ridge = 0.09*rim-0.38*cut
+    let lichen = smooth(0.54,0.70,mineral)
+    let material = 0.6+0.33*mineral+0.102*p.grit+0.056*p.chips+dust
     if id == 12 {
-        let dark = material + ridge - 0.082 * lichen
-        return texture_rgb(dark - 0.066 * p.wash, dark + 0.054 * vein, dark + 0.045 * p.wash)
+        let dark = material+ridge-0.082*lichen
+        return texture_rgb(dark-0.066*p.wash,dark+0.054*vein,dark+0.045*p.wash)
     }
     if id == 3 {
-        let grey = material + 0.23 * vein * (1.0 - lichen) + ridge * 0.78
-        return texture_rgb(grey - 0.065 * lichen, grey, grey - 0.12 * lichen)
+        let feldspar = smooth(0.64,0.88,p.grit+0.10*p.chips)
+        let grey = material+0.15*feldspar+0.17*vein*(1.0-lichen)+ridge*0.78
+        return texture_rgb(grey-0.065*lichen,grey,grey-0.12*lichen)
     }
     let rust = id == 15
-    let bed = texture_noise(x, y + p.wash * 0.042, 3, 32, 256)
-    let band = (TAU * (x * 3.0 - y * 8.0 + 1.49 * p.wash + 0.095 * p.chips)).sin()
-    let clay = material + 0.12 * (bed - 0.5) + 0.048 * band +
-               ridge * smooth(0.30, 0.72, p.scale) * (if rust { 0.51 } else { 0.82 })
-    let oxide = if rust { 0.19 * bed - 0.036 * band } else { 0.10 * lichen }
-    texture_rgb(clay + 0.049, clay - oxide * 0.69, clay - oxide)
+    let bed = texture_noise(x,y+p.wash*0.042,3,32,256)
+    let phase = x*3.0-y*8.0+1.49*p.wash+0.095*p.chips
+    let band = (TAU*phase).sin()
+    let seam = 1.0-smooth(0.004,0.067,(texture_fract(phase+0.31)-0.50).abs())
+    let gouge = smooth(0.27,0.71,p.scale+0.21*p.chips)
+    let streak = if rust { 0.162*seam*gouge } else { 0.059*seam*bed }
+    let clay = material+0.156*(bed-0.5)+0.05*band-streak+
+               ridge*gouge*(if rust { 0.48 } else { 0.83 })
+    let oxide = if rust { 0.19*bed-0.036*band } else { 0.10*lichen }
+    texture_rgb(clay+0.049,clay-oxide*0.69,clay-oxide)
+}
+
+/// Chips of bleached shells collect in the quiet troughs. Their crescent
+/// rims belong to the sand. Refracted light comes from the moving water.
+priv fn texture_shell(p: TexturePatch, base: TextureTone, wave: f64) -> TextureTone {
+    let x = texture_fract(p.u)*21.0
+    let y = texture_fract(p.v)*21.0
+    let ix = x.floor().to_u32()
+    let iy = y.floor().to_u32()
+    let roll = texture_lattice(ix,iy,1971)
+    if roll > 0.18 { return base }
+    let dx = texture_fract(x)-0.25-0.5*texture_lattice(ix,iy,1796)
+    let dy = texture_fract(y)-0.25-0.5*texture_lattice(ix,iy,1962)
+    if dx*dx+dy*dy > 0.0576 { return base }
+    let theta = texture_lattice(ix,iy,1963)*TAU
+    let s = theta.sin()
+    let c = theta.cos()
+    let a = (dx*c+dy*s)/(0.119+0.45*roll)
+    let b = (dy*c-dx*s)/0.146
+    let chip = (1.0-smooth(0.57,1.15,a*a+b*b))*smooth(0.27,0.79,a*a+(b+0.52)*(b+0.52))
+    let pearl = texture_rgb(0.99,0.93-0.49*roll,0.75+0.6*roll)
+    texture_mix(base,pearl,chip*(0.78-0.183*wave))
 }
 
 priv fn texture_tidal(p: TexturePatch, id: i32) -> TextureTone {
-    let phase = TAU * (p.v * 23.0 + p.u * 6.0 + p.wash * 1.6 + 0.61 * p.scale + 0.12 * p.chips)
-    let wave = phase.sin() + 0.29 * (2.0 * phase + 1.2).sin()
-    let mica = smooth(0.77, 0.97, p.grit) * p.grain
-    let change = 0.06 * (p.grain - 0.5) + 0.12 * mica + 0.066 * (p.grit - 0.5)
+    let drift = texture_noise(p.u,p.v,7,10,619)
+    let phase = TAU*(p.v*21.0+p.u*5.0+p.wash*1.35+0.54*drift+0.08*p.chips)
+    let wave = phase.sin()+0.29*(2.0*phase+1.2).sin()
+    let mica = smooth(0.77,0.97,p.grit)*p.grain
+    let change = 0.069*(p.grain-0.5)+0.123*mica+0.084*(p.grit-0.5)
     if id == 13 {
-        let cell = texture_crust(p.u + 0.073 * p.scale, p.v + 0.064 * p.wash, 8, 177)
-        let sheen = 0.16 * (1.0 - smooth(0.0, 0.15, cell)) * (0.54 + 0.46 * p.chips)
-        let sand = 0.742 + change + 0.13 * p.scale + 0.044 * p.chips +
-                   0.059 * wave + sheen
-        return texture_rgb(sand + 0.044 * p.scale, sand + 0.021, sand + 0.05 * p.wash)
+        let shell_dust = smooth(0.57,0.89,p.scale+0.19*p.chips)
+        let ripple = (0.042+0.04*drift)*wave
+        let sand = 0.747+change+0.108*p.scale+0.046*p.chips+ripple
+        let lagoon = texture_rgb(sand+0.071*shell_dust,sand+0.028,sand+0.064*p.wash)
+        return texture_shell(p,lagoon,wave)
     }
     if id == 9 {
-        let bank = smooth(0.27, 0.62, 0.60 * p.wash + 0.40 * p.chips)
-        let stone = 0.656 + 0.21 * p.scale + 0.11 * p.chips + 0.045 * wave + change
-        return texture_rgb(stone + 0.036, stone - 0.065 * bank, stone + 0.055 * bank)
+        let bank = smooth(0.27,0.62,0.60*p.wash+0.40*p.chips)
+        let stone = 0.656+0.21*p.scale+0.11*p.chips+0.042*wave+change
+        return texture_shell(p,texture_rgb(stone+0.036,stone-0.065*bank,stone+0.055*bank),wave)
     }
-    let wet = smooth(0.31, 0.66, p.wash * 0.67 + p.scale * 0.24 + 0.09 * p.grit)
-    let mud = 0.765 + 0.14 * p.chips + 0.09 * p.scale + change - 0.14 * wet
-    let ripple = (0.035 + 0.05 * wet) * wave
+    let wet = smooth(0.31,0.66,p.wash*0.67+p.scale*0.24+0.09*p.grit)
+    let silt = smooth(0.57,0.83,0.49*drift+0.32*p.wash+0.19*p.chips)
+    let mud = 0.765+0.14*p.chips+0.09*p.scale+change-0.14*wet+0.063*silt
+    let ripple = (0.035+0.05*wet)*wave
     if id == 5 {
-        let peat = texture_rgb(mud - 0.11 * wet, mud + 0.03 * wet, mud + 0.092 * wet + ripple)
-        return texture_litter(p, id, peat)
+        let peat = texture_rgb(mud-0.11*wet,mud+0.03*wet,mud+0.092*wet+ripple)
+        return texture_litter(p,id,peat)
     }
-    texture_rgb(mud + ripple, mud + 0.063 * wet + ripple, mud + 0.094 * wet + ripple)
+    texture_rgb(mud+ripple,mud+0.063*wet+ripple,mud+0.094*wet+ripple)
 }
 
 priv fn texture_dune(p: TexturePatch) -> TextureTone {
-    let crosswind = (TAU * (3.0 * p.u - 2.0 * p.v)).sin()
-    let phase = TAU * (p.u * 25.0 + p.v * 10.0 + 0.25 * crosswind +
-                        1.23 * p.wash + 0.33 * p.scale + 0.077 * p.chips)
-    let lee = phase.sin() + 0.27 * (phase * 2.0 + 0.55).sin()
-    let drift = smooth(0.17, 0.75, 0.71 * p.wash + 0.27 * p.scale)
-    let sand = 0.794 + 0.083 * p.wash + 0.052 * p.scale + 0.024 * p.chips +
-               0.07 * (p.grain - 0.52) + 0.087 * drift * lee
-    texture_rgb(sand + 0.033, sand + 0.031 * p.grit, sand - 0.071 * drift + 0.052 * p.grit)
+    let crosswind = (TAU*(3.0*p.u-2.0*p.v)).sin()
+    let phase = TAU*(p.u*24.0+p.v*9.0+0.29*crosswind+
+                    1.23*p.wash+0.33*p.scale+0.077*p.chips)
+    let lee = phase.sin()+0.267*(phase*2.0+0.55).sin()
+    let drift = smooth(0.16,0.77,0.71*p.wash+0.27*p.scale)
+    let spur = (TAU*(p.u*39.0-p.v*4.0+p.scale*0.43+0.16*crosswind)).sin()
+    let sorted = smooth(0.73,0.97,p.grit+p.grain*0.10)
+    let sand = 0.786+0.083*p.wash+0.052*p.scale+0.024*p.chips+
+               0.073*(p.grain-0.52)+0.092*drift*lee+0.039*(1.0-drift)*spur-0.108*sorted
+    texture_rgb(sand+0.033,sand+0.031*p.grit,sand-0.071*drift+0.052*p.grit)
 }
 
 priv fn texture_sample(id: i32, u: f64, v: f64, grain: f64) -> TextureTone {

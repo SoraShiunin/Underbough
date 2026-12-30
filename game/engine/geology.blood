@@ -10,24 +10,92 @@ priv struct GeoBed {
     priv facet: f64
 }
 
-priv fn geo_bed(id: i32) -> GeoBed {
-    if id == 6 || id == 15 {
-        // A friable seam is sheltered beneath the harder sandstone cap.
-        return GeoBed {
-            rows: [-0.39,1.42,0.51, 0.04,1.21,0.69, 0.18,1.02,0.86,
-                   0.34,0.79,0.78, 0.42,0.79,0.93, 0.49,0.70,0.74,
-                   0.63,0.62,0.94, 0.71,0.61,0.77, 0.78,0.68,0.90,
-                   0.93,0.65,1.01, 1.00,0.49,1.09],
-            colors: if id == 6 {
-                [0x633421,0x904321,0xb55a31,0x91402c,0xc96a44,0x964528,
-                 0xbd7647,0x9a482f,0xc68457,0xbe6d38,0xf3ae74]
-            } else {
-                [0x75392e,0xb65434,0xd99061,0xbc583e,0xf4b27e,0x933f32,
-                 0xd98051,0xb94831,0xe89d7a,0xd98752,0xffcf97]
-            },
-            grain: 1, wear: 0.16, facet: 0.43
-        }
+priv const GEO_WALL: u32 = 1
+priv const GEO_SWEEP: u32 = 2
+priv const GEO_BUTTE: u32 = 3
+priv const GEO_HOODOO: u32 = 4
+priv const GEO_FIN: u32 = 5
+priv const GEO_SCREE: u32 = 6
+
+/// Tall jointed walls dominate the gorge. Badlands weather into shorter,
+/// more brightly banded terraces. A buttress rarely keeps a hard cap.
+priv fn geo_form(id: i32, key: u32, piece: u64) -> u32 {
+    if id != 6 && id != 15 { return 0 }
+    let roll = (key>>8)%100
+    if piece > 0 {
+        if piece > 2 || roll < 46 { return GEO_SCREE }
+        if roll < 75 { return GEO_SWEEP }
+        if roll < 89 { return GEO_BUTTE }
+        return GEO_FIN
     }
+    if id == 6 {
+        if roll < 38 { return GEO_WALL }
+        if roll < 61 { return GEO_SWEEP }
+        if roll < 73 { return GEO_BUTTE }
+        if roll < 79 { return GEO_HOODOO }
+    } else {
+        if roll < 12 { return GEO_WALL }
+        if roll < 44 { return GEO_SWEEP }
+        if roll < 71 { return GEO_BUTTE }
+        if roll < 84 { return GEO_HOODOO }
+    }
+    GEO_FIN
+}
+
+priv fn geo_sediment(id: i32, form: u32, key: u32) -> GeoBed {
+    let rows: [f64;33] = if form == GEO_WALL {
+        [-0.48,1.26,0.61, 0.04,1.17,0.72, 0.17,1.04,0.88, 0.24,1.00,0.98,
+          0.30,0.89,0.78, 0.52,0.89,0.94, 0.55,0.88,0.89, 0.71,0.82,0.98,
+          0.83,0.81,0.98, 0.94,0.75,1.01, 1.00,0.68,1.04]
+    } else if form == GEO_SWEEP {
+        [-0.51,1.24,0.57, 0.04,1.18,0.71, 0.21,0.99,0.86, 0.29,0.92,0.99,
+          0.33,0.95,0.93, 0.48,0.84,0.92, 0.63,0.71,0.86, 0.66,0.68,1.01,
+          0.82,0.59,1.02, 0.94,0.39,1.04, 1.00,0.23,1.05]
+    } else if form == GEO_BUTTE {
+        [-0.48,1.36,0.61, 0.05,1.25,0.79, 0.25,1.08,0.90, 0.29,1.08,0.98,
+          0.36,0.93,0.84, 0.56,0.90,0.98, 0.59,0.84,0.78, 0.81,0.81,0.99,
+          0.83,0.78,0.94, 0.96,0.77,1.00, 1.00,0.70,1.08]
+    } else if form == GEO_HOODOO {
+        [-0.54,1.25,0.60, 0.06,1.16,0.81, 0.21,0.84,0.90, 0.39,0.67,0.95,
+          0.44,0.60,0.86, 0.57,0.57,0.96, 0.69,0.52,0.96, 0.81,0.45,0.78,
+          0.85,0.57,0.85, 0.93,0.56,1.00, 1.00,0.41,1.04]
+    } else if form == GEO_FIN {
+        [-0.49,1.28,0.59, 0.05,1.17,0.78, 0.20,1.02,0.93, 0.34,0.96,0.97,
+          0.44,0.91,0.92, 0.50,0.72,0.88, 0.71,0.68,0.95, 0.75,0.65,1.01,
+          0.84,0.55,0.87, 0.93,0.54,0.99, 1.00,0.43,1.04]
+    } else {
+        [-0.58,1.12,0.54, 0.04,1.10,0.76, 0.16,1.04,0.84, 0.30,1.01,0.92,
+          0.45,0.93,0.88, 0.58,0.86,0.97, 0.62,0.73,0.93, 0.75,0.67,1.00,
+          0.81,0.59,1.04, 0.94,0.48,1.03, 1.00,0.31,1.06]
+    }
+    let s = decor(key^0x54aeb53b)
+    let ochre = id == 6
+    let iron = if ochre { blend_rgb(0xa34b2b,0xc97f43,random(mut s)) }
+        else { blend_rgb(0xa9483b,0xdb8666,random(mut s)) }
+    let shale = if ochre { blend_rgb(0x743b29,0x995032,random(mut s)) }
+        else { blend_rgb(0x783c42,0xa65a50,random(mut s)) }
+    let sand = if ochre { blend_rgb(0xc8783d,0xe19a5a,random(mut s)) }
+        else { blend_rgb(0xe59a77,0xf2bc96,random(mut s)) }
+    let ash = if ochre { 0xe4ac6c } else { 0xe9c1a8 }
+    let clay = blend_rgb(shale,iron,0.56)
+    let vein = blend_rgb(sand,ash,0.72)
+    let bands: [u32;9] = [iron,clay,shale,iron,sand,iron,clay,vein,iron]
+    let start = (s%9).to_u64()
+    let colors: [u32;11] = [clay;11]
+    let skew = pick(mut s,-0.43,0.43)
+    let dye = if form == GEO_SCREE { 0.56 } else if ochre { 0.34 } else { 0.09 }
+    for k in 1..10 {
+        let h = rows[3*k]
+        // A monotone warp changes layer thickness without crossing beds.
+        rows[3*k] = h+skew*h*(1.0-h)
+        colors[k] = blend_rgb(bands[(start+k)%9],iron,dye)
+    }
+    colors[10] = blend_rgb(colors[9],iron,0.50)
+    GeoBed { rows,colors,grain:1,wear:if form == GEO_SWEEP { 0.045 } else { 0.094 },
+        facet:if form == GEO_SWEEP { 0.24 } else if form == GEO_FIN { 0.74 } else { 0.60 } }
+}
+
+priv fn geo_bed(id: i32) -> GeoBed {
     if id == 16 {
         // Stained halite at the waterline, fresh pale growth on the rim.
         return GeoBed {
@@ -38,17 +106,6 @@ priv fn geo_bed(id: i32) -> GeoBed {
             colors: [0x96836a,0xaaa18b,0xcaa88a,0xe2d9c8,0xe2d9c8,0xe6b795,
                      0xffebce,0xe2d9c8,0xf5ebd6,0xfff8e9,0xfff9f2],
             grain: 2, wear: 0.052, facet: 0.91
-        }
-    }
-    if id == 12 {
-        return GeoBed {
-            rows: [-0.53,1.29,0.43, 0.02,1.18,0.57, 0.16,1.08,0.64,
-                   0.31,1.07,0.78, 0.33,1.04,0.81, 0.69,0.97,0.84,
-                   0.77,0.92,0.79, 0.91,0.97,0.88, 0.96,0.91,0.96,
-                   0.98,0.88,0.99, 1.00,0.78,1.15],
-            colors: [0x263336,0x324a4a,0x416260,0x465350,0x475156,0x4c5558,
-                     0x41494f,0x475156,0x525b60,0x73736a,0x888a7f],
-            grain: 3, wear: 0.041, facet: 0.86
         }
     }
     if id == 7 {
@@ -65,18 +122,18 @@ priv fn geo_bed(id: i32) -> GeoBed {
     if id == 3 || id == 9 {
         // Quartz veins in the mountains and a dark tide mark at the coast.
         return GeoBed {
-            rows: [-0.62,1.24,0.47, 0.07,1.11,0.68, 0.29,0.97,0.81,
-                   0.38,0.93,0.97, 0.46,0.79,0.69, 0.59,0.83,0.94,
-                   0.61,0.85,1.01, 0.63,0.83,0.91, 0.71,0.80,0.93,
-                   0.84,0.72,0.83, 1.0,0.39,1.07],
+            rows: [-0.62,1.23,0.55, 0.07,1.14,0.74, 0.23,1.03,0.86,
+                   0.33,1.01,0.93, 0.40,0.86,0.79, 0.55,0.84,0.93,
+                   0.568,0.85,1.06, 0.60,0.81,0.86, 0.73,0.79,1.00,
+                   0.79,0.62,0.97, 1.0,0.52,1.07],
             colors: if id == 9 {
                 [0x364b48,0x42605a,0x8a8b7b,0xbeb99f,0x918b77,0xb7ad8a,
                  0xe9ddc0,0xc8be9f,0xe1d7b6,0xbfb8a4,0x858849]
             } else {
-                [0x454954,0x696d73,0x81868c,0x959b9f,0x656972,0x85858a,
-                 0xdad7ca,0x8d9496,0x93959b,0x686f75,0xaba99c]
+                [0x41494e,0x656c71,0x85868b,0xa0a199,0x595c5d,0x8b8b85,
+                 0xcac9b6,0x747979,0x949692,0x7d8074,0xb7b9a2]
             },
-            grain: 4, wear: 0.19, facet: 0.48
+            grain: 4, wear: 0.098, facet: 0.58
         }
     }
     if id == 14 {
@@ -138,26 +195,106 @@ priv fn geo_wall(mut v: Vec<f32>, a: GeoCorner, b: GeoCorner, c: GeoCorner, d: G
     geo_emit(mut v,d,face,facet,0.0)
 }
 
-priv fn geo_cap(mut v: Vec<f32>, a: GeoCorner, b: GeoCorner, center: Point, c: u32, top: bool) {
+priv fn geo_cap(mut v: Vec<f32>, a: GeoCorner, b: GeoCorner, center: Point, c: u32,
+                top: bool, density: f64) {
     let face = unit3(cross3(minus(a.pos,center),minus(b.pos,center)))
     let n = if top { face } else { times(face,-1.0) }
-    vert(mut v,center,n,c,1.0,0.5,0.5)
-    let au = TAU*a.u.to_f64()
-    let bu = TAU*b.u.to_f64()
-    vert(mut v,a.pos,n,a.pigment,1.0,0.5+0.5*au.cos(),0.5+0.5*au.sin())
-    vert(mut v,b.pos,n,b.pigment,1.0,0.5+0.5*bu.cos(),0.5+0.5*bu.sin())
+    let u0 = if a.u > 256.0 { 512.5 } else { 0.5 }
+    vert(mut v,center,n,c,1.0,u0,0.5)
+    let da = times(minus(a.pos,center),density)
+    let db = times(minus(b.pos,center),density)
+    vert(mut v,a.pos,n,a.pigment,1.0,u0+da.x,0.5+da.z)
+    vert(mut v,b.pos,n,b.pigment,1.0,u0+db.x,0.5+db.z)
 }
 
 priv fn geo_position(q: [f64], i: u64) -> Point {
     pt(q[i*6],q[i*6+1],q[i*6+2])
 }
 
-/// Two rings suffice for a continuous shell. LOD preserves the contact,
-/// the lip and the crown as well as the seed of every adjacent buttress.
+/// A rock has one strike direction. Cut back a longitudinal joint and
+/// shear off a shoulder along that strike before computing the normals.
+/// These cuts follow the same angles and heights at either resolution.
+priv fn geo_fracture(mut q: [f64], rows: [f64], sides: u64, extent: Point,
+                     yaw: f64, lean: f64, grain: u32, form: u32) {
+    let count = rows.len()/3
+    let sediment = grain == 1
+    let brittle = grain == 4
+    let joint = grain == 2
+    let phase = yaw*2.176+0.43
+    let depth = if form == GEO_SWEEP { 0.09 } else if form == GEO_FIN { 0.31 }
+        else if sediment { 0.19 } else if brittle { 0.26 } else if joint { 0.044 } else { 0.14 }
+    let dip = if form == GEO_FIN { 0.18 } else if form == GEO_SCREE { 0.21 }
+        else if sediment { 0.071 } else if brittle { 0.18 } else if joint { 0.058 } else { 0.132 }
+    let lip = 0.49+0.16*(yaw*1.82).cos()
+    let side = if (yaw*1.93).sin()<0.0 { -1.0 } else { 1.0 }
+    let source = if sediment { 0.31 } else if brittle { 0.44 } else { 0.86 }
+    for i in 0..sides {
+        let a = TAU*i.to_f64()/sides.to_f64()+yaw
+        let axis = (a-phase).cos()
+        let cross = (a-phase).sin()
+        let notch = smooth(0.61,0.985,(3.0*a+0.79*phase).cos())
+        let bank = smooth(-0.15,0.82,axis)
+        let crown = smooth(-0.2,0.77,-cross)
+        let ledge = lip+0.083*cross
+        let strike = 0.86+0.14*(a*2.0+phase).sin()
+        let widening = if joint { 1.0 } else { 0.95+0.15*strike }
+        let planar = if form == GEO_WALL || form == GEO_BUTTE {
+            1.0/(0.40+0.60*std.f64.max(axis.abs(),cross.abs()))
+        } else { 1.0 }
+        let sweep = form == GEO_SWEEP
+        let split = smooth(0.52,0.96,axis)
+        for k in 0..count {
+            let j = (k*sides+i)*6
+            let h = rows[3*k]
+            let t = bound(h,0.0,1.0)
+            let cleft = notch*(0.46+0.54*t)
+            let step = bank*smooth(ledge-0.09,ledge+0.05,t)
+            let cut = depth*(0.8*cleft+step+0.17*crown)
+            let overhang = if form == GEO_HOODOO { 0.09*(1.0-bank)*smooth(0.69,0.94,t) }
+                else if sweep { 0.14*(1.0-bank)*smooth(0.17,0.42,t) } else { 0.0 }
+            let radial = widening*planar*(1.0-cut+overhang)
+            let center = extent.x*lean*h
+            q[j] = center+(q[j]-center)*radial
+            q[j+2] *= radial
+            // Sandstone courses stay nearly horizontal. Granite and ice
+            // break into leaning cross beds and much steeper ridgelines.
+            // Spread the vertical cut over the full height so neighboring
+            // rows stay in order even on the steep side of a joint.
+            let tip = t*t
+            let shift = dip*(0.53*axis*t*side-(0.96*crown+0.63*cleft)*tip)
+            if sweep {
+                // Wind abrades the upwind face and drags the higher beds
+                // downwind. One shoulder stays intact below the crest.
+                q[j+2] += extent.z*side*(0.53*tip-0.18*t)
+                q[j] += extent.x*0.36*side*t*(1.0-t)
+                shift += (0.18*axis-0.085*cross)*t
+            } else if form == GEO_WALL {
+                shift -= 0.18*split*tip
+            } else if form == GEO_FIN {
+                q[j+2] += extent.z*side*0.25*tip
+                shift -= 0.072*split*tip
+            } else if form == GEO_BUTTE {
+                shift += 0.065*axis*t
+            }
+            q[j+1] = mix(h*extent.y,q[j+1],source)+extent.y*shift
+            if k == 0 { q[j+1] -= 0.46*extent.x }
+            q[j+3] *= (1.0-0.31*cleft)*(0.91+0.11*strike+0.054*cross)
+        }
+    }
+}
+
+/// Retain the silhouette-defining courses at range. The companion slabs
+/// use fewer sections so a complete distant cluster stays below 200 tris.
 priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f64,
-                   lean: f64, gain: f64, sides: u64, near: bool) {
-    let n: u64 = if near { 11 } else { 5 }
-    let keep: [u64; 5] = [0,2,5,8,10]
+                   lean: f64, gain: f64, sides: u64, near: bool, form: u32) {
+    let n: u64 = if near { 11 } else if sides == 9 { 7 }
+        else if bed.grain == 2 || sides == 7 { 5 } else { 4 }
+    let keep: [u64; 7] = if n == 4 { [0,2,7,10,0,0,0] }
+        else if n == 5 { [0,2,5,8,10,0,0] }
+        else if form == GEO_HOODOO { [0,2,3,5,7,8,10] }
+        else if form == GEO_FIN { [0,2,4,5,7,8,10] }
+        else if bed.grain == 1 { [0,2,3,5,7,9,10] }
+        else { [0,2,4,6,8,9,10] }
     let rows: [f64; 33] = [0.0; 33]
     let colors: [u32; 11] = [0; 11]
     for k in 0..n {
@@ -169,6 +306,14 @@ priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f
     }
     let q: [f64; 1188] = [0.0; 1188]
     if sculpt_rock(rows[0..3*n],mut q,sides.to_u32(),extent.x,extent.y,extent.z,yaw,bed.wear,lean,bed.grain) < 0 { return }
+    geo_fracture(mut q,rows[0..3*n],sides,extent,yaw,lean,bed.grain,form)
+    let slate = bed.grain == 4
+    let density = if slate { 0.63+0.085*(yaw*3.1).cos() } else { 0.433+0.044*(yaw*3.1).cos() }
+    // Close the seam at a whole number of tiles. Use actual wall height
+    // so the high ridges never stretch one texture to the entire skyline.
+    let repeats = std.f64.max(1.0,(2.75*(extent.x+extent.z)*density+0.5).floor())
+    let phase = (yaw*0.371).sin()
+    let dip = if bed.grain == 1 { 0.037 } else if slate { 0.32 } else { 0.089 }
     let zero = pt(0.0,0.0,0.0)
     let ring: [GeoCorner; 36] = [GeoCorner { pos:zero,normal:zero,pigment:0,u:0.0,v:0.0 }; 36]
     for k in 0..n {
@@ -190,9 +335,13 @@ priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f
                 let growth = smooth(0.48,0.95,rows[k*3]+0.24*stain+0.17*normal.y)
                 color = blend_rgb(color,colors[n-1],growth)
             }
-            let tone = q[j*6+3]*gain*(1.0+0.058*stain)
+            let tone = q[j*6+3]*gain*(1.0+0.07*stain)
+            // The habitat material reserves +512 U for mineral surfaces.
+            let rake = if slate { 0.19*x.y*phase+0.079*x.z } else { 0.053*x.y*phase }
+            let u = 512.0+i.to_f64()*repeats/sides.to_f64()+phase+rake
+            let w = density*((if slate { 1.36 } else { 1.0 })*x.y+dip*(x.x*phase+x.z))+0.36*phase
             ring[current+i] = GeoCorner { pos:plus(p,x),normal,pigment:tint(color,tone),
-                                         u:i.to_f32()/sides.to_f32(),v:rows[k*3].to_f32() }
+                                         u:u.to_f32(),v:w.to_f32() }
             center = plus(center,x)
         }
         center = plus(p,times(center,1.0/sides.to_f64()))
@@ -202,10 +351,20 @@ priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f
             let a = ring[current+i]
             let b = ring[current+j]
             if k > 0 {
-                geo_wall(mut v,ring[previous+i],ring[previous+j],b,a,bed.facet,if j == 0 { 1.0 } else { 0.0 })
+                let lo = ring[previous+i]
+                let hi = ring[previous+j]
+                // Discontinuous pigment at strata boundaries, continuous
+                // vertex positions. The undercut gets its own shadow lip.
+                if bed.grain == 1 {
+                    let lip = rows[3*k+1]-rows[3*k-2]
+                    let shade = 0.98-bound(lip*2.3,0.0,0.31)
+                    lo.pigment = tint(blend_rgb(lo.pigment,a.pigment,0.76),shade)
+                    hi.pigment = tint(blend_rgb(hi.pigment,b.pigment,0.76),shade)
+                }
+                geo_wall(mut v,lo,hi,b,a,bed.facet,if j == 0 { repeats } else { 0.0 })
             }
             if k == 0 || k+1 == n {
-                geo_cap(mut v,a,b,center,tint(colors[k],gain*rows[k*3+2]),k > 0)
+                geo_cap(mut v,a,b,center,tint(colors[k],gain*rows[k*3+2]),k > 0,density)
             }
         }
     }
@@ -219,48 +378,152 @@ priv fn geo_offset(p: Point, theta: f64, r: f64, y: f64) -> Point {
 /// extends into the parent head and emerges under the expanding crown.
 priv fn geo_table(mut v: Vec<f32>, root: Point, head: Point, r: f64, hue: u32,
                   phase: f64, near: bool) {
-    let n: u64 = if near { 13 } else { 6 }
-    limb(mut v,root,head,0.22*r,0.26*r,5,tint(hue,0.61))
+    let n: u64 = if near { 13 } else { 5 }
+    limb(mut v,root,head,0.22*r,0.26*r,if near { 5 } else { 3 },tint(hue,0.61))
     let raised = plus(head,pt(0.0,0.12*r,0.0))
     let dark = tint(hue,0.65)
     let lip = blend_rgb(hue,0xffdb94,0.70)
     let prev = head
     let edge = head
+    let shelf = head
     for j in 0..=n {
         let a = TAU*(j%n).to_f64()/n.to_f64()+phase
         let w = r*(1.0+0.12*(a*5.0+phase).sin()+0.075*(a*3.0).cos())
         let y = r*(0.21+0.19*(a-phase).cos()+0.045*(a*3.0+phase).sin())
         let b = geo_offset(head,a,w,y)
-        let t = geo_offset(head,a,w*0.94,y+0.12*r)
+        let t = geo_offset(head,a,w*0.94,y+0.085*r)
+        let inner = geo_offset(head,a,w*(0.62+0.054*(a*2.0).sin()),y*0.68+0.17*r)
         if j != 0 {
             tri(mut v,head,prev,b,dark)
             quad(mut v,prev,edge,t,b,lip)
-            tri(mut v,raised,t,edge,tint(hue,1.0+0.10*(a*3.0).sin()))
+            let paint = tint(hue,0.94+0.14*(a*3.0).sin())
+            if near {
+                quad(mut v,shelf,inner,t,edge,blend_rgb(paint,lip,0.42))
+                tri(mut v,raised,inner,shelf,paint)
+            } else {
+                tri(mut v,raised,t,edge,paint)
+            }
         }
         prev = b
         edge = t
+        shelf = inner
     }
 }
 
-/// Circular joints in a single cooled lava flow. Each share of the column
-/// fan keeps its six-sided strike through both distance levels.
-priv fn geo_basalt(mut v: Vec<f32>, p: Point, bed: GeoBed, seed: u32, s: f64, near: bool) {
+/// The exposed face of a basalt stack splits along two cooling joints.
+/// Both cuts are geometric. The leeward side holds its full thickness
+/// while a wave notch and a sloping fracture remove the seaward shoulder.
+/// Landmarks retain their exact endpoints for the arch and rosette sockets.
+priv fn geo_prism(mut v: Vec<f32>, foot: Point, top: Point, r: f64, yaw: f64,
+                  phase: f64, gain: f64, main: bool, landmark: bool, near: bool) {
+    let split = main || near
+    let sides: u64 = if split { 8 } else { 6 }
+    let levels: u64 = if landmark { if near { 7 } else { 4 } }
+        else if near { 11 } else if main { 6 } else { 4 }
+    let order: [u64;7] = if levels == 4 { [0,2,7,10,0,0,0] }
+        else if levels == 6 { [0,2,3,5,8,10,0] }
+        else { [0,2,3,5,7,8,10] }
+    let heights: [f64;11] = [-0.49,0.017,0.11,0.21,0.37,0.435,0.49,0.68,0.77,0.938,1.0]
+    let widths: [f64;11] = [1.32,1.22,0.89,1.08,1.04,0.91,0.98,0.95,0.88,0.78,0.58]
+    let corners: [f64;8] = [0.0,0.42,1.0,2.0,3.0,3.54,4.0,5.0]
+    let hues: [u32;11] = [0x273b42,0x26464b,0x376063,0x627674,0x576473,0x434956,
+        0x65727a,0x5c6973,0x708082,0x808a85,0x999e92]
+    let zero = pt(0.0,0.0,0.0)
+    let ring: [GeoCorner;16] = [GeoCorner { pos:zero,normal:zero,pigment:0,u:0.0,v:0.0 };16]
+    let wind = phase*1.77
+    let cant = (phase*1.3).sin()
+    let rain = 0.5+0.5*(phase*2.83).cos()
+    let crown = std.f64.min(r*1.34,(top.y-foot.y)*0.20)
+    let tiles = std.f64.max(1.0,(r*(4.4+0.8*rain)+0.5).floor())
+    let rx = r*(0.88+0.20*rain)
+    let rz = r*(1.17-0.21*rain)
+    let patina = blend_rgb(0x779050,0xb89c62,rain)
+    for k in 0..levels {
+        let level = if levels == 11 { k } else { order[k] }
+        let row = k%2*sides
+        let last = sides-row
+        let h = if landmark && k == 0 { 0.0 } else { heights[level] }
+        let t = bound(h,0.0,1.0)
+        let bend = t*(1.0-t)
+        let bow = r*1.16*bend
+        let axis = plus(lerp3(foot,top,h+0.29*cant*bend),pt(bow*cant,0.0,bow*(rain-0.5)))
+        let center = zero
+        for i in 0..sides {
+            let slit = split && (i == 1 || i == 5)
+            let u = (if split { corners[i] } else { i.to_f64() })/6.0
+            let theta = yaw+TAU*u
+            let dx = theta.cos()
+            let dz = -theta.sin()
+            let sea = (theta-wind).cos()
+            let split_at = 0.43+0.18*(theta+phase).sin()
+            let exposed = smooth(-0.15,0.93,sea)
+            let scar = smooth(split_at-0.11,split_at+0.12,t)
+            let notch = if slit { 0.26+0.16*(1.0-scar) } else { 0.0 }
+            let wave = if level == 2 { 0.20*exposed } else { 0.0 }
+            let chip = 0.40*exposed*scar+0.17*(1.0-exposed)*smooth(0.73,1.0,t)
+            let ridge = 0.076*(2.0*theta+phase).sin()
+            let radial = widths[level]*(1.0+ridge-notch-wave-chip)
+            let dip = (0.50*sea+0.23*(theta*3.0+phase).sin()-0.63*notch)*t*t
+            let dy = crown*dip+0.27*r*(theta+phase).cos()*bend
+            let local = pt(dx*rx*radial,dy,dz*rz*radial)
+            let pos = plus(axis,local)
+            let lift = if level == 10 { 0.54 } else if level == 2 { -0.31 } else { 0.13*scar }
+            let normal = unit3(pt(dx,lift,dz))
+            let stain = (theta*3.27+phase+2.7*t).sin()
+            let salt = smooth(0.34,1.18,t+0.23*stain+0.13*rain)
+            let vein = if slit { 0.51 } else { 1.0+0.11*stain }
+            let color = blend_rgb(hues[level],patina,0.61*salt*salt)
+            let light = gain*vein*(1.0-0.21*wave+0.058*cant)
+            let tx = 512.0+u*tiles+0.21*cant+0.085*local.z+0.06*t
+            let ty = (pos.y-foot.y)*(0.46+0.11*rain)+0.22*local.x+0.24*cant
+            ring[row+i] = GeoCorner { pos,normal,pigment:tint(color,light),u:tx.to_f32(),v:ty.to_f32() }
+            center = plus(center,pos)
+        }
+        center = if landmark && level == 10 { top } else { times(center,1.0/sides.to_f64()) }
+        for i in 0..sides {
+            let j = (i+1)%sides
+            let a = ring[row+i]
+            let b = ring[row+j]
+            if k > 0 {
+                let low = ring[last+i]
+                let high = ring[last+j]
+                if level == 3 || level == 6 {
+                    // Occlusion immediately below a wave-cut or sheared lip.
+                    low.pigment = tint(low.pigment,0.64)
+                    high.pigment = tint(high.pigment,0.64)
+                }
+                geo_wall(mut v,low,high,b,a,0.81,if j == 0 { tiles } else { 0.0 })
+            }
+            if level == 10 || (k == 0 && !landmark) {
+                geo_cap(mut v,a,b,center,tint(hues[level],gain),level == 10,0.78)
+            }
+        }
+    }
+}
+
+/// A fan of cooling joints shares a strike but weathers into unequal
+/// steps. The first three footings survive the distance transition.
+priv fn geo_basalt(mut v: Vec<f32>, p: Point, seed: u32, s: f64, near: bool) {
     let rng = seed
     let yaw = pick(mut rng,0.0,TAU)
     let count: u64 = if near { 10 } else { 3 }
-    let peak = s*pick(mut rng,5.1,7.6)
+    let weather = decor(seed^0x2b0195ac)
+    let exposure = random(mut weather)
+    let peak = s*pick(mut rng,5.1,7.6)*(0.54+0.47*exposure)
     for j in 0..count {
         let outer = j >= 7
         let i = if j == 0 { 0 } else { (j-1)*5%6 }
         let a = yaw+TAU*(i.to_f64()+0.5)/6.0
         let d = if j == 0 { 0.0 } else if outer { 1.93 } else { 1.11 }
         let foot = geo_offset(p,a,d*s,-0.05*s)
-        let r = s*pick(mut rng,0.65,0.76)
+        let r = s*pick(mut rng,0.65,0.76)*(1.15-0.16*exposure)
         let falloff = if outer { 0.25 } else if j == 0 { 1.0 } else { 0.78 }
         let height = peak*falloff*pick(mut rng,0.56,1.08)
-        let shape = pt(r,if j == 0 { peak } else { height },r)
-        let lean = pick(mut rng,-0.17,0.12)
-        geo_column(mut v,foot,bed,shape,yaw,lean,pick(mut rng,0.93,1.08),6,near)
+        let phase = yaw+2.398*j.to_f64()+pick(mut weather,-0.36,0.36)
+        let lean = pick(mut rng,-0.33,0.33)
+        let top = geo_offset(foot,a+0.44,r*(lean+0.43*phase.cos()),if j == 0 { peak } else { height })
+        let gain = pick(mut rng,0.91,1.14)
+        geo_prism(mut v,foot,top,r,yaw+0.12*phase.sin(),phase,gain,j == 0,false,near)
     }
 }
 
@@ -268,17 +531,25 @@ priv fn geo_basalt(mut v: Vec<f32>, p: Point, bed: GeoBed, seed: u32, s: f64, ne
 /// stones. Distant forms simply omit the last smaller scree stones.
 pub fn native_rock(mut v: Vec<f32>, p: Point, id: i32, seed: u32, scale: f64, near: bool) {
     if !scale.is_finite() || scale <= 0.0 { return }
-    let bed = geo_bed(id)
     let rng = decor(seed ^ 0x784c93b1)
     if id == 12 {
-        geo_basalt(mut v,p,bed,rng,scale,near)
+        geo_basalt(mut v,p,rng,scale,near)
         return
     }
     let spire = id == 3 || id == 6 || id == 7 || id == 9 || id == 15
     let crystal = id == 16
     let r = scale*pick(mut rng,1.12,1.62)
-    let width = if crystal { r*0.45 } else if spire { r*1.25 } else { r }
-    let peak = scale*pick(mut rng,0.79,1.18)*match id {
+    // Broad talus fans, ledges and isolated spurs share a placement seed,
+    // but large outcrops have a longer strike and a lower average aspect.
+    let patina = decor(seed^0x63989ef5)
+    let mass = random(mut patina)
+    let cliff = id == 3 || id == 6 || id == 15
+    let layer = decor(seed^0x751dc0c5)
+    let primary = geo_form(id,layer,0)
+    let bed = if primary == 0 { geo_bed(id) } else { geo_sediment(id,primary,layer) }
+    let outcrop = if cliff { 0.52+0.54*mass*mass } else if spire { 0.64+0.42*mass } else { 0.78+0.32*mass }
+    let width = if crystal { r*0.45 } else if spire { r*(1.39-0.18*mass) } else { r }
+    let peak = scale*outcrop*pick(mut rng,0.79,1.18)*match id {
         3 => 5.86, 6 => 7.39, 7 => 5.65, 9 => 6.14, 15 => 6.71,
         5 => 1.12, 11 => 1.04, 13 => 2.26, 14 => 1.55, 16 => 1.69, _ => 1.73
     }
@@ -287,7 +558,7 @@ pub fn native_rock(mut v: Vec<f32>, p: Point, id: i32, seed: u32, scale: f64, ne
         if near { 9 } else { 4 }
     } else if near { 5 } else { 3 }
     let near_sides: [u64; 5] = [18,13,10,8,7]
-    let far_sides: [u64; 3] = [8,6,5]
+    let far_sides: [u64; 3] = [if id == 13 { 7 } else { 9 },5,4]
     let center_lean = 0.0
     for j in 0..count {
         let n: u64 = if crystal { 4 } else if near { near_sides[j] } else { far_sides[j] }
@@ -296,23 +567,37 @@ pub fn native_rock(mut v: Vec<f32>, p: Point, id: i32, seed: u32, scale: f64, ne
         let radius = width/(1.0+0.58*d)
         let offset = width*d*pick(mut rng,0.88,1.07)
         let foot = geo_offset(p,a,offset,-0.04*scale*d)
-        let z_ratio = pick(mut rng,0.68,1.06)
+        let z_ratio = pick(mut rng,0.68,1.06)*(if cliff { 1.73-0.38*mass } else { 1.0 })
         let h = peak/(1.0+0.59*d)*pick(mut rng,0.54,1.11)
         let h0 = if j == 0 { peak } else if j >= 3 && !crystal { h*0.53 } else { h }
         let tilt = pick(mut rng,-0.32,0.21)
         if j == 0 { center_lean = tilt }
         let gain = pick(mut rng,0.86,1.09)
-        let extent = pt(radius,h0,radius*z_ratio)
-        geo_column(mut v,foot,bed,extent,a,tilt,gain,n,near)
+        // Change mass and aspect independently from the placement stream.
+        // A jointed fin and an adjacent scree fan need different bedding.
+        let key = decor(layer^salt(j.to_u32(),0x172b32a7))
+        let form = if j == 0 { primary } else { geo_form(id,key,j) }
+        let bedrock = if j > 0 && form != 0 { geo_sediment(id,form,key) } else { bed }
+        let ratio = if form == GEO_WALL { pt(0.98,1.03,1.29) }
+            else if form == GEO_SWEEP { pt(1.05,0.62,1.37) }
+            else if form == GEO_BUTTE { pt(1.03,0.53,1.15) }
+            else if form == GEO_HOODOO { pt(0.75,0.93,0.76) }
+            else if form == GEO_FIN { pt(0.87,1.09,1.19) }
+            else if form == GEO_SCREE { pt(1.08,0.46,1.18) }
+            else { pt(1.0,1.0,1.0) }
+        let extent = pt(radius*ratio.x,h0*ratio.y,radius*z_ratio*ratio.z)
+        geo_column(mut v,foot,bedrock,extent,a,tilt,gain,n,near,form)
     }
-    if id == 13 && near {
+    if id == 13 {
         let colors: [u32; 4] = [0xd88935,0xc94c44,0xce8075,0xf69c4e]
-        for j in 0..6 {
+        let plates = decor(seed^0x7d45ac51)
+        let shelves: u64 = if near { 6 } else { 2 }
+        for j in 0..shelves {
             let a = angle+j.to_f64()*2.39996323
             let h = 0.30+0.57*((j*5)%6).to_f64()/5.0
             let root = plus(p,pt(width*center_lean*h,h*peak,0.0))
             let head = geo_offset(p,a,width*(1.27-0.42*h),h*peak+0.12*scale)
-            geo_table(mut v,root,head,scale*pick(mut rng,0.37,0.69),colors[j%4],a,true)
+            geo_table(mut v,root,head,scale*pick(mut plates,0.45,0.81),colors[j%4],a,near)
         }
     }
 }
@@ -337,10 +622,11 @@ priv fn geo_rib(mut v: Vec<f32>, p: Point, line: [f64], size: f64,
         for i in 0..sides {
             let r = minus(geo_position(q,k*sides+i),axis)
             let ray = pt(r.x*ca-r.z*sa,r.y,r.x*sa+r.z*ca)
-            let rib = if !near { 1.0 } else if i%2 == 0 { 1.09 } else { 0.86 }
+            let rib = if i%2 == 0 { 1.07 } else if near { 0.84 } else { 0.93 }
             let n = if k+1 == count { pt(0.0,1.0,0.0) } else { unit3(ray) }
             let paint = blend_rgb(0x335438,0x899648,0.22+0.35*axis.y+0.16*(axis.y*18.0+i.to_f64()*0.9).sin())
-            let color = tint(paint,rib*(0.72+0.34*axis.y)*q[(k*sides+i)*6+3])
+            let bloom = if i%2 == 0 { blend_rgb(paint,0xcac386,0.084) } else { paint }
+            let color = tint(bloom,rib*(0.74+0.38*axis.y)*q[(k*sides+i)*6+3])
             ring[row+i] = GeoCorner { pos:plus(at,times(ray,rib*size)),normal:n,
                 pigment:color,u:i.to_f32()/sides.to_f32(),v:axis.y.to_f32() }
         }
@@ -350,7 +636,7 @@ priv fn geo_rib(mut v: Vec<f32>, p: Point, line: [f64], size: f64,
             geo_wall(mut v,ring[prev+i],ring[prev+next],ring[row+next],ring[row+i],
                      0.39,if next == 0 { 1.0 } else { 0.0 })
             if k+1 == count {
-                geo_cap(mut v,ring[row+i],ring[row+next],at,0x9ca251,true)
+                geo_cap(mut v,ring[row+i],ring[row+next],at,0x9ca251,true,0.41)
             }
         }
     }
@@ -363,16 +649,34 @@ priv fn geo_saguaro(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, near: bool) 
                             -0.29,0.66,-0.001,0.063, -0.276,0.72,0.004,0.024]
     let east: [f64; 20] = [0.012,0.53,0.03,0.078, 0.13,0.565,0.078,0.08, 0.233,0.643,0.115,0.068,
                             0.296,0.788,0.128,0.052, 0.305,0.815,0.14,0.022]
+    // Break the uniform candelabra silhouette without moving either
+    // attachment socket. Older, longer arms curve back towards the sun.
+    let age = (yaw*2.7).sin()
+    let turn = (yaw*3.1).cos()
+    for k in 1..5 {
+        let t = k.to_f64()*0.25
+        west[4*k] *= 0.89+0.22*turn
+        west[4*k+1] += age*0.17*t
+        west[4*k+2] += 0.14*t*turn
+        east[4*k] *= 0.94-0.18*turn
+        east[4*k+1] -= age*0.108*t
+        east[4*k+2] -= 0.17*t*turn
+    }
     let n: u64 = if near { 10 } else { 4 }
-    geo_rib(mut v,p,trunk,size,yaw,if near { 16 } else { 6 },near)
+    geo_rib(mut v,p,trunk,size,yaw,if near { 16 } else { 8 },near)
     geo_rib(mut v,p,west,size,yaw,n,near)
     geo_rib(mut v,p,east,size,yaw,n,near)
-    if !near { return }
     let crown = plus(p,times(pt(0.112*yaw.cos()-0.04*yaw.sin(),1.001,
                                 0.112*yaw.sin()+0.04*yaw.cos()),size))
+    if turn < -0.54 { return }
     for i in 0..3 {
         let a = yaw+TAU*i.to_f64()/3.0
         let flower = geo_offset(crown,a,0.036*size,0.014*size)
+        if !near {
+            limb(mut v,crown,flower,0.018*size,0.024*size,3,0xe68c47)
+            limb(mut v,flower,geo_offset(flower,a,0.019*size,0.028*size),0.025*size,0.0,3,0xffdc98)
+            continue
+        }
         globe(mut v,flower,pt(0.020*size,0.025*size,0.020*size),5,3,0xe68c47)
         for j in 0..5 {
             let tip = geo_offset(flower,TAU*j.to_f64()/5.0,0.038*size,0.024*size)
@@ -385,22 +689,23 @@ priv fn geo_saguaro(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, near: bool) 
 /// surface pigment and inflorescences differ. Each root enters a socket.
 priv fn geo_blades(mut v: Vec<f32>, p: Point, size: f64, angle: f64, wet: bool, near: bool) {
     let blades: u64 = if wet {
-        if near { 8 } else { 4 }
-    } else if near { 26 } else { 8 }
+        if near { 10 } else { 7 }
+    } else if near { 26 } else { 11 }
     let steps: u64 = if near {
         if wet { 10 } else { 4 }
-    } else { 3 }
+    } else if wet { 5 } else { 3 }
     let stem = if wet { 0x445923 } else { 0x7b6842 }
     let base = plus(p,pt(0.0,-0.072*size,0.0))
     let socket = plus(p,pt(0.0,0.12*size,0.0))
     limb(mut v,base,socket,0.11*size,0.079*size,6,stem)
     for i in 0..blades {
         let a = angle+i.to_f64()*2.39996323
-        let age = i.to_f64()/blades.to_f64()
-        let height = if wet { 0.95-0.44*age+0.12*(a*2.7).cos() } else { 0.68-0.69*age }
+        let age = ((i*11)%26).to_f64()/26.0
+        let height = if wet { 0.95-0.44*age+0.12*(a*2.7).cos() }
+            else { 0.70-0.64*age+0.061*(a*3.7).cos() }
         let reach = if wet { 0.26+0.12*a.cos() } else { 0.14+0.57*age }
-        let width = if wet { 0.15 } else { 0.061 }
-        let pigment = if wet { blend_rgb(0x2a5b28,0x93942e,age) } else { blend_rgb(0x78914d,0xc0a248,age*age) }
+        let width = if wet { 0.107+0.031*(2.1*a).cos() } else { 0.061 }
+        let pigment = if wet { blend_rgb(0x236b49,0xadb13c,age) } else { blend_rgb(0x5e8543,0xc69342,age*age) }
         let left = socket
         let right = socket
         let rib = socket
@@ -409,18 +714,20 @@ priv fn geo_blades(mut v: Vec<f32>, p: Point, size: f64, angle: f64, wet: bool, 
             let belly = (TAU*0.5*t).sin()
             let bend = if wet { 0.084*(7.7*t+a).sin()*t } else { 0.021*t*t }
             let u = if wet { t*t*(1.81-0.81*t) } else { t }
-            let y = if wet { height*(1.7*t).sin() } else { height*t+belly*age*0.19 }
-            let w = size*width*if wet { 0.04+belly*(1.0-0.22*t) } else { 0.04+(1.0-t)*(0.76+0.77*belly) }
+            let y = if wet { height*(1.7*t).sin() } else { height*t+belly*age*0.24 }
+            let w = size*width*if wet { 0.04+belly*(1.0-0.22*t+0.17*(a+t*17.0).sin()) }
+                else { 0.04+(1.0-t)*(0.76+0.77*belly) }
             let cross_angle = a+if wet { 1.1+2.6*t } else { TAU*0.25 }
             let side = pt(w*cross_angle.cos(),0.20*w*(t*3.2+a).sin(),w*cross_angle.sin())
-            let c = plus(socket,times(pt(a.cos()*reach*u-a.sin()*bend,y,a.sin()*reach*u+a.cos()*bend),size))
+            let drift = if wet { 0.28*t*t*(angle*1.52).cos() } else { 0.0 }
+            let c = plus(socket,times(pt(a.cos()*reach*u-a.sin()*bend+drift,y,a.sin()*reach*u+a.cos()*bend),size))
             let ridge_p = plus(c,pt(-a.sin()*w*0.25,0.22*w,a.cos()*w*0.25))
             let l = minus(c,side)
             let r = plus(c,side)
             if j > 0 {
-                let paint = tint(pigment,0.68+0.40*t+0.09*(t*11.0+a).sin())
+                let paint = tint(pigment,0.56+0.57*t+0.12*(t*11.0+a).sin())
                 quad(mut v,left,rib,ridge_p,l,paint)
-                quad(mut v,rib,right,r,ridge_p,tint(paint,1.14))
+                quad(mut v,rib,right,r,ridge_p,blend_rgb(tint(paint,1.14),0xffe6a9,0.09*t))
             }
             left = l
             right = r
@@ -451,9 +758,10 @@ priv fn geo_coral(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, flat: bool, ne
     let low = geo_offset(p,yaw,0.031*size,0.20*size)
     let mid = geo_offset(p,yaw,0.054*size,if flat { 0.57*size } else { 0.32*size })
     let crest = geo_offset(p,yaw,0.15*size,0.96*size)
-    let trunk: u32 = if flat { 0x9e3939 } else { 0xaf4524 }
-    let tip: u32 = if flat { 0xff9575 } else { 0xffcb88 }
-    let n: u64 = if near { 6 } else { 4 }
+    let dye = 0.5+0.5*(yaw*4.2).sin()
+    let trunk = if flat { blend_rgb(0xb72d50,0xec6a49,dye) } else { blend_rgb(0xd35124,0xbe4074,dye) }
+    let tip = if flat { blend_rgb(0xff9f95,0xffdc8e,dye) } else { blend_rgb(0xffb871,0xffe6bb,dye) }
+    let n: u64 = if near { 6 } else { 3 }
     limb(mut v,base,low,0.15*size,0.083*size,n,0x6a3b37)
     limb(mut v,low,mid,0.083*size,0.054*size,n,trunk)
     limb(mut v,mid,crest,0.054*size,0.0,n,blend_rgb(trunk,tip,0.56))
@@ -461,33 +769,39 @@ priv fn geo_coral(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, flat: bool, ne
         globe(mut v,low,times(pt(0.094,0.104,0.094),size),6,4,trunk)
         globe(mut v,mid,times(pt(0.061,0.071,0.061),size),6,4,trunk)
     }
-    let arms: u64 = if near { 8 } else { 5 }
-    let forks: u64 = if near { 4 } else { 1 }
+    let arms: u64 = if near { 8 } else { 6 }
+    let forks: u64 = if near { 5 } else { 2 }
     for i in 0..arms {
         let t = (i*3%8).to_f64()/8.0
+        let drift = (yaw*1.72+i.to_f64()*2.27).sin()
         let dir = if i%2 == 0 { 1.0 } else { -1.0 }
         let a = if flat { yaw+0.26*(i.to_f64()*2.1).sin() } else { yaw+i.to_f64()*2.39996323 }
-        let spread = if flat { dir*(0.41-0.24*t) } else { 0.37+0.09*(a*3.4).sin() }
+        let spread = if flat { dir*(0.57-0.28*t+0.079*drift) } else { 0.36+0.13*(a*3.4).sin() }
         let foot = lerp3(low,mid,t)
-        let elbow = geo_offset(foot,a,spread*0.73*size,size*(0.18+0.061*t))
-        let end = geo_offset(elbow,a,spread*0.34*size,size*(0.16+0.14*t))
+        let elbow = geo_offset(foot,a,spread*0.73*size,size*(0.18+0.061*t+0.064*drift))
+        let end = geo_offset(elbow,a+0.21*drift,spread*0.34*size,size*(0.16+0.14*t-0.063*drift))
         let paint = blend_rgb(trunk,tip,0.15+0.48*t)
         limb(mut v,foot,elbow,0.042*size,0.028*size,n,paint)
         limb(mut v,elbow,end,0.028*size,0.0,n,blend_rgb(paint,tip,0.46))
         if near { globe(mut v,elbow,times(pt(0.037,0.043,0.037),size),5,3,paint) }
         for j in 0..forks {
-            let u = 0.08+0.21*j.to_f64()
+            let u = 0.06+0.18*((j*3)%5).to_f64()
             let branch_at = lerp3(elbow,end,u)
-            let branch_dir = a+if flat { 0.17 } else { 1.41 }
-            let r = size*(if j%2 == 0 { 0.134 } else { -0.109 })
+            let branch_dir = a+if flat { 0.17*drift } else { 1.41+0.53*drift }
+            let r = size*(if j%2 == 0 { 0.15 } else { -0.117 })
             let bend = geo_offset(branch_at,branch_dir,r*(1.0-0.54*u),0.08*size)
-            let bud = geo_offset(bend,branch_dir,0.19*r,0.11*size)
+            let bud = geo_offset(bend,branch_dir,0.23*r,(0.114+0.048*drift)*size)
             let c = blend_rgb(paint,tip,u)
-            limb(mut v,branch_at,bend,0.017*size,0.011*size,3,c)
-            limb(mut v,bend,bud,0.011*size,0.0,3,tip)
+            limb(mut v,branch_at,bend,0.020*size,0.014*size,3,c)
+            limb(mut v,bend,bud,0.014*size,0.0,3,tip)
             if near && j%2 == 0 {
-                let sprout = geo_offset(bend,branch_dir+1.1,0.46*r,0.07*size)
-                limb(mut v,bend,sprout,0.011*size,0.0,3,tip)
+                // Fork once more along the parent axis so the open spaces
+                // stay readable through both sides of the fan.
+                let sprout = geo_offset(bend,branch_dir+0.54,0.46*r,0.076*size)
+                limb(mut v,bend,sprout,0.012*size,0.0,3,tip)
+                let toe = lerp3(bend,bud,0.39)
+                let twig = geo_offset(toe,branch_dir+0.21,-0.26*r,0.063*size)
+                limb(mut v,toe,twig,0.008*size,0.0,3,blend_rgb(tip,0xffedd6,0.58))
             }
         }
     }
@@ -495,22 +809,23 @@ priv fn geo_coral(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, flat: bool, ne
 
 /// Four long facets, four narrow bevels and a sloping fractured tip.
 priv fn geo_selenite(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, near: bool) {
-    let count: u64 = if near { 10 } else { 4 }
+    let count: u64 = if near { 10 } else { 5 }
     let n: u64 = if near { 8 } else { 4 }
     for j in 0..count {
         let angle = yaw+j.to_f64()*2.39996323
         let t = ((j*7%10).to_f64()/10.0).sqrt()
-        let root = geo_offset(p,angle,t*size*0.26,-0.17*size)
-        let tip = geo_offset(p,angle,t*size*0.77,size*(1.04-0.69*t+0.078*(2.71*angle).cos()))
+        let cleave = (angle*2.761).sin()
+        let root = geo_offset(p,angle,t*size*0.21,-0.21*size)
+        let tip = geo_offset(p,angle,t*size*(0.69+0.15*cleave),size*(1.04-0.69*t+0.13*(2.71*angle).cos()))
         let length_axis = unit3(minus(tip,root))
         let right = pt(-angle.sin(),0.0,angle.cos())
         let away = cross3(length_axis,right)
-        let r = size*(0.174-0.063*t)
+        let r = size*(0.19-0.078*t)*(1.0+0.19*cleave)
         let ex: [f64;8] = [1.0,0.80,-0.80,-1.0,-1.0,-0.80,0.80,1.0]
         let ez: [f64;8] = [0.69,1.0,1.0,0.69,-0.69,-1.0,-1.0,-0.69]
-        let rows: [f64;5] = [0.0,0.34,0.89,0.964,1.0]
-        let taper: [f64;5] = [1.16,1.0,0.92,0.96,0.79]
-        let shades: [u32;5] = [0x857a80,0xd7b894,0xc2cddd,0xefdfd1,0xfff8ed]
+        let rows: [f64;5] = [0.0,0.32,0.78+0.08*cleave,0.94,1.0]
+        let taper: [f64;5] = [1.14,1.0,0.97,0.91,0.78]
+        let shades: [u32;5] = [0x827a76,0xcfbfa5,0xcad4e4,0xe7d2c3,0xfff8ef]
         let ring: [Point;16] = [p;16]
         for k in 0..5 {
             let row = k%2*n
@@ -518,14 +833,15 @@ priv fn geo_selenite(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, near: bool)
             let h = rows[k]
             for i in 0..n {
                 let q = if near { i } else { i*2 }
-                let c = lerp3(root,tip,h+0.052*ex[q]*h)
-                let axis = plus(times(right,ex[q]),times(away,ez[q]*0.64))
+                let c = lerp3(root,tip,h+(0.075*ex[q]*cleave+0.041*ez[q])*h*h)
+                let axis = plus(times(right,ex[q]),times(away,ez[q]*(0.63+0.12*cleave)))
                 ring[row+i] = plus(c,times(axis,r*taper[k]))
             }
             if k > 0 {
                 for i in 0..n {
                     let ix = (i+1)%n
-                    let color = tint(shades[k],if i%2 == 0 { 1.09 } else { 0.92 })
+                    let glint = if near && i%2 == 0 { 1.13 } else { 0.92+0.088*(angle+2.7*i.to_f64()).cos() }
+                    let color = tint(shades[k],glint)
                     quad(mut v,ring[prev+i],ring[prev+ix],ring[row+ix],ring[row+i],color)
                     if k == 4 { tri(mut v,tip,ring[row+i],ring[row+ix],0xfff8ee) }
                 }
