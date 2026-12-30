@@ -12,6 +12,9 @@ pub struct Menu {
     pub body: u32 = 0
     pub band: u32 = 0
     pub custom: bool = false
+    pub turn_yaw: f64 = 0.31
+    pub turn_pitch: f64 = -0.16
+    priv studio: Turntable
     pub opacity: f64 = 0.35
     pub pinned: bool = false
     pub announce: bool = false
@@ -19,6 +22,8 @@ pub struct Menu {
     pub reduced: bool = false
     pub freeze: bool = false
     pub solar: f64 = 0.0
+    pub skies: u32 = 0
+    pub sky_show: bool = false
     pub ghost: bool = false
     pub auto: bool = true
     pub unlocked: i32 = 1
@@ -80,7 +85,7 @@ pub struct Menu {
 pub fn menu_empty() -> Menu {
     Menu {
         press: ui_faces(), board: [], cards: [], names: [], finishes: [], distances: [],
-        splits: [], prior_splits: [], marks: []
+        splits: [], prior_splits: [], marks: [], studio: Turntable {}
     }
 }
 
@@ -91,6 +96,8 @@ pub fn menu_new(dc: u64) -> Menu needs { GLDevice, HudGdi } {
 }
 
 pub fn menu_close(mut u: Menu) needs { GLDevice } {
+    gl_release(u.studio.swatches)
+    u.studio.swatches = 0
     gl_release(u.press.texture)
     u.press.texture = 0
 }

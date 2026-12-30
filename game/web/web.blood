@@ -14,13 +14,22 @@ priv struct WebPlayer {
 
 @export("ub_new")
 pub fn web_new(width: i32, height: i32) -> u64 {
-    provide { BrowserStore, GLDevice, ImageHost } {
+    provide { BrowserStore, WinHost, GLDevice, ImageHost } {
         if width < 1 || height < 1 || width > 16384 || height > 16384 { return 0 }
         let window = web_window(width,height)
         let profile = profile_load()
         let game = game_init(window,profile,"assets",false)
         std.hot.box_new(WebPlayer { window: move window, game: move game })
     }
+}
+
+/// Let the first rendered frame dissolve out of the loading artwork.
+@export("ub_arrival_ms")
+pub fn web_arrival_ms(handle: u64) -> i32 {
+    let .Some(player) = std.hot.try_box_take<WebPlayer>(handle) else { return 0 }
+    let duration = if player.game.menu.reduced { 0 } else { 520 }
+    std.hot.box_put(handle,move player)
+    duration
 }
 
 /// A nonnegative return is the active menu page. Keyboard and

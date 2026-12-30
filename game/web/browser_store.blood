@@ -36,15 +36,58 @@ priv fn browser_import(mut p: Profile) -> bool needs { BrowserStore } {
     imported
 }
 
+/// Reread immediately before a discovery write to include other tabs.
+/// A missing key is distinct from a failed read or an unknown record.
+priv fn browser_sync_skies(mut p: Profile) needs { BrowserStore } {
+    p.skies &= 127
+    if p.skies == p.saved_skies { return }
+    let key = "${p.folder}skies.ub"
+    let .Some(data) = browser_read(key,SKIES_SIZE) else { return }
+    if !data.is_empty() {
+        if !profile_unpack_skies(mut p,data) || p.skies == p.saved_skies { return }
+    }
+    let bytes = profile_pack_skies(p.skies)
+    if browser_write(key,bytes.view_of()) { p.saved_skies = p.skies }
+}
+
+priv fn browser_load_skies(mut p: Profile, existing: bool) needs { BrowserStore } {
+    let .Some(data) = browser_read("${p.folder}skies.ub",SKIES_SIZE) else { return }
+    if !data.is_empty() {
+        let _ = profile_unpack_skies(mut p,data)
+        return
+    }
+    // Older Blood profiles imported the journal before event storage
+    // existed. Recover only the missing event set, leaving all else alone.
+    if !existing { return }
+    let .Some(old) = browser_read(legacy_field(3),16384) else { return }
+    if old.is_empty() { return }
+    let prior = profile_new()
+    let journal = std.bytes.to_str(old) ?? ""
+    if legacy_decode(mut prior,3,journal) ?? false {
+        p.skies |= prior.skies
+        browser_sync_skies(mut p)
+    }
+}
+
 pub fn profile_load() -> Profile needs { BrowserStore } {
     let p = profile_new()
     p.folder = "underbough.blood.v1."
     for key in ["profile.ub","last-profile.ub"] {
         let .Some(data) = browser_read("${p.folder}$key",PROFILE_SIZE) else { continue }
-        if profile_unpack(mut p,data) { return p }
+        if profile_unpack(mut p,data) {
+            browser_load_skies(mut p,true)
+            return p
+        }
     }
+    browser_load_skies(mut p,false)
     if browser_import(mut p) { let _ = profile_store(mut p) }
     p
+}
+
+priv fn browser_newer_profile(data: [u8]) -> bool {
+    let r = std.bytes.Reader.new(data)
+    let tag = r.u32_le() ?? 0
+    tag > PROFILE_TAG && (tag & 0xffffff) == (PROFILE_TAG & 0xffffff)
 }
 
 /// Merge unlocks and discoveries from other tabs into the save image only.
@@ -54,6 +97,7 @@ priv fn profile_commit(p: Profile) -> bool needs { BrowserStore } {
     let backup = "${p.folder}last-profile.ub"
     let prior = profile_new()
     let .Some(data) = browser_read(key,PROFILE_SIZE) else { return false }
+    if browser_newer_profile(data) { return false }
     let valid = profile_unpack(mut prior,data)
     let merge = valid
     if !valid {
@@ -79,7 +123,11 @@ priv fn profile_commit(p: Profile) -> bool needs { BrowserStore } {
         if merge_book(mut b,prior.book,change) < 0 { return false }
     }
     let bytes = profile_pack(b,p.prefs,marks,enamels)
-    if valid { let _ = browser_write(backup,data) }
+    if valid {
+        if browser_read(backup,PROFILE_SIZE) is .Some(old) {
+            if !browser_newer_profile(old) { let _ = browser_write(backup,data) }
+        }
+    }
     browser_write(key,bytes.view_of())
 }
 
@@ -87,6 +135,7 @@ pub fn profile_store(mut p: Profile) -> bool needs { BrowserStore } {
     if p.folder.is_empty() { return false }
     let ok = profile_commit(p)
     if ok {
+        browser_sync_skies(mut p)
         p.book[3] = 0.0
         p.touched = 0
         p.retry_at = 0.0

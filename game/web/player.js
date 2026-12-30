@@ -13,6 +13,7 @@ function fail(reason,error) {
     if (error) console.error(error);
     message.textContent = reason;
     retry.hidden = false;
+    for (const effect of cover.getAnimations?.() || []) effect.cancel();
     cover.classList.add('failed');
     cover.hidden = false;
 }
@@ -34,8 +35,8 @@ async function start() {
     }
     let instance;
     const memory = () => instance.exports.memory;
-    const graphics = createGraphics(gl,memory);
     const art = resources(memory);
+    const graphics = createGraphics(gl,memory,art.takeBitmap);
     const sound = createSound(memory,loadSounds);
     const [module] = await Promise.all([compilePlayer(),art.prepare()]);
     const env = {...graphics.imports,...art.imports,...sound.imports};
@@ -85,7 +86,12 @@ async function start() {
             graphics.flush();
             if (!started && focused && !document.hidden) {
                 started = true;
-                cover.hidden = true;
+                const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : wasm.ub_arrival_ms(handle);
+                if (duration && cover.animate) {
+                    cover.classList.add('ready');
+                    const intro = cover.animate([{opacity:1},{opacity:0}],{duration,easing:'ease-out'});
+                    intro.onfinish = () => { if (!cover.classList.contains('failed')) cover.hidden = true; };
+                } else cover.hidden = true;
                 canvas.focus({preventScroll:true});
             }
             if (focused && !document.hidden) request = requestAnimationFrame(present);

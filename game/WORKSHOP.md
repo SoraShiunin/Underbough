@@ -8,15 +8,17 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 | Ball movement, collisions, jumps, timing | ride.blood, rider.blood, contacts.blood, contacts_native.blood, steering.blood, clock.blood |
 | Hollow entry, tunnel and landing | passage.blood, shaft.blood, contacts_native.blood |
 | Routes, forks, biome transitions and surfaces | roadmap.blood, sections.blood, terrain.blood, ground.blood, biomes.blood |
-| Plants, bark, roots, rock and landmarks | habitats.blood, trees.blood, bark.blood, geology.blood, landmarks.blood |
+| Plants, bark, roots, rock and landmarks | habitats.blood, trees.blood, bark.blood, garden.blood, geology.blood, landmarks.blood, nurse_log.blood |
 | Mesh primitives, UVs and material tiles | geometry.blood, mesh.blood, materials.blood, surface_pixels.blood, relief.blood, device_material.blood |
 | Light, fog, sky, scenery, animals and precipitation | atmosphere.blood, panorama.blood, sky.blood, graphics.blood |
 | View distance, upload schedule, detail tiers and draw order | corridor.blood, streaming.blood, stage.blood, lens.blood |
-| Ball presets, patterns, paint and editor | glazes.blood, ceramic.blood, pigments.blood |
+| Ball presets, patterns, paint and editor | glazes.blood, ceramic.blood, pigments.blood, turntable.blood |
 | Camera and instant replay | camera.blood, flight.blood, replay.blood |
 | Unlocks, discoveries, progress and settings | book.blood, profile.blood, journal.blood, expedition.blood |
 | Time trials, ghosts, local rivals and LAN | race_log.blood, ghost.blood, league.blood, bots.blood, rooms.blood |
-| Typography, navigation, touch controls and HUD | menu.blood, menu_layout.blood, menu_draw.blood, menu_elements.blood, letterpress.blood, trailhead.blood, fieldbook.blood |
+| Typography, navigation, touch controls and HUD | menu.blood, menu_layout.blood, menu_draw.blood, menu_elements.blood, letterpress.blood, trailhead.blood, menu_atmosphere.blood, fieldbook.blood |
+| Trail marks, spray and loose grains | traces.blood |
+| Sky events, sighting credits and Freecam skies | encounters.blood, sky_journey.blood, sky_display.blood, fieldbook.blood |
 | Impact samples, atmospheric beds and rotating music | soundstage.blood, sound_windows.blood |
 
 ## Editing rules
@@ -25,11 +27,21 @@ A trail cell spans 16 metres. Keep placement seeds independent of mesh detail an
 
 Keep portrait and landscape hit zones in the shared menu layout. The Android directory supplies EGL/GLES, input, sound, image loading, font coverage, save import and socket bindings. Check the corresponding bindings on all three platforms when changing a shared signature.
 
+### Trailhead and discoveries
+
+The title and first Endless descent share the same route, atmosphere and opening station. Keep the two viewpoints on the same ball when changing the launch blend in `stage.blood`. The timer and score start with the run. Freecam uses its own clock for staged skies. Press Enter or tap Sky event to toggle the local spectacle. Only the active Endless rider can record a sighting. The seven stable bits in `skies.ub` follow the effect order in `sky_journey.blood`. Keep the main 117 and 120 byte profiles readable and preserve unknown records.
+
+Keep live paint on the turntable until Equip ball. The outer Cancel restores the equipped ball and the pigment sheet restores its own starting colour. Tweak the spin in `turntable.blood` and the matching pointer bounds in `menu_layout.blood`. In portrait, the journal loads the five visible rows as you browse.
+
 ### Surface detail
 
 Tune ground patterns in `surface_pixels.blood`, the bark and foliage atlas in `bark.blood`, and the four repeating stone families, water ripples and trail response in `relief.blood`. Keep the integer offset of 512 in the U coordinate of stone and passage vertices. This selects relief for mapped surfaces within mixed scenery batches without shifting the repeating tile. The reef horizon samples the same limestone used by the seabed.
 
-The native adapter uses filtered colour tiles. The browser packer selects `web/device_material.blood` to derive a two-channel slope texture on upload, bake a shared light field and pass the current sky to WebGL. Use `stage.blood` to tune material response and `panorama.blood` to tune ridges and their depth overlap. The same extinction distance controls far colour submissions and the end of the fade. Shadows keep their own range. Preserve tile seams and placement seeds across detail levels.
+The native adapter uses filtered colour tiles. The browser packer selects `web/device_material.blood` to derive a two-channel slope texture on upload, bake a shared light field and pass the current sky to WebGL. Use `stage.blood` to tune material response and `panorama.blood` to tune ridges and their depth overlap. The same extinction distance controls far colour submissions and the end of the fade. Shadows keep their own range. Fit both directional shadow maps in `web/device_material.blood` and keep leaf motion and alpha coverage identical in the depth and colour passes of `web/driver.js`. Native builds and browsers without a usable depth target use projected shadows. Preserve tile seams and placement seeds across detail levels.
+
+Use `garden.blood` for the five illustrated foliage sheets, root placement and tip flex. Keep `garden_atlas` aligned between the two material adapters and include any new sheets in both packers. The native renderer resamples into a shared atlas. WebGL uploads each original straight to the texture. Fine foliage and the hollow redwood arch share the existing streamed cells.
+
+The browser material probe carries the sky colour, moisture, canopy light and current. Salt brine reflects the mountain strip with a direction lookup. Wet tracks use the same sky while they drain. Solar direction and event intensity are computed in Blood. Keep the probe width in `web/device_material.blood` and the WebGL uniform upload in sync.
 
 ### Browser
 

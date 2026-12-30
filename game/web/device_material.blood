@@ -3,6 +3,7 @@
 namespace underbough
 
 priv const DEVICE_HAZE: i32 = 512
+priv const DEVICE_FLEX: bool = true
 
 priv fn device_extinction(id: i32) -> f64 {
     if id == 13 { 2.26 } else if id == 9 || id == 12 { 1.91 } else { 1.49 }
@@ -15,7 +16,8 @@ priv fn device_sight(id: i32, fog: f64) -> f64 {
 }
 
 // A world-anchored light projection. Red is canopy transmission, green
-// is the refracted grid of the sea surface. Both channels are periodic.
+// is the refracted grid of the sea surface. Blue and alpha retain the
+// broad gaps and small leaf edges in the same seamless texture.
 priv fn device_light_field() -> u32 needs { GLDevice } {
     let pixels = Vec.filled<u8>(256*256*4,255)
     for y in 0..256 {
@@ -34,6 +36,7 @@ priv fn device_light_field() -> u32 needs { GLDevice } {
             pixels[k] = texture_byte(light)
             pixels[k+1] = texture_byte(wave)
             pixels[k+2] = texture_byte(0.65*a+0.35*b)
+            pixels[k+3] = texture_byte(smooth(0.37,0.63,0.31*b+0.36*c+0.33*d))
         }
     }
     gl_upload(256,256,pixels,true)
@@ -67,10 +70,23 @@ priv fn device_probe(tex: u32, field: u32, id: i32, eye: Point, sky: SkyLight, t
     let surf = id == 9 || id == 12
     let start: f32 = if underwater { 0.92 } else if surf { 0.64 } else { 0.44 }
     let end = device_extinction(id).to_f32()
-    let params: [f32;16] = [r,g,b,top.to_f32(),
+    let wind_time = TAU*texture_fract(time*(if underwater { 0.063 } else { 0.096 }))
+    let sway = if time == 0.0 { 0.0 } else if underwater { 0.55 } else { 0.76+sky.wet*0.52 }
+    // Only the sun warms the airborne pollen. Use the same light field
+    // and solar direction for the trunks, ceramic, air and forest floor.
+    let warmth = match id {
+        0 => 1.0, 1 => 0.27, 2 => 0.41, 4 => 0.59, 5 => 0.16,
+        8 => 0.16, 11 => 0.11, _ => 0.0
+    }
+    let sun = intensity*(1.0-sky.night)*(1.0-sky.wet)
+    let pollen = if field == 0 { 0.0 } else { warmth*sun }
+    let params: [f32;24] = [r,g,b,top.to_f32(),
         x.to_f32(),z.to_f32(),rate.to_f32(),shade.to_f32(),
         sx.to_f32(),sz.to_f32(),texture_fract(wind*4.0).to_f32(),texture_fract(wind*3.0).to_f32(),
-        start,end,if underwater { 0.68 } else { 0.91 },texture_fract(time*0.024).to_f32()]
+        start,end,if underwater { 0.68 } else { 0.91 },texture_fract(time*0.024).to_f32(),
+        wind_time.to_f32(),sway.to_f32(),pollen.to_f32(),sun.to_f32(),
+        ((sky.sky>>16)&255).to_f32()/255.0,((sky.sky>>8)&255).to_f32()/255.0,
+        (sky.sky&255).to_f32()/255.0,sky.moisture.to_f32()]
     ImageHost.probe(tex,field,params)
 }
 
@@ -112,4 +128,100 @@ priv fn device_material(side: i32, pixels: [u8], response: [f32;8]) -> u32 needs
         ImageHost.surface(name,response,side,grad)
     }
     name
+}
+
+// Keep the full resolution and upload each original directly, once.
+// Atlas coordinates are the same in WebGL and the native renderers.
+priv fn garden_atlas(root: str) -> u32 needs { GLDevice, ImageHost } {
+    let name: [u32;1] = [0]
+    GLDevice.new_texture(1,mut name)
+    let tex = name[0]
+    if tex == 0 { return 0 }
+    let used = 0
+    for i in 0..5 {
+        let path = std.bytes.of_str(garden_sheet(root,i))
+        let layout: [i32;8] = [1280,1920,(i%2).to_i32()*640,(i/2).to_i32()*640,
+            if i==4 { 1280 } else { 640 },640,if i==0 { 1 } else { 0 },if i==4 { 1 } else { 0 }]
+        used += ImageHost.tile(tex,path,layout)
+    }
+    if used == 0 { gl_release(tex); return 0 }
+    // A negative coat marks premultiplied leaf colour and root flex.
+    let response: [f32;8] = [0.0,0.0,0.0,0.01,1.0,0.0,0.38,-1.0]
+    let empty: Vec<u8> = []
+    ImageHost.surface(tex,response,0,empty)
+    tex
+}
+
+/// Two windows in one depth target. A moving, texel-snapped inner band
+/// covers the rider and the long window follows the speed-based reserve.
+/// The GPU reads the same retained positions and cutouts as the colour pass.
+priv fn device_light_size(tier: i32) -> i32 needs { ImageHost } {
+    let desired: i32 = if tier == 0 { 1536 } else if tier == 1 { 1024 } else { 768 }
+    ImageHost.depth_size(desired)
+}
+
+priv fn shadow_dot(p: Point, q: Point) -> f64 {
+    p.x*q.x+p.y*q.y+p.z*q.z
+}
+
+priv fn shadow_plane(mut rows: [f32], at: u64, axis: Point, focus: Point, eye: Point, half: f64, side: i32) {
+    let step = 2.0*half/side.to_f64()
+    let center = std.f64.round(shadow_dot(focus,axis)/step)*step
+    rows[at] = (axis.x/half).to_f32()
+    rows[at+1] = (axis.y/half).to_f32()
+    rows[at+2] = (axis.z/half).to_f32()
+    rows[at+3] = ((shadow_dot(eye,axis)-center)/half).to_f32()
+}
+
+priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
+                     garden: u32, hidden: bool) needs { ImageHost } {
+    let side = cache.light_size
+    if side == 0 { return }
+    let draws: [u32;1152] = [0;1152]
+    let params: [f32;32] = [0.0;32]
+    if hidden || sky.light <= 0.045 {
+        ImageHost.depth_pass(params,draws[0..0])
+        return
+    }
+    let sun = sky.sun
+    let across = unit3(cross3(air_pole(sun),sun))
+    let vertical = cross3(sun,across)
+    let reach = cache.range[7]
+    let at: u64 = 0
+    for i in 0..2 {
+        let close = i == 0
+        let radius = if close { 36.0 } else { 221.0 }
+        let length = if close { 146.0 } else { 397.0 }
+        let lead = if close { 13.0 } else { 109.0 }
+        let focus = plus(eye,pt(0.0,-0.19*lead,lead))
+        let base = i*12
+        shadow_plane(mut params,base,across,focus,eye,radius,side)
+        shadow_plane(mut params,base+4,vertical,focus,eye,radius,side)
+        shadow_plane(mut params,base+8,times(sun,-1.0),focus,eye,length,side)
+        params[27+i*4] = (radius/(length*side.to_f64())).to_f32()
+        for j in 0..(cache.front-cache.back+1).to_u64() {
+            let n = cache.back+j.to_i32()
+            let .Some(c) = cache.slots[tile_slot(n)] else { continue }
+            if c.index != n || c.detail == 0 { continue }
+            let dz = c.mid.z-eye.z
+            if dz.abs() > reach || (close && (dz < -69.0 || dz > 113.0)) { continue }
+            let handles: [u32;3] = [c.stand.color,c.trees.color,c.garden.color]
+            let masks: [u32;3] = [0,bark,garden]
+            for k in 0..3 {
+                if handles[k]==0 || (k==2 && (garden==0 || !close)) { continue }
+                if at+3 > draws.len() { break }
+                draws[at] = i.to_u32()
+                draws[at+1] = handles[k]
+                draws[at+2] = masks[k]
+                at += 3
+            }
+        }
+    }
+    params[24] = 1.0/side.to_f32()
+    params[25] = ((0.29+0.65*sky.light)*(1.0-0.60*sky.wet)).to_f32()
+    params[26] = reach.to_f32()
+    params[28] = eye.x.to_f32()
+    params[29] = eye.y.to_f32()
+    params[30] = eye.z.to_f32()
+    ImageHost.depth_pass(params,draws[0..at])
 }

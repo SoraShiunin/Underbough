@@ -227,7 +227,7 @@ pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
     let ball = cam_ball(line,rider)
     let narrow_view = 0.30*std.f64.max(0.0,1.22-ratio)
     let vfov = narrow_view+(if title { 0.84 } else { 0.86 })
-    let portrait = ratio < 1.04
+    let portrait = ratio < 1.15
     let back = if !title { 5.25 } else if portrait { 6.65 } else { 4.85 }
     let rear = map_point(m,z-back,state.side-(if title { 0.68 } else { 0.0 }))
     let height = if title { 2.54 } else { 3.42 }

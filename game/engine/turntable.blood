@@ -1,0 +1,210 @@
+/// The equipped paint stays in the profile while the editor works on a
+/// draft. A nested pigment sheet has its own one-step cancel.
+namespace underbough
+
+@derive(Copy)
+priv struct StudioMix {
+    priv finish: i32 = 0
+    priv pattern: i32 = 0
+    priv coating: i32 = 0
+    priv body: u32 = 0
+    priv band: u32 = 0
+    priv custom: bool = false
+}
+
+priv struct Turntable {
+    priv equipped: StudioMix = StudioMix {}
+    priv pigment: StudioMix = StudioMix {}
+    priv swatches: u32 = 0
+    priv hot: i32 = -1
+    priv drag: i32 = 0
+    priv touched: bool = false
+    priv px: f64 = 0.0
+    priv py: f64 = 0.0
+    priv spin: f64 = 0.0
+    priv tilt: f64 = 0.0
+}
+
+priv fn studio_take(u: Menu) -> StudioMix {
+    StudioMix { finish: u.finish, pattern: u.pattern, coating: u.coating,
+                body: u.body, band: u.band, custom: u.custom }
+}
+
+priv fn studio_put(mut u: Menu, mix: StudioMix) {
+    u.finish = mix.finish
+    u.pattern = mix.pattern
+    u.coating = mix.coating
+    u.body = mix.body
+    u.band = mix.band
+    u.custom = mix.custom
+}
+
+priv fn studio_start(mut u: Menu) {
+    let equipped = studio_take(u)
+    let swatches = u.studio.swatches
+    u.studio = Turntable { equipped, swatches }
+    u.turn_yaw = 0.31
+    u.turn_pitch = -0.16
+}
+
+priv fn studio_identify(mut u: Menu) {
+    let g = glaze_scheme(u.finish)
+    u.custom = u.pattern != g.pattern || u.coating != g.finish || u.body != g.body || u.band != g.band
+}
+
+/// Both rows are centred: six designs above and five below. The mixing
+/// palette has six colours per row. The same centres drive paint and taps.
+priv fn studio_slot(q: UiZone, x: f64, y: f64) -> i32 {
+    let lower = y >= q.y+q.h*0.5
+    let small = lower && q.id == 41
+    let col = (x-q.x)*6.0/q.w-(if small { 0.5 } else { 0.0 })
+    if col < 0.0 || col >= (if small { 5.0 } else { 6.0 }) { return -1 }
+    (if lower { 6 } else { 0 })+col.to_i32()
+}
+
+priv fn studio_pick(mut u: Menu, q: UiZone, x: f64, y: f64) -> i32 {
+    if q.id == 42 {
+        u.coating = bound((x-q.x)*3.0/q.w,0.0,2.0).to_i32()
+    } else {
+        let index = studio_slot(q,x,y)
+        if index < 0 { return 0 }
+        if q.id == 41 { u.pattern = index }
+        if q.id == 49 {
+            if u.panel == 43 { u.body = ui_color(index) } else { u.band = ui_color(index) }
+        }
+    }
+    studio_identify(mut u)
+    17
+}
+
+/// A press starting over the sphere belongs to the sphere until release.
+/// A fast sweep through a row of paint chips cannot activate any of them.
+/// Return -1 for ordinary menu dispatch, 0 to consume, 17 to refresh paint.
+priv fn studio_input(mut u: Menu, r: Tableau, rows: [UiZone], x: f64, y: f64,
+                     click: bool, key: i32, dt: f64) -> i32 {
+    let step = bound(dt,0.0,0.1)
+    let diameter = r.h*(if r.narrow { 0.24 } else { 0.35 })
+    let cx = r.w*(if r.narrow { 0.50 } else { 0.69 })
+    let cy = r.h*(if r.narrow { 0.24 } else { 0.46 })
+    let radius = diameter*0.55
+    if click {
+        u.studio.drag = 0
+        if (x-cx)*(x-cx)+(y-cy)*(y-cy) < radius*radius {
+            u.studio.drag = 1
+            u.studio.touched = true
+            u.studio.px = x
+            u.studio.py = y
+            u.studio.spin = 0.0
+            u.studio.tilt = 0.0
+            return 0
+        }
+    }
+    if !u.stick { u.studio.drag = 0 }
+    if u.studio.drag == 1 {
+        let gain = TAU*0.5/diameter
+        let dx = (x-u.studio.px)*gain
+        let dy = (u.studio.py-y)*gain
+        u.studio.px = x
+        u.studio.py = y
+        u.turn_yaw = (u.turn_yaw+TAU+dx)%TAU
+        u.turn_pitch = bound(u.turn_pitch+dy,-1.56,1.56)
+        let sample = std.f64.max(0.008,step)
+        let blend = 1.0-(-28.0*sample).exp()
+        u.studio.spin = mix(u.studio.spin,bound(dx/sample,-10.0,10.0),blend)
+        u.studio.tilt = mix(u.studio.tilt,bound(dy/sample,-6.0,6.0),blend)
+        return 0
+    }
+    if key == 65 || key == 68 || key == 87 || key == 83 {
+        u.studio.touched = true
+        u.studio.spin = 0.0
+        u.studio.tilt = 0.0
+        if key == 65 || key == 68 {
+            u.turn_yaw = (u.turn_yaw+TAU+(if key == 65 { -0.26 } else { 0.26 }))%TAU
+        } else {
+            u.turn_pitch = bound(u.turn_pitch+(if key == 83 { -0.22 } else { 0.22 }),-1.56,1.56)
+        }
+        return 0
+    }
+    if !u.reduced {
+        if u.studio.touched {
+            let fade = (-5.85*step).exp()
+            let distance = (1.0-fade)/5.85
+            u.turn_yaw = (u.turn_yaw+TAU+u.studio.spin*distance)%TAU
+            u.turn_pitch = bound(u.turn_pitch+u.studio.tilt*distance,-1.56,1.56)
+            u.studio.spin *= fade
+            u.studio.tilt *= fade
+        } else {
+            u.turn_yaw = 0.31+0.38*(u.age*0.68).sin()
+        }
+    }
+    u.studio.hot = -1
+    for q in rows {
+        if q.id == u.studio.drag && q.id >= 46 && q.id <= 48 {
+            let old = if u.panel == 43 { u.body } else { u.band }
+            let old_custom = u.custom
+            let action = ui_change_color(mut u,q.id,0,bound(x-q.x,0.0,q.w),q.w)
+            if old != (if u.panel == 43 { u.body } else { u.band }) { return action }
+            u.custom = old_custom
+            return 0
+        }
+        if !q.enabled || x < q.x || x >= q.x+q.w || y < q.y || y >= q.y+q.h { continue }
+        if key == 0 && (q.id == 41 || q.id == 49) { u.studio.hot = studio_slot(q,x,y) }
+        if click && q.id >= 46 && q.id <= 48 { u.studio.drag = q.id }
+    }
+    -1
+}
+
+/// Bake a little contact sheet on first opening. Longitude and latitude
+/// are evaluated through the same bands and wave functions as the real
+/// sphere, so the icons have the correct pattern, including the compass.
+priv fn studio_atlas() -> Vec<u8> {
+    let rgba = Vec.filled<u8>(256*256*4,0)
+    let p: [f64;108] = [0.0;108]
+    let ink: [f64;3] = [0.0;3]
+    for k in 0..14 {
+        let g = glaze_scheme(0)
+        g.pattern = if k < 11 { k.to_i32() } else { 5 }
+        g.body = if k < 11 { 0xffe6ae } else { 0xaac7ae }
+        g.band = 0x327566
+        g.trim = 0x672c1f
+        let _ = glaze_profile(mut p,g,false)
+        for iy in 0..64 {
+            let y = (31.5-iy.to_f64())/29.0
+            for ix in 0..64 {
+                let x = (ix.to_f64()-31.5)/29.0
+                let d = x*x+y*y
+                if d >= 1.034 { continue }
+                let z = std.f64.max(0.0,1.0-d).sqrt()
+                let light = std.f64.max(0.0,0.74*z+0.48*y-0.47*x)
+                let shine = std.f64.max(0.0,0.88*z+0.38*y-0.29*x)
+                let lat = bound(p[16]*x+p[17]*y+p[18]*z,-1.0,1.0).asin()
+                let a = p[19]*x+p[20]*y+p[21]*z
+                let b = p[22]*x+p[23]*y+p[24]*z
+                let lon = (b.atan2(a)+TAU)%TAU
+                let wave = paint_wave(g.pattern,lon,0.0)
+                let v = lat-wave
+                if wave != 0.0 && lat.abs() > 0.08 {
+                    for _ in 0..3 { v = lat-wave*(1.0-smooth(0.5,1.52,v.abs())) }
+                }
+                let band = enamel_band(p,v,lon)
+                enamel(p,mut ink,band,v,lon)
+                let glint = if k == 12 { 0.07*shine.pow(5.5) }
+                    else if k == 13 { 0.76*shine.pow(22.0) } else { 0.86*shine.pow(78.0) }
+                let rim = if k == 13 { (1.0-z)*(1.0-z) } else { 0.0 }
+                let i = (((k/4)*64+iy)*256+(k%4)*64+ix)*4
+                for c in 0..3 {
+                    let reflection = if c == 1 { 0.16 } else { 0.66 }
+                    rgba[i+c] = texture_byte(ink[c]*(0.47+0.55*light)+glint+rim*reflection)
+                }
+                rgba[i+3] = texture_byte(1.0-smooth(0.965,1.034,d))
+            }
+        }
+    }
+    rgba
+}
+
+pub fn menu_prepare_studio(mut u: Menu) needs { GLDevice } {
+    if u.page == 7 && u.studio.swatches == 0 {
+        u.studio.swatches = gl_upload(256,256,studio_atlas(),true)
+    }
+}

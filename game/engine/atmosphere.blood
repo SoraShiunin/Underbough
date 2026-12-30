@@ -11,6 +11,7 @@ pub struct SkyLight {
     pub light: f64,
     pub night: f64,
     pub wet: f64,
+    pub moisture: f64 = 0.0,
 }
 
 priv fn air_index(id: i32) -> u64 {
@@ -27,14 +28,14 @@ pub fn native_sky_clock(id: i32, seed: u32, seconds: f64, distance: f64, trial: 
     let _ = weather(mut a, finite(seconds, 0.0), finite(distance, 0.0), seed, fixed, phase)
     let i = air_index(id)
     let day_rim: [u32; 17] = [
-        0xb2cbdb, 0xb0d0bf, 0xd9d9ab, 0xb0c4e3, 0xe3c9a3, 0xa6c9cc,
+        0xf3cf99, 0xb0d0bf, 0xd9d9ab, 0xb0c4e3, 0xe3c9a3, 0xa6c9cc,
         0xdfb994, 0xc7dcec, 0xc7dbad, 0xb4d1ed, 0xaab9e3, 0xbfd9d9,
-        0xb5d7eb, 0x126881, 0xdfd2c7, 0xe1c5be, 0xd2d5ee
+        0xb5d7eb, 0x0b435f, 0xdfd2c7, 0xe1c5be, 0xd2d5ee
     ]
     let day_top: [u32; 17] = [
         0x376fae, 0x387e91, 0x638dba, 0x346ab0, 0x527fb9, 0x568b9e,
         0x6a8bb5, 0x316eb5, 0x488b9e, 0x3478bb, 0x544d9e, 0x468f9e,
-        0x396fa4, 0x54dcd9, 0x4c79ba, 0x6373ae, 0x5087bd
+        0x396fa4, 0x59dcd9, 0x4c79ba, 0x6373ae, 0x5087bd
     ]
     let submerged = id == 13
     let sky: [u32; 4] = if submerged { [day_top[i], 0x52a4a8, 0x0b4364, 0x629ca8] }
@@ -62,6 +63,9 @@ pub fn native_sky_clock(id: i32, seed: u32, seconds: f64, distance: f64, trial: 
         sky: blend_rgb(blend_rgb(sky[p], sky[q], u), overcast, cover * 0.81),
         horizon: blend_rgb(blend_rgb(rim[p], rim[q], u), overcast, cover * 0.63),
         sun: sun, light: light, night: night, wet: cover,
+        // Drain more slowly than the storm passes. Snow, brine, blowing
+        // sand and the submerged trail have their own surface response.
+        moisture: if dust || submerged || id == 7 || id == 16 { 0.0 } else { bound(0.82*a[0]+0.51*a[1],0.0,1.0) },
     }
 }
 
@@ -257,13 +261,13 @@ priv fn air_clouds(mut v: Vec<f32>, id: i32, eye: Point, sky: SkyLight, seed: u3
 
 priv fn air_curtain(mut v: Vec<f32>, eye: Point, t: f64, id: i32, sky: SkyLight) {
     let water = id == 13
-    let power = if water { 0.22 + 0.44*sky.light } else { smooth(0.42,0.97,sky.night) }
+    let power = if water { 0.27 + 0.66*sky.light } else { smooth(0.42,0.97,sky.night) }
     if power < 0.001 { return }
     let color = if water { 0x87f8eb } else if id == 10 { 0x98b9ff } else { 0x57f9bb }
     let tip = if water { 0x0698bb } else { 0xad72fa }
     for j in 0..3 {
         let phase = t*0.23 + j.to_f64()*2.57
-        let y = if water { 0.45 + 0.38*j.to_f64() } else { 0.14 + 0.085*j.to_f64() }
+        let y = if water { 0.14 + 0.22*j.to_f64() } else { 0.14 + 0.085*j.to_f64() }
         let a = pt(0.0,0.0,0.0)
         let b = a
         let last = 0.0
@@ -271,13 +275,13 @@ priv fn air_curtain(mut v: Vec<f32>, eye: Point, t: f64, id: i32, sky: SkyLight)
             let az = TAU*i.to_f64()/96.0
             let swirl = 0.064*(az*4.0 - phase).cos() + 0.035*(az*7.0 + phase*0.59).sin()
             let fold = (az*15.0 + phase*2.0).sin()
-            let h = 0.28 + 0.11*fold + (az*5.0 - phase).sin()*0.10
+            let h = (if water { 0.14 } else { 0.28 }) + 0.08*fold + (az*5.0 - phase).sin()*0.05
             let strength = (0.26 + 0.14*fold) * (0.68 + 0.29*(az*3.0 - phase).sin()) * power
             let u = plus(eye,times(air_azimuth(az,y + swirl),227.0))
             let w = plus(u,pt(0.0,227.0*(if water { -h } else { h }),0.0))
             if i > 0 {
                 air_strip(mut v,a,u,b,w,color,tip,last,strength,0.0)
-                let offset = pt(0.0,if water { 11.0 } else { -5.0 },0.0)
+                let offset = pt(0.0,if water { 16.0 } else { -5.0 },0.0)
                 air_strip(mut v,a,u,plus(a,offset),plus(u,offset),color,color,last,strength,0.0)
             }
             a = u
@@ -306,7 +310,7 @@ priv fn air_crest(id: i32, az: f64, phase: f64) -> f64 {
     }
     if id == 13 {
         let shelf = smooth(0.42,0.78,rough)
-        return 0.11+0.083*swell+0.064*shelf+detail*0.19+0.007*(az*51.0+phase).sin()
+        return 0.063+0.073*swell+0.056*shelf+detail*0.19+0.007*(az*51.0+phase).sin()
     }
     rough*0.12 + detail*0.07
 }
@@ -814,6 +818,112 @@ priv fn air_bird(mut v: Vec<f32>, g: AirFrame, eye: Point, id: i32, phase: f64, 
 }
 
 
+/// Blue and silver reef fish. The tail beats sideways behind the body wave.
+/// Two rings meet at the snout and tail, enclosing sixteen body triangles
+/// before facing rejection. The iris and pectoral fin only need the near side.
+priv fn air_reef_fish(mut v: Vec<f32>, g: AirFrame, eye: Point, phase: f64,
+                      blue: u32, gold: u32, gain: f64, opacity: f64, view_scale: f64) {
+    let back = blend_rgb(blue,0x0b243c,0.65)
+    let glint = tint(0xa6dfd5,gain)
+    let belly = blend_rgb(blue,tint(0xe5dfb6,gain),0.73)
+    let beat = phase.sin()
+    let hip = 0.058*beat
+    let tail = 0.16*(phase-0.91).sin()
+    let joint = air_pos(g,hip,0.0,-0.311)
+    let fork = air_pos(g,mix(hip,tail,0.58),0.0,-0.459)
+    let nose = air_pos(g,0.0,-0.01,0.446)
+    let head: [Point;4] = [
+        air_pos(g,0.108,0.03,0.235),air_pos(g,0.0,0.144,0.235),
+        air_pos(g,-0.108,0.03,0.235),air_pos(g,0.0,-0.117,0.235)
+    ]
+    let mid: [Point;4] = [
+        air_pos(g,0.131,0.018,0.041),air_pos(g,0.0,0.197,0.041),
+        air_pos(g,-0.131,0.018,0.041),air_pos(g,0.0,-0.155,0.041)
+    ]
+    let colors: [u32;4] = [blue,back,blue,belly]
+    let sheen = blend_rgb(blue,glint,0.54)
+    let scales: [u32;4] = [sheen,back,sheen,belly]
+    for k in 0..2 {
+        let s = if k == 0 { -1.0 } else { 1.0 }
+        air_v(mut v,joint,blue,opacity)
+        air_v(mut v,fork,gold,opacity)
+        air_v(mut v,air_pos(g,tail,0.162*s,-0.598),gold,opacity)
+    }
+    air_v(mut v,mid[1],back,opacity)
+    air_v(mut v,air_pos(g,0.02*beat,0.254,-0.095),gold,opacity)
+    air_v(mut v,lerp3(mid[1],joint,0.83),blue,opacity)
+    for j in 0..4 {
+        let k = (j+1)%4
+        air_facet(mut v,eye,1.0,nose,head[j],head[k],blue,colors[j],colors[k],opacity)
+        air_facet(mut v,eye,1.0,mid[j],joint,mid[k],scales[j],gold,scales[k],opacity)
+    }
+    air_join(mut v,eye,1.0,head,mid,colors,scales,opacity)
+    let view = minus(eye,g.center)
+    let facing = view.x*g.right.x+view.y*g.right.y+view.z*g.right.z
+    let s = if facing > 0.0 { 1.0 } else { -1.0 }
+    let lateral = smooth(0.03,0.34,facing.abs()/view_scale)
+    if lateral < 0.01 { return }
+    let a = opacity*lateral
+    air_v(mut v,air_pos(g,s*0.129,0.022,0.086),blue,a)
+    air_v(mut v,air_pos(g,s*(0.187+0.03*beat),-0.117,-0.117),gold,a)
+    air_v(mut v,air_pos(g,s*0.135,-0.012,-0.123),back,a)
+    let top = air_pos(g,s*0.082,0.084,0.244)
+    let low = air_pos(g,s*0.105,-0.001,0.244)
+    let front = air_pos(g,s*0.084,0.041,0.285)
+    let rear = air_pos(g,s*0.107,0.041,0.201)
+    air_strip(mut v,top,front,rear,low,0x102530,0x06121b,a,a,1.0)
+    air_tri(mut v,lerp3(top,front,0.42),lerp3(top,rear,0.47),lerp3(low,top,0.52),glint,a)
+}
+
+/// Anchored in course space, including when a long run rebases the map.
+/// Staggered elliptical paths keep the shoal together through a turn.
+/// All motion uses the scenery clock. Only the fade depends on the viewer.
+priv fn air_shoal(mut v: Vec<f32>, seed: u32, time: f64, eye: Point, sky: SkyLight,
+                  samples: [Point], m: TrailMap) {
+    let cell = ((eye.z+m.offset-24.0)/44.0+0.5).floor()
+    let gain = 0.42+0.78*sky.light
+    let gold = tint(0xeab047,gain)
+    // At most three schools, nine fish apiece, at most 23 triangles each.
+    // The sample strip extends past both margins of the 54 m view radius.
+    for slot in 0..3 {
+        let i = cell+slot.to_f64()-1.0
+        let origin = 44.0*i+24.0-m.offset
+        if i < 0.0 || (origin-eye.z).abs() >= 59.0 || map_biome(m,origin) != 13 { continue }
+        let side = if i%2.0 == 0.0 { -1.0 } else { 1.0 }
+        let phase = (seed%101).to_f64()+i*2.39
+        let swim = phase+time*0.38
+        let height = 2.92+0.44*(phase*1.44).sin()
+        let rng = seed ^ salt(i.to_u32(),0x386bf757) ^ 12813849
+        for j in 0..9 {
+            let lane = (j%3).to_f64()-1.0
+            let rank = (j/3).to_f64()-1.0
+            let group = j.to_f64()*2.38
+            let size = pick(mut rng,0.42,0.79)
+            let shade = random(mut rng)
+            let wave = time*0.94+group
+            let theta = swim-0.33*rank+0.089*lane+0.038*wave.sin()
+            let rx = 2.44+0.73*lane
+            let rz = 3.64+0.78*lane
+            let dz = -rz*theta.sin()
+            let dx = side*rx*theta.cos()
+            let z = origin+rz*theta.cos()
+            let x = side*(4.42+rx*theta.sin())
+            let rise = 0.29*(theta*1.67).sin()+0.115*wave.sin()
+            let y = height+rise+0.68*group.sin()
+            let center = plus(air_station(samples,z),pt(x,y,0.0))
+            let rel = minus(center,eye)
+            let range = norm3(rel.x,rel.y,rel.z)
+            let alpha = smooth(4.4,8.7,range)*(1.0-smooth(31.0,54.0,range))
+            if alpha < 0.008 { continue }
+            let tangent = minus(air_station(samples,z+0.5),air_station(samples,z-0.5))
+            let travel = plus(times(tangent,dz),pt(dx,0.48*(theta*1.67).cos()+0.28*wave.cos(),0.0))
+            let g = air_frame(center,travel,size,side*0.17+0.061*wave.cos())
+            let blue = tint(blend_rgb(0x185284,0x91c4bf,shade),gain)
+            air_reef_fish(mut v,g,eye,time*(12.7-5.0*size)+group+phase,blue,gold,gain,alpha,range*size)
+        }
+    }
+}
+
 /// Wildlife lives in fixed stations with overlap at the margins. Entering
 /// a new station never moves a visible manta, wing or insect to a new slot.
 priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
@@ -870,6 +980,11 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
 /// per frame regardless of precipitation count or camera speed.
 pub fn native_air_map(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
                       sky: SkyLight, m: TrailMap) {
+    air_along(mut v,id,seed,time,eye,sky,m,SkyMoment {})
+}
+
+priv fn air_along(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
+                  sky: SkyLight, m: TrailMap, event: SkyMoment) {
     let samples: [Point;20] = [eye;20]
     let begin = 8.0*(eye.z/8.0).floor()-72.0
     for i in 0..20 {
@@ -879,7 +994,9 @@ pub fn native_air_map(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point
     }
     let t = finite(time,0.0)
     air_visitors(mut v,id,seed,t,eye,sky,samples)
+    if id == 13 { air_shoal(mut v,seed,t,eye,sky,samples,m) }
     air_field(mut v,id,seed,t,eye,sky,samples)
+    if event.kind >= 4 { sky_drift(mut v,event,id,t,eye,samples) }
 }
 
 /// Single-biome view for tools without an active trail.

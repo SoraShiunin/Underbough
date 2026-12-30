@@ -1,8 +1,8 @@
 namespace underbough
 
-/// A tile spans roughly six metres. Compute albedo once on first use and
-/// let the device filter the mip pyramid as the camera moves. The terrain
-/// mesh supplies the broad colour and its local orientation.
+/// A tile covers about six metres across by eight along the trail.
+/// Compute albedo once on first use. The device filters the mip pyramid
+/// as the camera moves. The mesh supplies colour and orientation.
 @derive(Copy)
 priv struct TextureTone {
     red: f64
@@ -107,6 +107,22 @@ priv fn texture_wood(p: TexturePatch) -> TextureTone {
     let shade = 0.719 + 0.14*p.wash + 0.13*stream + 0.088*pores +
                 0.063*p.grain + 0.025*p.grit - 0.127*late - pitch +
                 pressure*(0.092*rim - 0.383*crack)
+    // Six broad, staggered staves. Shear each end against the UV skew
+    // of the trail so the cuts run across the wood. All face-specific
+    // variation dies out inside the split, including at the tile seam.
+    let across = 6.0*texture_fract(p.u + 0.086 + 0.0032*drift + 0.0014*p.chips)
+    let stave = across.floor().to_u32()
+    let along = texture_fract(across)
+    let gap = 0.5-(along-0.5).abs()
+    let face = smooth(0.0,0.025,gap)
+    let stagger: [f64; 6] = [0.72,0.17,0.52,0.03,0.89,0.38]
+    let joint = texture_fract(p.v-0.020*along+stagger[stave.to_u64()]+
+                              0.009*(p.chips-0.5)+0.002*(pores-0.5))-0.5
+    let end = 1.0-smooth(0.001,0.008,joint.abs())
+    let bevel = 1.0-smooth(0.0,0.004,(joint-0.008).abs())
+    let patina = 0.083*(texture_lattice(stave,1,361)-0.5)
+    let cut = end*(0.36+0.12*stream)-0.082*bevel
+    shade *= 0.69+face*(0.31+patina-cut)
     texture_rgb(shade+0.035,shade-0.045*late,shade-0.068*late-0.036*stream)
 }
 
@@ -207,7 +223,7 @@ priv fn texture_forest(p: TexturePatch, id: i32) -> TextureTone {
 /// polygons. Salt accumulates along the lifted rim. Basalt exposes a dark
 /// fissure, while quartz catches light in interrupted secondary veins.
 priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
-    let n: u32 = if id == 16 { 7 } else if id == 12 { 8 } else if id == 7 { 4 } else { 6 }
+    let n: u32 = if id == 16 { 5 } else if id == 12 { 8 } else if id == 7 { 4 } else { 6 }
     let x = p.u + 0.036*p.wash + 0.009*p.chips + 0.002*p.grit
     let y = p.v + 0.031*p.scale + 0.003*p.grit
     let gap = texture_crust(x,y,n,742+id.to_u32())
@@ -216,14 +232,15 @@ priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
     let mineral = 0.51*p.wash + 0.24*p.scale + 0.18*p.chips + 0.07*p.grit
     let dust = 0.048*(p.grain-0.5)
     if id == 16 {
-        let brine = smooth(0.30,0.63,mineral)
-        // Salt rims advance in interrupted, chalky fronts around pools.
-        let lace = 1.0-smooth(0.0,0.033,(gap-0.12-0.05*p.chips).abs())
+        // Broad blue pools show between dry, warm plates. A fine fissure
+        // divides the pale mineral lips where two plates press together.
+        let brine = smooth(0.30,0.655,0.70*p.wash+0.24*p.scale+0.06*p.chips)
+        let lace = 1.0-smooth(0.0,0.048,(gap-0.055-0.022*p.chips).abs())
         let crust = smooth(0.37,0.87,p.grit*0.52+p.chips*0.48)
-        let rise = 0.138*rim+0.07*cut+0.111*lace*crust-0.038*smooth(0.22,0.5,gap)
-        let glaze = 0.829+0.114*p.chips+0.035*crust+rise+dust
-        let wet = brine*(1.0-rim)
-        return texture_rgb(glaze-0.225*wet,glaze-0.094*wet,glaze+0.037*wet)
+        let rise = 0.225*rim+0.107*lace*crust-0.205*cut
+        let glaze = 0.825+0.10*p.chips+0.037*crust+rise+dust
+        let wet = brine*std.f64.max(0.0,1.0-0.97*rim-0.29*lace)
+        return texture_rgb(glaze-0.548*wet,glaze-0.411*wet,glaze-0.191*wet)
     }
     if id == 7 {
         let scour = texture_noise(x+y,y+0.041*p.wash,7,48,788)
@@ -290,9 +307,10 @@ priv fn texture_tidal(p: TexturePatch, id: i32) -> TextureTone {
     let change = 0.069*(p.grain-0.5)+0.123*mica+0.084*(p.grit-0.5)
     if id == 13 {
         let shell_dust = smooth(0.57,0.89,p.scale+0.19*p.chips)
-        let ripple = (0.042+0.04*drift)*wave
-        let sand = 0.747+change+0.108*p.scale+0.046*p.chips+ripple
-        let lagoon = texture_rgb(sand+0.071*shell_dust,sand+0.028,sand+0.064*p.wash)
+        // A pale, fine floor under the moving light from the water.
+        let ripple = (0.017+0.025*drift)*wave
+        let sand = 0.761+0.67*change+0.098*p.scale+0.038*p.chips+ripple
+        let lagoon = texture_rgb(sand+0.087*shell_dust,sand+0.037,sand+0.056*p.wash)
         return texture_shell(p,lagoon,wave)
     }
     if id == 9 {
@@ -313,14 +331,17 @@ priv fn texture_tidal(p: TexturePatch, id: i32) -> TextureTone {
 
 priv fn texture_dune(p: TexturePatch) -> TextureTone {
     let crosswind = (TAU*(3.0*p.u-2.0*p.v)).sin()
-    let phase = TAU*(p.u*24.0+p.v*9.0+0.29*crosswind+
-                    1.23*p.wash+0.33*p.scale+0.077*p.chips)
-    let lee = phase.sin()+0.267*(phase*2.0+0.55).sin()
-    let drift = smooth(0.16,0.77,0.71*p.wash+0.27*p.scale)
-    let spur = (TAU*(p.u*39.0-p.v*4.0+p.scale*0.43+0.16*crosswind)).sin()
+    // Close-set transverse ripples bend together around each drift.
+    // Keep fine granular scuffs between the crests, away from their lips.
+    let phase = TAU*(p.u*5.0+p.v*26.0+0.18*crosswind+
+                    0.76*p.wash+0.091*p.scale+0.015*p.chips)
+    let lee = phase.sin()+0.27*(phase*2.0+0.28).sin()
+    let drift = smooth(0.14,0.74,0.71*p.wash+0.27*p.scale)
+    let spur = (TAU*(p.u*8.0+p.v*33.0+p.scale*0.17+0.23*crosswind)).sin()
     let sorted = smooth(0.73,0.97,p.grit+p.grain*0.10)
     let sand = 0.786+0.083*p.wash+0.052*p.scale+0.024*p.chips+
-               0.073*(p.grain-0.52)+0.092*drift*lee+0.039*(1.0-drift)*spur-0.108*sorted
+                 0.054*(p.grain-0.52)+(0.021+0.087*drift)*lee+
+                 0.017*(1.0-drift)*spur-0.086*sorted*(1.0-0.43*lee)
     texture_rgb(sand+0.033,sand+0.031*p.grit,sand-0.071*drift+0.052*p.grit)
 }
 

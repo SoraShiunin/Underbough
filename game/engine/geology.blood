@@ -607,10 +607,10 @@ pub fn native_rock(mut v: Vec<f32>, p: Point, id: i32, seed: u32, scale: f64, ne
 priv fn geo_rib(mut v: Vec<f32>, p: Point, line: [f64], size: f64,
                 angle: f64, sides: u64, near: bool) {
     let count = line.len()/4
-    let q: [f64; 576] = [0.0; 576]
+    let q: [f64; 840] = [0.0; 840]
     if sculpt_tube(line,mut q,sides.to_u32(),0.054,1.0,angle) < 0 { return }
     let blank = GeoCorner { pos:p,normal:pt(0.0,1.0,0.0),pigment:0,u:0.0,v:0.0 }
-    let ring: [GeoCorner; 32] = [blank; 32]
+    let ring: [GeoCorner; 40] = [blank; 40]
     let ca = angle.cos()
     let sa = angle.sin()
     for k in 0..count {
@@ -622,11 +622,13 @@ priv fn geo_rib(mut v: Vec<f32>, p: Point, line: [f64], size: f64,
         for i in 0..sides {
             let r = minus(geo_position(q,k*sides+i),axis)
             let ray = pt(r.x*ca-r.z*sa,r.y,r.x*sa+r.z*ca)
-            let rib = if i%2 == 0 { 1.07 } else if near { 0.84 } else { 0.93 }
+            let raised = i%2==0
+            let rib = if near { if raised { 1.082 } else { 0.87 } } else { 1.0 }
             let n = if k+1 == count { pt(0.0,1.0,0.0) } else { unit3(ray) }
-            let paint = blend_rgb(0x335438,0x899648,0.22+0.35*axis.y+0.16*(axis.y*18.0+i.to_f64()*0.9).sin())
-            let bloom = if i%2 == 0 { blend_rgb(paint,0xcac386,0.084) } else { paint }
-            let color = tint(bloom,rib*(0.74+0.38*axis.y)*q[(k*sides+i)*6+3])
+            let paint = blend_rgb(0x39634f,0x8eaa59,0.16+0.41*axis.y+0.19*(angle*2.7+i.to_f64()*0.67).sin())
+            let bloom = if raised { blend_rgb(paint,0xc2b470,0.17) } else { paint }
+            let tone = if raised { 1.10 } else { 0.84 }
+            let color = tint(bloom,tone*(0.84+0.32*axis.y)*q[(k*sides+i)*6+3])
             ring[row+i] = GeoCorner { pos:plus(at,times(ray,rib*size)),normal:n,
                 pigment:color,u:i.to_f32()/sides.to_f32(),v:axis.y.to_f32() }
         }
@@ -634,7 +636,21 @@ priv fn geo_rib(mut v: Vec<f32>, p: Point, line: [f64], size: f64,
         for i in 0..sides {
             let next = (i+1)%sides
             geo_wall(mut v,ring[prev+i],ring[prev+next],ring[row+next],ring[row+i],
-                     0.39,if next == 0 { 1.0 } else { 0.0 })
+                     0.17,if next == 0 { 1.0 } else { 0.0 })
+            // Small warm areoles sit on the raised pleat itself, even
+            // where the elbow turns and the section frame tilts.
+            if near && i%2==0 && k>1 && k+1<count {
+                let r0 = ring[prev+i]
+                let r1 = ring[row+i]
+                let dots: u64 = if count==7 { 3 } else { 2 }
+                for j0 in 0..dots {
+                    let t = (j0.to_f64()+0.5)/dots.to_f64()
+                    let base = lerp3(r0.pos,r1.pos,t)
+                    let ray = unit3(lerp3(r0.normal,r1.normal,t))
+                    let tip = plus(plus(base,times(ray,size*0.017)),pt(0.0,size*0.011,0.0))
+                    limb(mut v,base,tip,size*0.0048,0.0,3,0xbba46d)
+                }
+            }
             if k+1 == count {
                 geo_cap(mut v,ring[row+i],ring[row+next],at,0x9ca251,true,0.41)
             }
@@ -643,44 +659,51 @@ priv fn geo_rib(mut v: Vec<f32>, p: Point, line: [f64], size: f64,
 }
 
 priv fn geo_saguaro(mut v: Vec<f32>, p: Point, size: f64, yaw: f64, near: bool) {
-    let trunk: [f64; 24] = [0.0,-0.09,0.01,0.119, 0.02,0.22,0.012,0.135, 0.021,0.56,0.017,0.134,
-                             0.08,0.88,0.028,0.116, 0.102,0.965,0.035,0.084, 0.112,1.012,0.04,0.023]
-    let west: [f64; 20] = [0.01,0.31,0.0,0.092, -0.156,0.38,-0.02,0.091, -0.266,0.49,-0.02,0.081,
-                            -0.29,0.66,-0.001,0.063, -0.276,0.72,0.004,0.024]
-    let east: [f64; 20] = [0.012,0.53,0.03,0.078, 0.13,0.565,0.078,0.08, 0.233,0.643,0.115,0.068,
-                            0.296,0.788,0.128,0.052, 0.305,0.815,0.14,0.022]
-    // Break the uniform candelabra silhouette without moving either
-    // attachment socket. Older, longer arms curve back towards the sun.
+    let trunk: [f64;28] = [
+        0.0,-0.09,0.01,0.119, 0.017,0.19,0.012,0.132, 0.011,0.42,0.011,0.139,
+        0.044,0.68,0.021,0.121, 0.08,0.88,0.028,0.112,
+        0.102,0.965,0.035,0.079, 0.112,1.012,0.04,0.021
+    ]
+    let west: [f64;24] = [
+        0.013,0.31,0.012,0.083, -0.162,0.337,-0.017,0.092, -0.257,0.404,-0.032,0.084,
+        -0.309,0.541,-0.038,0.076, -0.307,0.683,-0.014,0.061, -0.293,0.731,0.004,0.022
+    ]
+    let east: [f64;24] = [
+        0.025,0.53,0.017,0.076, 0.154,0.548,0.072,0.082, 0.248,0.592,0.111,0.075,
+        0.292,0.705,0.127,0.069, 0.299,0.811,0.141,0.054, 0.297,0.857,0.142,0.019
+    ]
     let age = (yaw*2.7).sin()
     let turn = (yaw*3.1).cos()
-    for k in 1..5 {
-        let t = k.to_f64()*0.25
-        west[4*k] *= 0.89+0.22*turn
-        west[4*k+1] += age*0.17*t
-        west[4*k+2] += 0.14*t*turn
+    for k in 1..6 {
+        let t = k.to_f64()*0.20
+        west[4*k] *= 0.9+0.25*turn
+        west[4*k+1] += age*0.164*t*t
+        west[4*k+2] += 0.148*t*turn
         east[4*k] *= 0.94-0.18*turn
-        east[4*k+1] -= age*0.108*t
-        east[4*k+2] -= 0.17*t*turn
+        east[4*k+1] -= age*0.097*t*t
+        east[4*k+2] -= 0.161*t*turn
     }
-    let n: u64 = if near { 10 } else { 4 }
-    geo_rib(mut v,p,trunk,size,yaw,if near { 16 } else { 8 },near)
-    geo_rib(mut v,p,west,size,yaw,n,near)
-    geo_rib(mut v,p,east,size,yaw,n,near)
-    let crown = plus(p,times(pt(0.112*yaw.cos()-0.04*yaw.sin(),1.001,
-                                0.112*yaw.sin()+0.04*yaw.cos()),size))
+    let sides: u64 = if near { 14 } else { 5 }
+    geo_rib(mut v,p,trunk,size,yaw,if near { 20 } else { 6 },near)
+    if age > -0.79 { geo_rib(mut v,p,west,size,yaw,sides,near) }
+    if age < 0.74 { geo_rib(mut v,p,east,size,yaw,sides,near) }
     if turn < -0.54 { return }
-    for i in 0..3 {
+    let crown = plus(p,times(pt(0.112*yaw.cos()-0.04*yaw.sin(),1.005,
+                                0.112*yaw.sin()+0.04*yaw.cos()),size))
+    let flowers: u64 = if near { 3 } else { 1 }
+    for i in 0..flowers {
         let a = yaw+TAU*i.to_f64()/3.0
-        let flower = geo_offset(crown,a,0.036*size,0.014*size)
+        let flower = geo_offset(crown,a,0.024*size,0.018*size)
+        let ochre = blend_rgb(0xad4c32,0xdd8942,0.51+0.41*a.sin())
+        limb(mut v,crown,flower,0.015*size,0.019*size,3,ochre)
         if !near {
-            limb(mut v,crown,flower,0.018*size,0.024*size,3,0xe68c47)
-            limb(mut v,flower,geo_offset(flower,a,0.019*size,0.028*size),0.025*size,0.0,3,0xffdc98)
+            limb(mut v,flower,geo_offset(flower,a,0.012*size,0.033*size),0.023*size,0.0,3,0xe6b373)
             continue
         }
-        globe(mut v,flower,pt(0.020*size,0.025*size,0.020*size),5,3,0xe68c47)
+        globe(mut v,flower,pt(0.015*size,0.022*size,0.015*size),5,3,ochre)
         for j in 0..5 {
-            let tip = geo_offset(flower,TAU*j.to_f64()/5.0,0.038*size,0.024*size)
-            plume(mut v,flower,tip,0.014*size,0.002*size,0xffda9b)
+            let tip = geo_offset(flower,a+TAU*j.to_f64()/5.0,0.032*size,0.029*size)
+            plume(mut v,flower,tip,0.018*size,0.004*size,0xedc281)
         }
     }
 }

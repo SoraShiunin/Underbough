@@ -25,47 +25,131 @@ priv fn ui_tagline(id: i32) -> str {
 }
 
 priv fn ui_area_art(u: Menu,x: f64,y: f64,w: f64,h: f64) needs { GLDevice } {
-    let area = std.num.clamp(u.biome,0,16).to_u64()
-    let card = if area < u.cards.len() { u.cards[area] } else { 0 }
-    let label = ui_name(u,u.biome)
-    let flicker = if u.reduced { 0.0 } else { 1.0-smooth(0.0,0.64,u.age) }
-    let v = 0.5 * (1.0-std.f64.min(1.0,h*16.0/(w*9.0))) + 0.012*flicker
-    let crop = 0.012*flicker
-    gl_rect(x-1.0,y-1.0,w+2.0,h+2.0,UI_HONEY,0.42)
-    gl_rect(x,y,w,h,0x243b31,1.0)
-    if card != 0 { gl_image_uv(card,x,y,w,h,crop,v,1.0-crop,1.0-v,0xffffff,1.0) }
-    ui_fade(x,y+h-100.0,w,100.0,0x020d09,0.0,0.89)
-    let size = ui_fit(u.press,label,w-38.0,if w < 400.0 { 25.0 } else { 29.5 },true)
-    ui_type(u.press,label,x+18.0,y+h-31.0,size,true,UI_PARCHMENT,1.0)
+    let area = std.num.clamp(u.biome,0,16)
+    let slot = area.to_u64()
+    let card = if slot < u.cards.len() { u.cards[slot] } else { 0 }
+    let label = ui_name(u,area)
+    let kind = SKY_REGION[slot]
+    let name = sky_name(kind)
+    let sky = if u.page == 8 { name } else if ui_bit(u.skies,kind-1) { "$name  ·  Witnessed" } else { "$name  ·  Unseen" }
+    let tone = ui_region_tone(area)
+    let arrive = if u.reduced { 0.0 } else { 1.0-ui_unfurl(u.age,0.64) }
+    let crop = 0.014*arrive
+    let v = 0.5*(1.0-std.f64.min(1.0,h*16.0/(w*9.0))*(1.0-crop*2.0))
+    if card != 0 {
+        gl_image_uv(card,x,y,w,h,crop,v,1.0-crop,1.0-v,0xffffff,1.0)
+    } else {
+        ui_fade(x,y,w,h,tone,0.21,0.02)
+    }
+    // The broken edge of the same paint stroke that selects the trail.
+    if u.brush != 0 {
+        gl_image_uv(u.brush,x,y,w,14.0,0.10,0.45,0.90,0.0,UI_DEEP,0.94)
+        gl_image_uv(u.brush,x,y+h-14.0,w,14.0,0.10,1.0,0.90,0.55,UI_DEEP,0.94)
+    }
+    let short = h < 140.0
+    let lower = if short { 61.0 } else { 95.0 }
+    ui_fade(x,y+h-lower,w,lower,0x020d09,0.0,0.90)
+    ui_fade(x,y,w,53.0,0x020d09,0.78,0.0)
+    let size = ui_fit(u.press,label,w-38.0,if short { 23.0 } else { 30.0 },true)
+    let ty = y+h-(if short { 25.0 } else { 32.0 })
+    ui_type(u.press,label,x+16.0,ty,size,true,UI_PARCHMENT,1.0)
+    let right = x+w-16.0
+    let star = right-ui_width(u.press,sky,14.5,false)-13.0
+    ui_line(star,y+15.0,star,y+28.0,1.5,tone,0.95)
+    ui_line(star-4.5,y+21.5,star+4.5,y+21.5,1.4,tone,0.95)
+    ui_disc(u.press,star,y+21.5,1.8,tone,1.0)
+    ui_end(u.press,sky,right,y+21.5,14.5,false,tone,1.0)
+}
+
+priv fn ui_seen_bits(u: Menu,id: i32) -> u32 {
+    if id < 0 || id.to_u64() >= u.marks.len() { return 0 }
+    u.marks[id.to_u64()] & 7
+}
+
+priv fn ui_site_count(bits: u32) -> i32 {
+    ((bits & 1)+((bits>>1)&1)+((bits>>2)&1)).to_i32()
 }
 
 priv fn ui_places_found(u: Menu) -> i32 {
-    if u.biome < 0 || u.biome.to_u64() >= u.marks.len() { return 0 }
-    let bits = u.marks[u.biome.to_u64()]
-    ((bits & 1)+((bits>>1)&1)+((bits>>2)&1)).to_i32()
+    ui_site_count(ui_seen_bits(u,u.biome))
+}
+
+priv fn ui_site_total(u: Menu) -> i32 {
+    let n: i32 = 0
+    for i in 0..std.num.min(u.marks.len(),17) { n += ui_site_count(u.marks[i]) }
+    n
 }
 
 priv fn ui_book_progress(u: Menu,x: f64,y: f64,width: f64) needs { GLDevice } {
     let id = std.num.clamp(u.biome,0,16)
-    let marked = ui_places_found(u)
-    let known = ui_unlocked(u,id)
-    if !known {
+    let tone = ui_region_tone(id)
+    if !ui_unlocked(u,id) {
         let old = ui_name(u,id-1)
         let hint = "Ride 1,000 m in $old to unlock."
-        ui_type(u.press,hint,x,y+7.0,ui_fit(u.press,hint,width,16.0,false),false,UI_HONEY,1.0)
+        ui_type(u.press,hint,x,y+5.0,ui_fit(u.press,hint,width,15.5,false),false,UI_HONEY,1.0)
         return
     }
     let meters = if id.to_u64() < u.distances.len() { u.distances[id.to_u64()] } else { 0.0 }
-    let earned = ui_bit(u.enamels,id)
-    let done = id < u.unlocked-1
+    let done = id < u.unlocked-1 || meters >= 1000.0
     let fraction = if done { 1.0 } else { bound(meters/1000.0,0.0,1.0) }
     let shown = ui_distance(fraction*1000.0)
     let title = if id == 16 && done { "Route complete" } else { "$shown / 1,000 m" }
     ui_type(u.press,title,x,y,15.0,false,UI_MIST,1.0)
-    let stamp = if earned { "Glaze earned" } else { "$marked / 3 sites found" }
-    ui_end(u.press,stamp,x+width,y,15.0,false,UI_HONEY,1.0)
-    gl_rect(x,y+21.0,width,3.0,UI_MIST,0.24)
-    gl_rect(x,y+21.0,width*fraction,3.0,UI_HONEY,1.0)
+    let count = ui_places_found(u)
+    ui_end(u.press,"$count / 3 landmarks",x+width,y,15.0,false,tone,1.0)
+    gl_rect(x,y+17.0,width,2.5,UI_MIST,0.24)
+    if fraction > 0.0 { gl_rect(x,y+17.0,width*fraction,2.5,tone,1.0) }
+}
+
+priv fn ui_field_swatch(f: Letterpress,id: i32,x: f64,y: f64) needs { GLDevice } {
+    let paint = glaze_scheme(id+6)
+    ui_disc(f,x,y+2.0,15.5,0x000600,0.32)
+    ui_disc(f,x,y,14.6,UI_PARCHMENT,0.32)
+    ui_bead(f,x,y,13.7,paint.body,1.0)
+    ui_line(x-10.5,y+7.8,x+10.5,y-7.8,8.0,paint.trim,0.96)
+    ui_line(x-10.8,y+8.0,x+10.8,y-8.0,5.7,paint.band,1.0)
+    ui_disc(f,x-4.5,y-6.0,2.1,UI_PARCHMENT,0.78)
+}
+
+priv fn ui_field_marks(u: Menu,x: f64,y: f64,w: f64,compact: bool) needs { GLDevice } {
+    let id = std.num.clamp(u.biome,0,16)
+    let bits = ui_seen_bits(u,id)
+    let tone = ui_region_tone(id)
+    let line = if compact { 22.0 } else { 27.0 }
+    let width = if compact { w-166.0 } else { w-116.0 }
+    for k in 0..3 {
+        let seen = ui_bit(bits,k.to_i32())
+        let title = landmark_title(id*3+k.to_i32())
+        let fy = y+k.to_f64()*line
+        let color = if seen { tone } else { UI_MIST }
+        if seen {
+            ui_disc(u.press,x+7.0,fy,7.1,tone,1.0)
+            ui_line(x+3.1,fy-0.1,x+6.3,fy+2.6,1.65,UI_INK,1.0)
+            ui_line(x+5.4,fy+2.7,x+10.8,fy-2.9,1.65,UI_INK,1.0)
+        } else {
+            ui_disc(u.press,x+7.0,fy,4.4,UI_MIST,0.54)
+            ui_disc(u.press,x+7.0,fy,3.2,UI_DEEP,1.0)
+        }
+        let size = ui_fit(u.press,title,width,if compact { 14.7 } else { 16.5 },false)
+        ui_type(u.press,title,x+23.0,fy,size,false,if seen { UI_PARCHMENT } else { UI_MIST },1.0)
+        if !compact { ui_end(u.press,if seen { "Visited" } else { "Unseen" },x+w,fy,14.0,false,color,0.94) }
+    }
+    let reward = glaze_name(id+6)
+    let done = ui_bit(u.enamels,id)
+    let marked = ui_site_count(bits)
+    let hint = if done { "Unlocked" } else if marked == 0 { "Find 2 landmarks" } else { "Find 1 more" }
+    if compact {
+        let cx = x+w-64.0
+        gl_rect(x+w-135.0,y-6.0,1.0,58.0,tone,0.18)
+        ui_field_swatch(u.press,id,cx,y+1.0)
+        ui_center(u.press,reward,cx,y+28.5,ui_fit(u.press,reward,123.0,15.0,true),true,UI_PARCHMENT,1.0)
+        ui_center(u.press,hint,cx,y+47.0,13.0,false,tone,1.0)
+    } else {
+        gl_rect(x,y+75.0,w,1.0,tone,0.20)
+        ui_field_swatch(u.press,id,x+15.0,y+105.0)
+        ui_type(u.press,reward,x+42.0,y+105.0,19.5,true,UI_PARCHMENT,1.0)
+        ui_end(u.press,hint,x+w,y+105.0,14.5,false,tone,1.0)
+    }
 }
 
 priv fn ui_journal(u: Menu,r: Tableau) needs { GLDevice } {
@@ -73,37 +157,49 @@ priv fn ui_journal(u: Menu,r: Tableau) needs { GLDevice } {
     let area = std.num.clamp(u.biome,0,16)
     let x = ui_sheet_x(r)
     let title = if cam { "Choose a landscape" } else { "Biomes" }
-    let title_size = if r.narrow { 30.0 } else { 42.0 }
-    let stamp = if cam { "FREECAM" } else { "TRAIL JOURNAL" }
+    let total = ui_site_total(u)
     let sub = if cam { "All 17 regions" } else { "${u.unlocked} / 17 unlocked" }
     let caption = ui_tagline(area)
-    gl_rect(0.0,0.0,r.w,r.h,0x061812,0.90)
+    let note = region_note(area)
+    let tone = ui_region_tone(area)
+    let cy = r.cy
+    gl_rect(0.0,0.0,r.w,r.h,UI_DEEP,0.93)
     if r.narrow {
-        ui_type(u.press,stamp,x,r.cy-357.0,13.0,false,UI_HONEY,1.0)
-        ui_end(u.press,sub,x+r.wide,r.cy-357.0,14.0,false,UI_MIST,1.0)
-        ui_type(u.press,title,x-1.0,r.cy-322.0,title_size,true,UI_PARCHMENT,1.0)
-        ui_area_art(u,x,r.cy-285.0,r.wide,152.0)
+        let heading = if cam { "Freecam" } else { "Field journal" }
+        ui_type(u.press,heading,x-1.0,cy-355.0,28.5,true,UI_PARCHMENT,1.0)
+        ui_end(u.press,sub,x+r.wide,cy-362.0,14.0,false,tone,1.0)
+        let count = if cam { "Choose a landscape" } else { "$total / 51 landmarks" }
+        ui_end(u.press,count,x+r.wide,cy-343.0,13.8,false,UI_MIST,1.0)
         if cam {
-            ui_type(u.press,caption,x,r.cy-93.0,ui_fit(u.press,caption,r.wide,16.0,false),false,UI_MIST,1.0)
+            ui_area_art(u,x,cy-320.0,r.wide,183.0)
+            ui_type(u.press,caption,x,cy-108.0,ui_fit(u.press,caption,r.wide,16.0,false),false,UI_PARCHMENT,1.0)
+            ui_type(u.press,"Visiting keeps your ride progress unchanged.",x,cy-81.0,14.0,false,UI_MIST,1.0)
         } else {
-            ui_book_progress(u,x,r.cy-102.0,r.wide)
+            ui_area_art(u,x,cy-322.0,r.wide,107.0)
+            ui_type(u.press,note,x,cy-197.0,ui_fit(u.press,note,r.wide,15.0,false),false,tone,1.0)
+            ui_field_marks(u,x,cy-168.0,r.wide,true)
+            ui_book_progress(u,x,cy-84.0,r.wide)
         }
     } else {
-        ui_stamp(u.press,stamp,x,r.cy-288.0)
-        ui_type(u.press,title,x-2.0,r.cy-238.0,title_size,true,UI_PARCHMENT,1.0)
-        ui_end(u.press,sub,x+488.0,r.cy-226.0,16.0,false,UI_MIST,1.0)
-        gl_rect(x,r.cy-198.0,488.0,1.0,UI_MIST,0.22)
+        ui_stamp(u.press,if cam { "FREECAM" } else { "FIELD JOURNAL" },x,cy-288.0)
+        if !cam { ui_end(u.press,"$total / 51 landmarks",x+488.0,cy-288.0,14.0,false,tone,1.0) }
+        ui_type(u.press,title,x-2.0,cy-238.0,ui_fit(u.press,title,342.0,42.0,true),true,UI_PARCHMENT,1.0)
+        ui_end(u.press,sub,x+488.0,cy-226.0,16.0,false,UI_MIST,1.0)
+        gl_rect(x,cy-198.0,488.0,1.0,UI_MIST,0.22)
         let detail = x+548.0
-        ui_area_art(u,detail,r.cy-229.0,428.0,241.0)
-        ui_type(u.press,caption,detail,r.cy+53.0,ui_fit(u.press,caption,428.0,17.0,false),false,UI_PARCHMENT,1.0)
         if cam {
-            ui_type(u.press,"Fly close to the ball or freeze the world.",detail,r.cy+100.0,16.0,false,UI_MIST,1.0)
-            ui_type(u.press,"Visiting keeps your ride progress unchanged.",detail,r.cy+128.0,16.0,false,UI_MIST,1.0)
+            ui_area_art(u,detail,cy-250.0,428.0,241.0)
+            ui_type(u.press,caption,detail,cy+35.0,ui_fit(u.press,caption,428.0,19.5,true),true,UI_PARCHMENT,1.0)
+            ui_type(u.press,"Fly close to the ball or freeze the world.",detail,cy+91.0,16.0,false,UI_MIST,1.0)
+            ui_type(u.press,"Visiting keeps your ride progress unchanged.",detail,cy+119.0,16.0,false,UI_MIST,1.0)
         } else {
-            ui_book_progress(u,detail,r.cy+98.0,428.0)
+            ui_area_art(u,detail,cy-304.0,428.0,187.0)
+            ui_type(u.press,note,detail,cy-92.0,ui_fit(u.press,note,428.0,16.8,false),false,tone,1.0)
+            ui_field_marks(u,detail,cy-52.0,428.0,false)
+            ui_book_progress(u,detail,cy+106.0,428.0)
         }
         let hint = if device_tier() > 0 { "Tap a biome to select it" } else if cam { "Arrows   Browse        Enter   Explore" } else { "Arrows   Browse        Tab   Route options" }
-        ui_end(u.press,hint,x+488.0,r.cy+299.0,14.0,false,UI_MIST,0.95)
+        ui_end(u.press,hint,x+488.0,cy+299.0,14.0,false,UI_MIST,0.95)
     }
 }
 
@@ -123,9 +219,15 @@ priv fn ui_journal_row(u: Menu,q: UiZone) needs { GLDevice } {
         let n = id+1
         let no = if n < 10 { "0$n" } else { "$n" }
         let label = ui_name(u,id)
-        let size = ui_fit(u.press,label,q.w-81.0,17.0,false)
-        ui_type(u.press,no,q.x+13.0,center,13.0,false,color,if current { 0.78 } else { 0.58 })
-        ui_type(u.press,label,q.x+41.0,center,size,false,color,if known || current || focus { 1.0 } else { 0.56 })
+        let texture = if id.to_u64() < u.cards.len() { u.cards[id.to_u64()] } else { 0 }
+        if texture != 0 {
+            let alpha = if current || known || focus { 1.0 } else { 0.66 }
+            gl_image(texture,q.x+10.0,center-12.4,44.0,24.8,alpha)
+        } else {
+            ui_center(u.press,no,q.x+32.0,center,13.0,false,color,if current { 0.78 } else { 0.58 })
+        }
+        let size = ui_fit(u.press,label,q.w-100.0,17.0,false)
+        ui_type(u.press,label,q.x+63.0,center,size,false,color,if known || current || focus { 1.0 } else { 0.63 })
         let right = q.x+q.w-22.0
         if !known {
             ui_round(u.press,right-4.0,center-5.0,8.0,10.0,4.0,color,0.58)

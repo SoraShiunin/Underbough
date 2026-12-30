@@ -16,7 +16,7 @@ priv const GROUND_OUTER: [f64; 12] = [
 // Tread, weathered margin, soil, outcrop and stream. These are albedo
 // swatches before tile modulation, sunlight and atmosphere.
 priv const GROUND_TONES: [u32; 85] = [
-    0xdd8549, 0x834328, 0x657733, 0x685340, 0x408d89,
+    0xff753a, 0x793219, 0x533719, 0x563925, 0x408d89,
     0xb9a664, 0x687a3a, 0x608531, 0x6f784c, 0x48a794,
     0xe7c68a, 0xaa884a, 0x9ca849, 0x88816a, 0x58999a,
     0xb8b8b2, 0x85897d, 0x939b65, 0x808694, 0x4a879c,
@@ -29,10 +29,10 @@ priv const GROUND_TONES: [u32; 85] = [
     0x8e829f, 0x6d5379, 0x4d4a73, 0x736e9b, 0x6576bc,
     0xc6985f, 0x755a34, 0x6a7644, 0x706748, 0x387e75,
     0x758289, 0x454954, 0x566251, 0x414d5b, 0x268e8c,
-    0xbbebe2, 0x78bdb5, 0x68aea6, 0x42737e, 0x40b8b6,
-    0xffc777, 0xeba75d, 0xf3b160, 0xb36537, 0x84a8a2,
+    0x81f9e3, 0x57bfb4, 0x2d8192, 0x154e69, 0x40b8b6,
+    0xff9f50, 0xff9d4c, 0xff9c4a, 0xe97a35, 0x84a8a2,
     0xe88e5b, 0xbe603c, 0xd37750, 0x9f4b39, 0x66aba2,
-    0xe3eff8, 0xcdc6c2, 0xd8dce2, 0x9d8b8d, 0x95c1d1
+    0xe7ded9, 0xe6ddda, 0xe7e1de, 0xad9ea7, 0x95c1d1
 ]
 
 @derive(Copy)
@@ -45,6 +45,7 @@ priv struct GroundPigment {
     water: f64
     west: f64
     coast: f64
+    timber: f64
     width: f64
 }
 
@@ -81,6 +82,7 @@ priv fn ground_pigment(line: TrailLine) -> GroundPigment {
         water: mix(ground_flow(a), ground_flow(b), t),
         west: mix(ground_estuary(a), ground_estuary(b), t),
         coast: mix(ground_coast(a), ground_coast(b), t),
+        timber: mix(if a == 0 { 1.0 } else { 0.0 },if b == 0 { 1.0 } else { 0.0 },t),
         width: mix(ground_width(a), ground_width(b), t)
     }
 }
@@ -153,8 +155,9 @@ priv fn ground_lane(i: u64, side: f64, split_x: f64, a: f64, b: f64) -> f64 {
     side*GROUND_OUTER[i-25]
 }
 
-priv fn ground_color(line: TrailLine, paint: GroundPigment, h: GroundMouth,
-                      p: Point, normal: Point, x: f64, edge: f64, width: f64) -> u32 {
+priv fn ground_vertex(line: TrailLine, paint: GroundPigment, h: GroundMouth,
+                       p: Point, normal: Point, x: f64, edge: f64, width: f64,
+                       grain: f64, down: f64) -> GroundVertex {
     let d = x.abs()
     let z = line.z
     let coarse = trail_grain(z*0.49, x*0.77)
@@ -164,12 +167,29 @@ priv fn ground_color(line: TrailLine, paint: GroundPigment, h: GroundMouth,
     let fleck = 0.24*smooth(0.14,0.75,coarse+wear*0.33)
     let rock = bound(slope*0.75+high*0.69+fleck,0.0,1.0)
     let soil = blend_rgb(paint.soil, paint.rock, rock)
-    let drift = edge + 0.3*coarse
-    let to_edge = smooth(drift-width, drift+0.67, d)
-    let border = blend_rgb(paint.edge, soil, smooth(drift-0.76,drift+1.48,d))
+    // The exposed crown stays honey-red. Drift the line of leaf mould
+    // inward at wet spots, continuing it across the tread / bank split.
+    let wood = paint.timber
+    let drift = edge + 0.3*coarse - wood*(0.43+0.47*wear)
+    let to_edge = smooth(std.f64.max(0.65,drift-width), drift+0.67-0.39*wood, d)
+    let outside = smooth(drift-0.76,drift+1.48-0.85*wood,d)
+    let border = blend_rgb(paint.edge, soil, outside)
     let color = blend_rgb(paint.heart, border, to_edge)
     let stain = 0.10*coarse + 0.08*wear + 0.036*(x*3.0-z*0.94).sin()
     let light = 1.04 + stain - 0.08*to_edge - 0.06*slope
+    let u = (x+grain)/6.0
+    let v = down + x*0.013
+    if wood > 0.0 {
+        let pocket = smooth(-0.15,0.64,wear-0.31*coarse)
+        let moss = smooth(0.13,0.75,coarse+0.61*wear)*(1.0-rock)
+        color = blend_rgb(color,0x53551b,wood*to_edge*moss*0.84)
+        light *= 1.0-wood*to_edge*(0.09+0.24*pocket)
+        // Break up the long fibre direction on the soil, using the same
+        // samples and coordinates on either side of the bank seam.
+        let bank = wood*outside
+        u = mix(u,0.153*(x+grain),wood)+bank*(0.37*wear+0.12*coarse)
+        v += wood*x*0.006+bank*(0.29*coarse-0.18*wear)
+    }
     if h.radius > 0.0 && d <= 6.4 {
         let dx = (x-h.x)/h.radius
         let dz = (z-h.z)/h.reach
@@ -182,7 +202,7 @@ priv fn ground_color(line: TrailLine, paint: GroundPigment, h: GroundMouth,
         color = blend_rgb(color, paint.stream, 0.41*silt)
         light *= 1.0 - 0.33*silt
     }
-    tint(color,light)
+    GroundVertex { p: p, n: normal, color: tint(color,light), u: u.to_f32(), v: v.to_f32() }
 }
 
 @derive(Copy)
@@ -283,7 +303,11 @@ pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
             ground_ring(mut knots,next,ahead,hole)
         }
         let paint = ground_pigment(line)
-        let grain = 0.19*(z*0.19).sin()+0.12*(z*0.39+0.73).sin()
+        let grain = (0.19+0.09*paint.timber)*(z*0.19).sin()+
+                    (0.12+0.05*paint.timber)*(z*0.39+0.73).sin()
+        // Eight metres down the trail, so the 1536 m origin rebase is
+        // exactly 192 repeats. Never vary longitudinal phase by biome.
+        let down = (z-origin)*0.125
         for side_index in 0..2 {
             let side: f64 = if side_index == 0 { -1.0 } else { 1.0 }
             let base_index = side_index*GROUND_LANES
@@ -311,9 +335,7 @@ pub fn native_ground(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
                     minus(knots[next+k].p,knots[back+k].p)
                 }
                 let n = unit3(cross3(along,across))
-                let c = ground_color(line,paint,hole,p,n,x,edge,width)
-                let vertex = GroundVertex { p: p, n: n, color: c, u: ((x+grain)/6.0).to_f32(),
-                    v: ((z-origin)/6.0 + x*0.013).to_f32() }
+                let vertex = ground_vertex(line,paint,hole,p,n,x,edge,width,grain,down)
                 let before = prev[k]
                 if row_index > 0 && i > 0 {
                     if i <= GROUND_TREAD {

@@ -80,11 +80,13 @@ priv fn stage_assets(src: str, dest: str, top: bool) -> u64 needs { std.sys.Fs }
     for entry in std.sys.Fs.list(src)? {
         let name = entry.name
         if name.starts_with(".") { continue }
-        // Keep the source artwork in the working tree. Only three of the
-        // root sheets, the UI, the journal type and sound play in game.
+        // Include only active trail, garden and menu sheets, type and sound.
         if top && name != "menu" && name != "type" && name != "audio" && name != "foley" &&
            name != "weathered-heartwood.webp" && name != "biome-surfaces.webp" &&
-           name != "horizons.webp" { continue }
+           name != "horizons.webp" && name != "hollow-passage" && name != "spatial-foliage.webp" &&
+           name != "spray-meadows.webp" && name != "spray-canopy.webp" && name != "spray-shore.webp" &&
+           name != "spray-fringe.webp" { continue }
+        if !top && src.ends_with("hollow-passage") && name != "redwood-passage-creak.mp3" { continue }
         let source = std.path.join(src, name)
         let target = std.path.join(dest, name)
         if entry.kind == .Dir && top {

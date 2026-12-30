@@ -43,7 +43,10 @@ priv fn ui_riding(u: Menu,r: Tableau) needs { GLDevice } {
         for k in 0..rows.len() { ui_rail(u,rows[k]) }
         return
     }
-    let a = bound(u.opacity,0.0,1.0)*(if u.pinned { 1.0 } else { bound(u.reveal,0.0,1.0) })
+    // A deliberate peek makes the controls legible even at 0% resting
+    // opacity. Prompts are opt-in and never brighten with the controls.
+    let quiet = bound(u.opacity,0.0,1.0)
+    let a = std.f64.max(if u.pinned { quiet } else { 0.0 },bound(u.reveal,0.0,1.0))
     if u.stick && u.room.len() == 0 {
         let x = u.stick_x/r.scale
         let y = u.stick_y/r.scale
@@ -109,10 +112,19 @@ priv fn ui_riding(u: Menu,r: Tableau) needs { GLDevice } {
             gl_rect(x-7.5,40.0,4.5,20.0,UI_PARCHMENT,a)
             gl_rect(x+3.0,40.0,4.5,20.0,UI_PARCHMENT,a)
         }
-        if u.announce && u.tip.len() > 0 {
-            let size = ui_fit(u.press,u.tip,r.w-70.0,20.0,false)
-            ui_hud_line(u,u.tip,mid,110.0,size,UI_HONEY,a,true)
+        if !u.multi && !u.trial && !u.chasing {
+            let area = ui_name(u,u.area)
+            let place = if u.depth > 0 { "$area   /   Level ${u.depth+1}" } else { area.clone() }
+            let size = ui_fit(u.press,place,r.w-295.0,18.0,true)
+            if !r.narrow || size > 12.0 {
+                ui_center(u.press,place,mid+1.0,48.5,size,true,UI_DEEP,0.94*a)
+                ui_center(u.press,place,mid,47.0,size,true,UI_PARCHMENT,a)
+            }
         }
+    }
+    if u.announce && quiet > 0.0 && u.tip.len() > 0 {
+        let size = ui_fit(u.press,u.tip,r.w-70.0,20.0,false)
+        ui_hud_line(u,u.tip,mid,110.0,size,ui_region_tone(u.area),quiet,true)
     }
 }
 
@@ -130,18 +142,22 @@ priv fn ui_freecam(u: Menu,r: Tableau,rows: [UiZone]) needs { GLDevice } {
         let label_text = match q.id {
             32 => if u.freeze { "Unfreeze" } else { "Freeze" },
             33 => "Time of day",
+            36 => if u.sky_show { "End event" } else { "Sky event" },
             _ => "Exit"
         }
-        let c = if focus { UI_INK } else { UI_PARCHMENT }
-        ui_round(u.press,q.x,q.y,q.w,q.h,24.0,if focus { UI_HONEY } else { UI_DEEP },visible*0.87)
-        ui_center(u.press,label_text,q.x+0.5*q.w,q.y+0.5*q.h,16.5,false,c,visible)
+        let lit = (q.id == 36 && u.sky_show) || (q.id == 32 && u.freeze)
+        let c = if focus || lit { UI_INK } else { UI_PARCHMENT }
+        let wash = if lit { ui_region_tone(u.area) } else if focus { UI_HONEY } else { UI_DEEP }
+        let size = ui_fit(u.press,label_text,q.w-14.0,16.0,false)
+        ui_round(u.press,q.x,q.y,q.w,q.h,24.0,wash,visible*0.87)
+        ui_center(u.press,label_text,q.x+0.5*q.w,q.y+0.5*q.h,size,false,c,visible)
     }
     let hint = if r.narrow { "Drag to look around" } else if device_tier() > 0 {
         "Drag to look around. Pinch to zoom."
     } else {
-        "WASD   Move      Q / E   Height      Shift   Fast      Drag   Look      Scroll   Zoom      F   Freeze      T   Light      Esc   Exit"
+        "WASD   Move     Q / E   Height     Shift   Fast     Drag   Look     Scroll   Zoom     F   Freeze     T   Light     Enter   Sky event     Esc   Exit"
     }
-    ui_hud_line(u,hint,mid,r.h-110.0,15.0,UI_PARCHMENT,visible,true)
+    ui_hud_line(u,hint,mid,r.h-110.0,ui_fit(u.press,hint,r.w-54.0,15.0,false),UI_PARCHMENT,visible,true)
 }
 
 priv fn ui_screen(u: Menu,r: Tableau) needs { GLDevice } {
@@ -149,6 +165,12 @@ priv fn ui_screen(u: Menu,r: Tableau) needs { GLDevice } {
         return
     }
     let rows = ui_zones(u,r)
+    if u.page == 0 {
+        ui_wash(u,r)
+        ui_trailhead(u,r)
+        ui_title_actions(u,r,rows)
+        return
+    }
     if u.page == 4 { ui_freecam(u,r,rows)
         return
     }
@@ -165,10 +187,9 @@ priv fn ui_screen(u: Menu,r: Tableau) needs { GLDevice } {
     } else {
         ui_wash(u,r)
         match u.page {
-            0 => ui_trailhead(u,r),
             2 => ui_pause_header(u,r),
             3 => ui_results(u,r),
-            5 => ui_title(u,r,"PREFERENCES","Settings","Opacity applies to ride controls and prompts.",r.cy-291.0),
+            5 => ui_title(u,r,"PREFERENCES","Settings","Tap the trail to show your ride controls.",r.cy-291.0),
             7 => ui_tailor_title(u,r),
             9 => ui_title(u,r,"TIME AND RIVALS","Race",if u.race_trial { "First to 1,100 m wins." } else { "Go further than the other riders." },r.cy-294.0),
             _ => ()
@@ -186,8 +207,6 @@ priv fn ui_screen(u: Menu,r: Tableau) needs { GLDevice } {
             ui_tailor(u,q)
         } else if u.page == 5 || q.id == 31 {
             ui_settings(u,q)
-        } else if u.page == 0 && (q.id == 26 || q.id == 20 || q.id == 13 || q.id == 22) {
-            ui_toolbar_item(u,q)
         } else {
             ui_rail(u,q)
         }

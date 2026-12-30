@@ -1,0 +1,138 @@
+/// Celestial events share the unlit dome draw. Directions are in world
+/// space so a turn of the camera carries the display out of view naturally.
+/// The largest display adds 432 triangles to the 5,256-triangle night sky.
+namespace underbough
+
+priv fn display_eclipse(mut v: Vec<f32>, eye: Point, sun: Point, u: f64, power: f64) {
+    // Match air_sun's projection and 8.1 m photosphere. The mask crosses
+    // in the tangent plane, preserving its round limb as the sun moves.
+    let c = plus(eye,times(sun,391.0))
+    let right = unit3(cross3(air_pole(sun),sun))
+    let up = cross3(sun,right)
+    let shift = (0.50-u)*48.0
+    let moon = plus(c,times(plus(right,times(up,0.26)),shift))
+    let corona = power*(1.0-smooth(0.0,18.0,shift.abs()))
+    let shade = power*(1.0-smooth(16.0,23.0,shift.abs()))
+    let inside = c
+    let edge = c
+    let veil = c
+    let outside = c
+    let ring: [Point;49] = [right;49]
+    let previous = 0.0
+    for j in 0..=48 {
+        let a = TAU*j.to_f64()/48.0
+        let r = plus(times(right,a.cos()),times(up,a.sin()))
+        ring[j] = r
+        let flare = 0.5+0.29*(a*5.0+u).cos()+0.21*(a*13.0-u*2.0).sin()
+        let strength = corona*(0.66+0.34*flare)
+        let inner = plus(c,times(r,7.83))
+        let peak = plus(c,times(r,9.21))
+        let haze = plus(c,times(r,12.37+1.94*flare))
+        let plume = plus(c,times(r,17.1+11.4*flare))
+        if j > 0 {
+            air_strip(mut v,edge,peak,inside,inner,0xffedb6,0xffbd72,previous,strength,0.0)
+            air_strip(mut v,edge,peak,veil,haze,0xffedb6,0xffbb69,previous,strength,0.29)
+            air_strip(mut v,veil,haze,outside,plume,0xffbb69,0xf18a46,previous*0.29,strength*0.29,0.0)
+        }
+        inside = inner
+        edge = peak
+        veil = haze
+        outside = plume
+        previous = strength
+    }
+    // The alpha pass leaves depth untouched. Finish the full corona before
+    // covering it, including sectors opposite the travelling lunar limb.
+    let disk = plus(moon,times(right,8.52))
+    let rim = plus(moon,times(right,8.97))
+    for j in 1..49 {
+        let dark = plus(moon,times(ring[j],8.52))
+        let feather = plus(moon,times(ring[j],8.97))
+        air_tri(mut v,moon,disk,dark,0x090c10,shade)
+        air_strip(mut v,disk,dark,rim,feather,0x090c10,0x301f28,shade,shade,0.0)
+        disk = dark
+        rim = feather
+    }
+}
+
+/// Trace each lane on the unit sphere, where azimuth + 2.13 * height
+/// is constant along the fall. Each tail recedes upward from its head.
+priv fn display_radiant(lane: f64, height: f64) -> Point {
+    let angle = lane-2.13*height
+    let r = (1.0-height*height).sqrt()
+    pt(r*angle.sin(),height,r*angle.cos())
+}
+
+priv fn display_meteors(mut v: Vec<f32>, eye: Point, u: f64, power: f64, reduced: bool) {
+    let length = if reduced { 0.27 } else { 1.0 }
+    for j in 0..21 {
+        let i = j.to_f64()-10.0
+        let cycle = 5.3*u+i*0.316
+        let age = cycle-cycle.floor()
+        let h = 0.63-0.79*age
+        let intensity = power*smooth(0.0,0.081,age)*smooth(0.057,0.195,h)
+        if intensity < 0.004 { continue }
+        let lane = (i+0.5)/3.29
+        let direction = display_radiant(lane,h)
+        let head = plus(eye,times(direction,372.0))
+        let bend = display_radiant(lane,h+0.036*length)
+        let tip = display_radiant(lane,h+0.129*length)
+        let mid = plus(eye,times(bend,372.0))
+        let end = plus(eye,times(tip,372.0))
+        let width = unit3(cross3(direction,bend))
+        let outer = unit3(cross3(bend,tip))
+        let a = intensity*(0.79+0.19*(i*4.8).cos())
+        for k in 0..2 {
+            let side = if k == 0 { -1.0 } else { 1.0 }
+            let p = plus(head,times(width,1.12*side))
+            let q = plus(mid,times(outer,0.85*side))
+            let r = plus(end,times(outer,0.21*side))
+            air_strip(mut v,head,mid,p,q,0xffd691,0xfa974b,a,a*0.48,0.0)
+            air_strip(mut v,mid,end,q,r,0xf9aa5d,0xf47944,a*0.48,0.0,0.0)
+        }
+        air_glow(mut v,head,direction,4.14,0xffb76b,a*0.56,7)
+        air_glow(mut v,head,direction,1.44,0xffedc4,a,5)
+    }
+}
+
+/// A continuous emerald hem and a violet upper veil. Integral angular
+/// frequencies close the seam even in a full turn around the free camera.
+priv fn display_polar(mut v: Vec<f32>, eye: Point, u: f64, power: f64) {
+    let foot = eye
+    let hem = eye
+    let veil = eye
+    let top = eye
+    let previous = 0.0
+    for j in 0..=72 {
+        let az = TAU*j.to_f64()/72.0
+        let fold = (az*4.0+u*5.0).sin()
+        let level = 0.135+0.067*fold+0.035*(az*9.0).cos()
+        let rays = 0.60+0.40*(24.0*az+1.9*(az*7.0+u*9.0).sin()).sin()
+        let density = power*rays*0.72*smooth(0.026,0.093,level)
+        let drift = 0.049*(3.0*az-u*4.0).cos()
+        let height = 0.49+0.13*(az*5.0-u*3.0).cos()+0.083*fold
+        let base = plus(eye,times(air_azimuth(az,std.f64.max(0.018,level-0.114)),326.0))
+        let cusp = plus(eye,times(air_azimuth(az,level),326.0))
+        let mist = plus(eye,times(air_azimuth(az+0.32*drift,level+0.32*height),326.0))
+        let high = plus(eye,times(air_azimuth(az+drift,level+height),326.0))
+        if j > 0 {
+            air_strip(mut v,hem,cusp,foot,base,0x23dbad,0x159285,previous,density,0.0)
+            air_strip(mut v,hem,cusp,veil,mist,0x23dbad,0x6492e8,previous,density,0.48)
+            air_strip(mut v,veil,mist,top,high,0x6492e8,0xa43ef6,previous*0.48,density*0.48,0.0)
+        }
+        foot = base
+        hem = cusp
+        veil = mist
+        top = high
+        previous = density
+    }
+}
+
+priv fn event_dome(mut v: Vec<f32>, eye: Point, sky: SkyLight, kind: i32,
+                   phase: f64, power: f64, reduced: bool) {
+    let a = power*(1.0-0.94*sky.wet)
+    if a <= 0.001 { return }
+    let u = if reduced { 0.47 } else { phase }
+    if kind == 1 { display_eclipse(mut v,eye,sky.sun,u,a) }
+    else if kind == 2 { display_meteors(mut v,eye,u,a,reduced) }
+    else if kind == 3 { display_polar(mut v,eye,u,a) }
+}

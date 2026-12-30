@@ -1698,52 +1698,145 @@ priv fn lm_dunes(mut v: Vec<f32>, variant: i32, near: bool) {
     }
 }
 
-/// Flattened twinned gypsum, with a split face and an oblique termination.
-/// The pale edge is part of the crystal rather than a separate line mesh.
+/// Orient the evaporite relief along the actual direction of crystal
+/// growth. Each facet has a metric frame, including the oblique cut ends.
+priv fn lm_salt_uv(mut v: Vec<f32>, start: u64, root: Point, axis: Point, phase: f64) {
+    let along = unit3(axis)
+    let seed = 0.39*phase.sin()
+    let k = start
+    while k+35 < v.len() {
+        let n = pt(v[k+6].to_f64(),v[k+7].to_f64(),v[k+8].to_f64())
+        let side = cross3(along,n)
+        let tip = side.x*side.x+side.y*side.y+side.z*side.z < 0.067
+        let guide = if n.y.abs()<0.86 { pt(0.0,1.0,0.0) } else { pt(0.0,0.0,1.0) }
+        let across = unit3(if tip { cross3(guide,n) } else { side })
+        let up = cross3(n,across)
+        for j in 0..3 {
+            let i = k+12*j
+            let x = v[i+9].to_f64()-root.x
+            let y = v[i+10].to_f64()-root.y
+            let z = v[i+11].to_f64()-root.z
+            let u = x*across.x+y*across.y+z*across.z
+            let w = x*up.x+y*up.y+z*up.z
+            v[i] = (512.0+seed+0.38*u+0.086*w*seed).to_f32()
+            v[i+1] = (0.097*u+(if tip { 0.32 } else { 0.147 })*w-0.43*seed).to_f32()
+        }
+        k += 36
+    }
+}
+
+/// Twinned gypsum has broad planes, narrow cleaved edges and a sloping
+/// termination. A thin milk-white inclusion runs through the near mesh.
 priv fn lm_blade(mut v: Vec<f32>, root: Point, end: Point, yaw: f64, r: f64,
                  phase: f64, cool: f64, near: bool) {
+    let start = v.len()
     let axis = minus(end,root)
-    let lateral = pt(-yaw.sin(),0.0,yaw.cos())
-    let normal = unit3(cross3(lateral,axis))
-    let facets: [u32; 4] = [0xa96464,0xd18c80,0xffdbac,0xeeb6a1]
-    let cold: [u32; 4] = [0x966d89,0xc994a2,0xf5dbc8,0xe5bac1]
-    let height: [f64; 4] = [0.24,0.49,0.763,0.927]
-    let width: [f64; 4] = [0.58,1.0,0.89,0.57]
-    let light: [f64; 4] = [0.68,0.89,1.06,1.17]
-    let previous: [Point; 4] = [root; 4]
-    let previous_light = 0.51
-    let split = 0.093*phase.cos()
-    let point = plus(end,times(lateral,r*split*0.86))
-    for j in 0..4 {
-        if !near && (j==0 || j==2) { continue }
+    let direction = unit3(axis)
+    let face = unit3(cross3(pt(-yaw.sin(),0.0,yaw.cos()),direction))
+    let side = cross3(direction,face)
+    let turn = 0.47*(phase*1.63).sin()
+    let lateral = plus(times(side,turn.cos()),times(face,turn.sin()))
+    let normal = cross3(lateral,direction)
+    let rose: [u32;6] = [0xffe6f0,0xf5aac7,0xffcec4,0xfff0f4,0xd990af,0xffc7d9]
+    let lilac: [u32;6] = [0xfff1ff,0xd1aeeb,0xe6dbff,0xf9edff,0xbd92d9,0xcac1ff]
+    let xs: [f64;6] = [1.0,0.71,-0.63,-1.0,-0.69,0.44]
+    let zs: [f64;6] = [0.09,-0.77,-0.95,-0.16,0.71,1.0]
+    let height: [f64;6] = [0.23,0.364,0.525,0.546,0.758,0.879]
+    let width: [f64;6] = [0.57,0.83,1.0,1.01,0.947,0.74]
+    let light: [f64;6] = [0.75,0.85,0.95,1.03,0.98,1.12]
+    let previous: [Point;6] = [root;6]
+    let previous_light = 0.69
+    let cut = 0.072*phase.cos()
+    let half_width = r*(0.326+0.044*phase.sin())
+    let half_depth = r*(0.148+0.039*(phase*2.7).cos())
+    let point = plus(end,times(lateral,r*cut*1.4))
+    for j in 0..6 {
+        if !near && j!=2 && j!=5 { continue }
         let t = height[j]
-        let w = width[j]*r
-        let mid = lerp3(root,end,t)
-        let span = plus(times(lateral,w*(0.268+0.052*phase.sin())),times(axis,t*split))
-        let bevel = times(normal,w*(0.094-0.032*t))
-        let edge: [Point; 4] = [plus(mid,span),minus(mid,bevel),minus(mid,span),
-            plus(plus(mid,bevel),times(lateral,split*w))]
-        for b in 0..4 {
-            let k = (b+1)%4
-            let color = blend_rgb(facets[b],cold[b],cool)
+        let edge: [Point;6] = [root;6]
+        for b in 0..6 {
+            let slant = cut*xs[b]+0.023*zs[b]
+            let f = t+slant*width[j]+0.029*phase.sin()*t
+            let axis_point = lerp3(root,end,f)
+            let span = times(lateral,half_width*width[j]*xs[b])
+            let bevel = times(normal,half_depth*width[j]*zs[b])
+            edge[b] = plus(axis_point,plus(span,bevel))
+        }
+        for b in 0..6 {
+            let k = (b+1)%6
+            let chroma = bound(cool+0.22*(phase+2.35*b.to_f64()).sin(),0.0,1.0)
+            let color = blend_rgb(rose[b],lilac[b],chroma)
             let edge_color = tint(color,light[j])
-            if j==0 || (!near && j==1) {
-                tri(mut v,root,edge[k],edge[b],tint(color,0.68))
+            if j==0 || (!near && j==2) {
+                tri(mut v,root,edge[k],edge[b],tint(color,if near { 0.75 } else { 0.89 }))
+            } else if j==3 {
+                lm_bed(mut v,previous[b],previous[k],edge[k],edge[b],
+                       blend_rgb(color,0xfff0fd,0.53),0xfff6f7)
             } else {
-                lm_bed(mut v,previous[b],previous[k],edge[k],edge[b],tint(color,previous_light),edge_color)
+                let base = if j==4 { blend_rgb(color,0xc787af,0.29) } else { tint(color,previous_light) }
+                lm_bed(mut v,previous[b],previous[k],edge[k],edge[b],base,edge_color)
             }
-            if j==3 { tri(mut v,edge[b],edge[k],point,blend_rgb(edge_color,0xfff0d7,0.61)) }
+            if j==5 {
+                tri(mut v,edge[b],edge[k],point,blend_rgb(edge_color,0xfff9f8,if b%2==0 { 0.77 } else { 0.27 }))
+            }
         }
         previous = edge
         previous_light = light[j]
     }
+    lm_salt_uv(mut v,start,root,axis,phase)
+}
+
+/// A fractured bed grows out of the playa. Its inclined cleavage planes
+/// carry the rosette down to the ground without a level pedestal.
+priv fn lm_salt_foot(mut v: Vec<f32>, origin: Point, size: f64, phase: f64, near: bool) {
+    let start = v.len()
+    let sides = lm_lod(near,12,8)
+    let levels: [f64;6] = [-0.32,0.16,0.34,0.51,0.70,1.0]
+    let radius: [f64;6] = [0.91,0.89,0.85,0.79,0.68,0.48]
+    let colors: [u32;6] = [0x815373,0xb67c8c,0xcc99a2,0xfacbc3,0xe5aecc,0xf9d9e7]
+    let base = pt(origin.x,0.0,origin.z)
+    let previous: [Point;12] = [base;12]
+    let last: u64 = 0
+    for j in 0..6 {
+        if !near && (j==1 || j==3) { continue }
+        let edge: [Point;12] = [base;12]
+        for b in 0..sides {
+            let a = TAU*b.to_f64()/sides.to_f64()+phase
+            let t = levels[j]
+            let fault = (3.0*a+phase).cos()
+            let lean = 0.14*size*phase.cos()*t
+            let r = size*radius[j]*(0.98+0.13*fault+0.042*(2.0*a+t*7.0).sin())
+            let y = t*origin.y+size*(0.078*(a+phase).sin()+0.063*fault*t)
+            edge[b] = lm_shift(base,r*a.cos()+lean,y,-0.91*r*a.sin())
+        }
+        if j>0 {
+            for b in 0..sides {
+                let k = (b+1)%sides
+                let shade = 0.88+0.16*(phase+2.54*b.to_f64()).cos()
+                let hue = tint(colors[j],shade)
+                lm_bed(mut v,previous[b],previous[k],edge[k],edge[b],tint(colors[last],shade),hue)
+                if j==5 { tri(mut v,edge[b],edge[k],origin,hue) }
+            }
+        }
+        previous = edge
+        last = j
+    }
+    lm_salt_uv(mut v,start,base,pt(0.0,1.0,0.0),phase)
+    // Broad fractured plates climb from the base, below the upright blades.
+    for j in 0..6 {
+        if !near && j%2==1 { continue }
+        let a = phase+TAU*j.to_f64()/6.0
+        let root = lm_radial(origin,a,0.11*size,-0.15*size)
+        let end = lm_radial(origin,a,(1.05+0.11*a.cos())*size,(-0.49+0.14*(a*2.0).sin())*size)
+        lm_blade(mut v,root,end,a,size*0.89,a,0.51+0.33*(a*3.1).cos(),false)
+    }
 }
 
 priv fn lm_gypsum(mut v: Vec<f32>, origin: Point, size: f64, near: bool) {
-    let start = v.len()
     let phase = origin.x*0.47+origin.z*0.91
     let wind = 0.32*phase.sin()
     let tilt = 0.26*phase.cos()
+    lm_salt_foot(mut v,origin,size,phase,near)
     for layer in 0..3 {
         let k = layer.to_f64()
         let n = 12-layer*2
@@ -1754,10 +1847,10 @@ priv fn lm_gypsum(mut v: Vec<f32>, origin: Point, size: f64, near: bool) {
             let a = TAU*j.to_f64()/n.to_f64()+k*2.39+phase+0.21*f.sin()
             let r = size*(0.91+0.094*phase.sin()+0.174*(a*3.0+f).cos())*(if split { 0.79 } else { 1.0 })
             let spread = r*(1.0-0.276*k)
-            let lift = r*(0.56+0.402*k+0.176*(3.0*a).sin()+tilt*a.sin())
+            let lift = r*(0.46+0.458*k+0.176*(3.0*a).sin()+tilt*a.sin())
             let foot = lm_radial(origin,a,size*(0.23-0.071*k),-size*0.094)
             let end = lm_shift(origin,spread*a.cos()+wind*lift,lift,spread*a.sin()+tilt*lift)
-            let cool = 0.46+0.25*(a+phase).cos()+0.21*f.cos()
+            let cool = 0.47+0.29*(a+phase).cos()+0.24*f.cos()
             lm_blade(mut v,foot,end,a,r,f,cool,near)
             if near && !split && layer==0 {
                 let twin = lm_shift(lerp3(foot,end,0.78),r*0.22*a.sin(),-r*0.108,-r*0.22*a.cos())
@@ -1765,7 +1858,6 @@ priv fn lm_gypsum(mut v: Vec<f32>, origin: Point, size: f64, near: bool) {
             }
         }
     }
-    lm_stone(mut v,start)
 }
 
 priv fn lm_cube_corner(p: Point, u: f64, b: f64, d: f64, axis: u64, yaw: f64, roll: f64) -> Point {
@@ -1780,7 +1872,7 @@ priv fn lm_hopper(mut v: Vec<f32>, p: Point, r: f64, yaw: f64, roll: f64, near: 
     let begin = v.len()
     let width: [f64; 7] = [1.0,0.92,0.84,0.68,0.56,0.39,0.31]
     let depth: [f64; 7] = [1.0,1.0,0.85,0.85,0.68,0.68,0.54]
-    let color: [u32; 7] = [0xd0bfb7,0xfbf0dd,0xe9d5bd,0xdec7c5,0x997996,0xc3d4d7,0xaf8da3]
+    let color: [u32; 7] = [0xe3b7c8,0xfff3ef,0xe4adc3,0xf9dbeb,0xb393c5,0xede6ff,0xbf94bc]
     for axis in 0..3 {
         for i in 0..2 {
             let s = lm_side(i)
@@ -1797,15 +1889,18 @@ priv fn lm_hopper(mut v: Vec<f32>, p: Point, r: f64, yaw: f64, roll: f64, near: 
                 if j>0 {
                     for b in 0..4 {
                         let a = (b+1)%4
-                        quad(mut v,old[b],row[b],row[a],old[a],color[j])
+                        let stain = 0.26+0.21*(yaw+axis.to_f64()*2.2+roll+s).sin()
+                        let tint_edge = blend_rgb(color[j],0xc6b7ef,stain)
+                        lm_bed(mut v,old[a],old[b],row[b],row[a],
+                               blend_rgb(tint_edge,0xffefeb,0.27),tint_edge)
                     }
                 }
                 old = row
             }
-            quad(mut v,old[3],old[2],old[1],old[0],0xb29bb1)
+            quad(mut v,old[3],old[2],old[1],old[0],0xb490bd)
         }
     }
-    lm_stone(mut v,begin)
+    lm_salt_uv(mut v,begin,p,pt(roll.sin(),1.0,yaw.sin()),yaw+roll)
 }
 
 priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
@@ -1813,19 +1908,17 @@ priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
         for i in 0..3 {
             let r = if i==0 { 7.91 } else { 4.65 }
             let origin = if i==0 { pt(18.86,5.8,0.42) } else { pt(15.28*lm_side(i),3.41,6.32*lm_side(i)) }
-            let base = pt(origin.x,0.0,origin.z)
-            lm_tor(mut v,base,r*0.87,r*0.79,origin.y+0.44,0.25,0xc7a3a0,0xedccbd,near)
             lm_gypsum(mut v,origin,r,near)
         }
     } else if variant==1 {
-        let begin = v.len()
         let vents: [Point; 6] = [pt(15.34,18.86,4.8),pt(11.27,12.58,4.52),pt(18.75,9.6,-1.7),
                                   pt(13.2,8.57,9.13),pt(-12.56,12.66,-2.0),pt(-12.21,6.1,-6.4)]
         let width: [f64; 6] = [3.98,2.52,2.92,2.54,3.69,2.78]
         let heights: [f64; 10] = [0.0,0.33,0.38,0.55,0.65,0.89,0.95,1.0,0.97,0.83]
         let widths: [f64; 10] = [1.03,0.83,0.98,0.47,0.65,0.44,0.76,0.62,0.44,0.31]
-        let pigments: [u32; 9] = [0x876271,0xe0b7ad,0xe9cdb7,0xb99791,0xcdaba4,0xeacbbc,0xffe7d5,0xdeb8ad,0x8e6873]
+        let pigments: [u32; 9] = [0x9d7386,0xe6b3be,0xf4d8da,0xc194ad,0xe6bdd1,0xf2ccdc,0xfff3ef,0xd4b2da,0x976989]
         for i in 0..6 {
+            let begin = v.len()
             let tip = vents[i]
             let prev = pt(tip.x,-4.5,tip.z)
             let r = width[i]
@@ -1838,15 +1931,15 @@ priv fn lm_salt(mut v: Vec<f32>, variant: i32, near: bool) {
                 old = r*widths[j]
                 prev = next
             }
-            if near {
-                for j in 0..11 {
-                    let a = j.to_f64()*TAU/11.0
-                    let b = lm_radial(tip,a,0.64*r,-0.36)
-                    lm_spike(mut v,b,lm_shift(b,0.21,-1.57-1.12*(a*3.0).cos(),0.19),0.27,0xd8c6b7,true)
-                }
+            lm_salt_uv(mut v,begin,tip,pt(0.0,1.0,0.0),tip.x+tip.z)
+            for j in 0..12 {
+                if !near && j%3!=0 { continue }
+                let a = j.to_f64()*TAU/12.0+tip.z
+                let foot = lm_radial(tip,a,0.60*r,-0.31)
+                let tooth = lm_radial(tip,a+0.05,0.79*r,-1.99-0.77*(a*3.0).cos())
+                lm_blade(mut v,foot,tooth,a,r*0.34,a,0.52+0.34*a.sin(),false)
             }
         }
-        lm_stone(mut v,begin)
         lm_dot(mut v,pt(13.7,-0.12,-4.5),4.9,1.18,6.25,0x7394a6,near)
     } else {
         lm_tor(mut v,pt(16.74,0.0,0.94),7.04,8.39,7.84,-0.2,0xd7b4ab,0xe9cccb,near)

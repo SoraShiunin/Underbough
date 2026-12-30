@@ -29,6 +29,7 @@ pub struct Ride {
     pub pop_seconds: f64 = 0.0
     pub action_time: f64 = 0.0
     pub solar_time: f64 = 0.0
+    priv skies: EncounterSky = EncounterSky {}
     pub checkpoint: bool = false
     pub updated: bool = false
     pub stamp_id: i32 = 0
@@ -57,7 +58,7 @@ pub fn ride_new(p: Profile, seed: u32, kind: i32, edition: i32, chosen: i32, u: 
     let trial = kind == TRIAL_RIDE || (kind == ROOM_RIDE && chosen != 0) || (field && u.race_trial)
     let preview = kind == HOME_RIDE || kind == SCOUT_RIDE
     let limit = if trial { 1100.0 } else { std.f64.INFINITY }
-    let plan: Vec<f64> = if trial { [] } else if preview { ride_course(chosen) }
+    let plan: Vec<f64> = if trial { [] } else if kind == SCOUT_RIDE { ride_course(chosen) }
         else if shared { ride_shared(seed) } else { profile_plan(p,seed,-1) }
     let m = make_map(seed,0,edition,trial,limit,0.0,plan)
     let placeholder = make_map(seed,0,edition,trial,limit,0.0,plan)
@@ -70,7 +71,9 @@ pub fn ride_new(p: Profile, seed: u32, kind: i32, edition: i32, chosen: i32, u: 
         let _ = command(mut mode,3,0,0,0,edition,0,0)
     }
     let s: [f64; 24] = [0.0; 24]
-    let at = if preview { 8.0 } else { 0.0 }
+    // The title camera looks at the exact first station of an Endless run.
+    // Freecam alone opens eight metres down the trail.
+    let at = if kind == SCOUT_RIDE { 8.0 } else { 0.0 }
     let _ = start(mut s,if trial || shared { 0 } else { 1 },at,0.0,0.0,MIN_SPEED,limit,0.0)
     let clock: [f64; 6] = [0.0; 6]
     let _ = reset_clock(mut clock,if trial { 1100.0 } else { 0.0 })
@@ -234,4 +237,5 @@ pub fn ride_tick(mut r: Ride, mut p: Profile, mut log: RaceLog, elapsed: f64, st
     r.pop_seconds = std.f64.max(0.0,r.pop_seconds-elapsed)
     r.action_time += elapsed
     r.solar_time += elapsed
+    ride_sky(mut r,mut p)
 }

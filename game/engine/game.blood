@@ -22,15 +22,16 @@ priv struct Game {
 }
 
 priv fn game_init(w: Window, p: Profile, root: str, quiet: bool) -> Game
-    needs { SaveStore, GLDevice, HudGdi, ImageHost } {
+    needs { SaveStore, WinHost, GLDevice, HudGdi, ImageHost } {
     let u = menu_new(w.dc)
     profile_menu(p,mut u)
     if !u.custom { stage_reset_paint(mut u) }
     let log = if quiet || p.folder.is_empty() { race_log_new() } else { race_log_load(p.folder) }
     race_log_ui(log,mut u)
     let art = stage_new(mut u,root)
-    let id = profile_plan(p,137,-1)[2].to_i32()
-    let ride = ride_new(p,137,HOME_RIDE,3,id,u)
+    let first = if quiet { 137 } else { fresh_seed() }
+    let id = profile_plan(p,first,-1)[2].to_i32()
+    let ride = ride_new(p,first,HOME_RIDE,3,id,u)
     u.area = id
     Game {
         player: p.clone(), ride: move ride, menu: move u, art: move art,
@@ -68,6 +69,12 @@ priv fn game_open(mut g: Game, kind: i32, seed: u32, edition: i32, chosen: i32) 
     let r = ride_new(g.player,seed,kind,edition,id,g.menu)
     let u = kind == HOME_RIDE
     let flying = kind == SCOUT_RIDE
+    let depart = kind == ENDLESS_RIDE && g.ride.kind == HOME_RIDE &&
+        seed == g.ride.seed && map_biome(r.map,0.0) == g.menu.area
+    if depart {
+        r.solar_time = g.ride.solar_time
+        r.action_time = g.ride.action_time
+    }
     if g.menu.area != map_biome(r.map,r.rider[Z]) { g.art.cache.edition = -1 }
     g.menu.area = map_biome(r.map,r.rider[Z])
     g.menu.network = kind == ROOM_RIDE
@@ -97,7 +104,11 @@ priv fn game_open(mut g: Game, kind: i32, seed: u32, edition: i32, chosen: i32) 
     g.art.reel = replay_new()
     g.art.reel_now = false
     g.art.transit = false
-    g.art.cache.revision = -1
+    if !depart { g.art.cache.revision = -1 }
+    g.art.departing = depart && !g.menu.reduced && g.art.cam_mode != 4
+    g.art.launch = native_lens()
+    g.art.settle = 0.0
+    sound_begin(mut g.sound,!u && !flying,r.map.trial)
     g.ride = move r
 }
 
@@ -123,7 +134,8 @@ priv fn game_action(mut g: Game, action: i32) -> bool needs { SaveStore, WinHost
     if action == 13 { return false }
     if action == 1 || action == 2 || action == 11 {
         let mode = if action == 1 { ENDLESS_RIDE } else if action == 11 { PRACTICE_RIDE } else { TRIAL_RIDE }
-        game_open(mut g,mode,fresh_seed(),3,0)
+        let seed = if mode == ENDLESS_RIDE && g.ride.kind == HOME_RIDE { g.ride.seed } else { fresh_seed() }
+        game_open(mut g,mode,seed,3,0)
     } else if action == 3 && g.log.has_best {
         let seed = g.log.best_seed
         let version = g.log.best_edition
@@ -149,7 +161,7 @@ priv fn game_action(mut g: Game, action: i32) -> bool needs { SaveStore, WinHost
         g.menu.network = false
         g.start_room = false
         game_save(mut g)
-        game_open(mut g,HOME_RIDE,137,3,0)
+        game_open(mut g,HOME_RIDE,fresh_seed(),3,0)
     } else if action == 8 {
         if command(mut g.ride.session,4,0,0,0,3,0,0) == 1 {
             ui_enter(mut g.menu,2)
@@ -157,7 +169,7 @@ priv fn game_action(mut g: Game, action: i32) -> bool needs { SaveStore, WinHost
         }
     } else if action == 9 {
         if command(mut g.ride.session,8,0,0,0,3,0,0) == 1 {
-            if g.ride.kind == SCOUT_RIDE { game_open(mut g,HOME_RIDE,137,3,0) }
+            if g.ride.kind == SCOUT_RIDE { game_open(mut g,HOME_RIDE,fresh_seed(),3,0) }
             else {
                 g.art.lens = native_lens()
                 ui_enter(mut g.menu,2)
@@ -178,8 +190,9 @@ priv fn game_action(mut g: Game, action: i32) -> bool needs { SaveStore, WinHost
         if profile_edit(mut g.player,action,g.menu.biome) {
             profile_menu(g.player,mut g.menu)
             if g.ride.kind == HOME_RIDE {
-                let id = profile_plan(g.player,137,-1)[2].to_i32()
-                g.ride = ride_new(g.player,137,HOME_RIDE,3,id,g.menu)
+                let seed = g.ride.seed
+                let id = profile_plan(g.player,seed,-1)[2].to_i32()
+                g.ride = ride_new(g.player,seed,HOME_RIDE,3,id,g.menu)
                 g.art.cache.edition = -1
                 g.art.cache.revision = -1
                 g.art.lens = native_lens()
@@ -193,8 +206,11 @@ priv fn game_action(mut g: Game, action: i32) -> bool needs { SaveStore, WinHost
     } else if action == 17 || action == 19 {
         if !g.menu.custom || action == 19 { stage_reset_paint(mut g.menu) }
         stage_update_paint(mut g.art,g.menu)
+        if g.menu.page == 7 { return true }
         profile_read_menu(mut g.player,g.menu)
         game_dirty(mut g,0.4)
+    } else if action == 18 {
+        stage_update_paint(mut g.art,g.menu)
     } else if action == 58 || action == 59 {
         if !rooms_address_ok(g.menu.address) || g.menu.address.is_empty() { return true }
         g.room = if action == 58 { rooms_create(g.menu.address,22471,fresh_seed(),g.menu.race_trial) }
@@ -294,12 +310,12 @@ priv fn game_input(mut g: Game, mut w: Window, dt: f64) -> bool
     if g.room.state != 0 && g.room.state != 4 && vk == 27 { action = 7 }
     if CAN_CLOSE_WINDOW && previous == 0 && vk == 27 { action = 13 }
     if !game_action(mut g,action) { return false }
-    if previous != g.menu.page || (click && action != 0) {
+    if previous != g.menu.page || (click && action != 0 && previous != 7) {
         window_reset_stick(mut w)
         g.menu.stick = false
-    } else if previous == 1 && (w.tap || (vk == 9) ||
-         (!w.stick && (w.dx.abs()+w.dy.abs()) > 1.0)) {
-        g.show_time = 2.5
+    } else if previous == 1 && (w.tap || vk == 9 || key_hit(w,72) ||
+         (!w.stick && w.my <= 132.0 && (w.dx.abs()+w.dy.abs()) > 1.0)) {
+        g.show_time = 3.0
     }
     g.show_time = std.f64.max(0.0,g.show_time-dt)
     g.menu.reveal = bound(g.show_time*2.0,0.0,1.0)
@@ -374,10 +390,24 @@ priv fn game_frame(mut g: Game, mut w: Window) -> bool
     g.focused = true
     if !game_input(mut g,mut w,dt) { return false }
     game_simulate(mut g,w,dt)
+    traces_tick(mut g.art.traces,g.ride,g.menu,dt)
+    if g.menu.page == 7 { menu_prepare_studio(mut g.menu) }
     if g.menu.page == 6 || g.menu.page == 8 {
         let id = g.menu.biome
         if g.menu.cards[id.to_u64()] == 0 {
             g.menu.cards[id.to_u64()] = stage_asset(g.root,region_card(id))
+        } else {
+            // Load at most one other illustration per frame. Phone layouts
+            // expose five rows, so leave the other twelve on disk.
+            let narrow = ui_frame(w.width,w.height).narrow
+            let count: u64 = if narrow { 5 } else { REGIONS }
+            let start = if narrow { ui_gallery_first(id).to_u64() } else { 0 }
+            for k in 0..count {
+                let j = start+k
+                if g.menu.cards[j] != 0 { continue }
+                g.menu.cards[j] = stage_asset(g.root,region_card(j.to_i32()))
+                break
+            }
         }
     }
     let weather = stage_paint_world(mut g.art,g.ride,g.menu,g.log,g.room,w,dt)
@@ -387,7 +417,8 @@ priv fn game_frame(mut g: Game, mut w: Window) -> bool
     }
     if !g.quiet {
         let home = g.ride.kind == HOME_RIDE
-        let paused = !home && g.menu.page != 1 && g.menu.page != 4 && !g.art.reel_now
+        let paused = !home && g.menu.page != 1 && g.menu.page != 4 && g.menu.page != 3 && !g.art.reel_now
+        sound_scene(mut g.sound,g.ride,g.menu.page == 4,g.menu.page == 3)
         sound_tick(mut g.sound,dt,home,paused,g.menu.muted,g.menu.area,
             g.menu.speed,weather.night,weather.wet,g.ride.signal_id)
     }

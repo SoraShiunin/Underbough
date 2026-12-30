@@ -54,7 +54,23 @@ async function readImage(name) {
 export function resources(getMemory) {
     const data = (p,n) => new Uint8Array(getMemory().buffer, p >>> 0,n >>> 0);
     const string = (p,n) => decoder.decode(data(p,n));
-    const images = new Map(), pending = new Map();
+    const images = new Map(), pending = new Map(), bitmap = new Map();
+    // These are passed straight to texSubImage2D. Avoid staging large
+    // uncompressed copies in canvas, JS arrays and Wasm memory.
+    async function preloadBitmap(name) {
+        const image = new Image();
+        image.decoding = 'async';
+        image.src = name;
+        try {
+            await image.decode();
+            bitmap.set(name,image);
+        } catch { /* Optional scenery. The generated plants still render. */ }
+    }
+    function takeBitmap(p,n) {
+        const name = string(p,n), image = bitmap.get(name);
+        bitmap.delete(name);
+        return image;
+    }
     const load = name => {
         if (!pending.has(name)) {
             const promise = readImage(name).then(image => images.set(name,image));
@@ -66,6 +82,8 @@ export function resources(getMemory) {
         const font = 'assets/type/journal.uaf';
         await Promise.all([
             fetchOK(font).then(r => r.arrayBuffer()).then(buf => images.set(font,{w:0,h:0,bytes:new Uint8Array(buf)})),
+            ...['spatial-foliage','spray-meadows','spray-canopy','spray-shore','spray-fringe']
+                .map(item => preloadBitmap('assets/'+item+'.webp')),
             ...['menu/underbough','menu/stroke','horizons','biome-surfaces','weathered-heartwood']
                 .map(item => load('assets/'+item+'.webp'))
         ]);
@@ -136,5 +154,5 @@ export function resources(getMemory) {
             return crypto.getRandomValues(new Uint32Array(1))[0];
         }
     };
-    return {imports,prepare};
+    return {imports,prepare,takeBitmap};
 }

@@ -31,7 +31,7 @@ priv const MATERIAL_DEPTH: [f64; 17] = [
     18.0, 23.0, 19.0, 25.0, 11.0, 9.0, 20.0, 12.0
 ]
 priv const MATERIAL_DYE: [f64; 17] = [
-    1.03, 1.23, 0.91, 0.41, 1.21, 0.67, 0.84, 0.54, 1.00,
+    0.75, 1.23, 0.91, 0.41, 1.21, 0.67, 0.84, 0.54, 1.00,
     0.45, 0.18, 0.63, 0.45, 0.32, 0.33, 1.11, 0.33
 ]
 
@@ -169,10 +169,21 @@ priv fn material_render(mut job: MaterialBake, src: [u8], size: u64, id: u64, ro
             let dg = sample.green-bias.mean.green
             let db = sample.blue-bias.mean.blue
             let luma = (2.0*dr+5.0*dg+db)*0.125
-            let shade = (bias.contrast-bias.dye)*luma
-            job.pixels[k] = material_light(r,shade+bias.dye*dr)
-            job.pixels[k+1] = material_light(g,shade+bias.dye*dg)
-            job.pixels[k+2] = material_light(b,shade+bias.dye*db)
+            // The original redwood ramp turns from deep red in old
+            // checks to pale amber in worn fibres. Anchor its midpoint
+            // at the measured tile mean and let the mesh tint the crown.
+            let red = bias.contrast*luma
+            let green = red
+            let blue = red
+            if id == 0 {
+                let amber = smooth(0.03,0.81,0.509+red/255.0)-0.668
+                red = 144.0*amber
+                green = 191.0*amber
+                blue = 218.0*amber
+            }
+            job.pixels[k] = material_light(r,red+bias.dye*(dr-luma))
+            job.pixels[k+1] = material_light(g,green+bias.dye*(dg-luma))
+            job.pixels[k+2] = material_light(b,blue+bias.dye*(db-luma))
         }
     }
     job.rows = end

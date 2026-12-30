@@ -1,0 +1,367 @@
+/// Painted trail vegetation from the original five transparent sheets.
+/// All cards in a cell share a single cutout draw. Coordinates are in the
+/// same world space and metres as the rendered ground and landmark meshes.
+namespace underbough
+
+// The original garden is a 4 by 6 sheet with the last two rows joined.
+priv fn garden_sheet(root: str, i: u64) -> str {
+    let name = match i {
+        0 => "spatial-foliage", 1 => "spray-meadows", 2 => "spray-canopy",
+        3 => "spray-shore", _ => "spray-fringe"
+    }
+    "$root/$name.webp"
+}
+
+// Sheet layout in the 1280 by 1920 image, from the top left. Each range
+// is [left, top, right, bottom, root x, root y] in actual atlas pixels.
+// Each root is a painted attachment, not the transparent rectangle centre.
+// Snow and yucca on the shore sheet reach above their nominal 320px row.
+priv const GARDEN_FRAME: [u32;144] = [
+       2,   2, 318, 318,  93, 199,  322,   2, 638, 318, 446, 241,
+      96, 322, 318, 638, 137, 489,  322, 322, 638, 638, 479, 564,
+     642,  14, 958, 316, 779, 305,  962,   1,1278, 316,1126, 302,
+     642, 329, 958, 636, 786, 620,  962, 323,1278, 636,1119, 616,
+       2, 645, 318, 949, 159, 910,  322, 645, 638, 949, 479, 909,
+       2, 964, 318,1271, 156,1232,  322, 964, 638,1271, 473,1234,
+     642, 648, 958, 922, 806, 901,  962, 648,1278, 922,1109, 900,
+     642, 929, 958,1269, 806,1223,  962, 929,1278,1269,1108,1216,
+       2,1298, 318,1584, 160,1416,  322,1297, 638,1582, 476,1319,
+     642,1296, 958,1582, 799,1562,  962,1297,1278,1580,1116,1561,
+       2,1616, 318,1890, 153,1863,  322,1635, 638,1860, 471,1833,
+     642,1610, 958,1890, 799,1871,  962,1616,1278,1886,1115,1861
+]
+
+@derive(Copy)
+priv struct GardenTip {
+    p: Point
+    n: Point
+    u: f64
+    v: f64
+    color: u32
+    flex: f64 = 0.0
+}
+
+priv fn garden_emit(mut out: Vec<f32>, a: GardenTip) {
+    vert(mut out,a.p,a.n,a.color,if DEVICE_FLEX { a.flex } else { 1.0 },a.u,a.v)
+}
+
+priv fn garden_face(mut out: Vec<f32>, a: GardenTip, b: GardenTip, c: GardenTip, d: GardenTip) {
+    garden_emit(mut out,a)
+    garden_emit(mut out,b)
+    garden_emit(mut out,c)
+    garden_emit(mut out,a)
+    garden_emit(mut out,c)
+    garden_emit(mut out,d)
+}
+
+/// Width and height are full spans. Yaw zero runs along X. Lean and bend
+/// displace the top in depth and across the width, measured in metres.
+/// Tiles 16 and 17 pin at the moss clump and willow fork, so both hang
+/// down from p even with a positive height. Negative height inverts a card.
+priv fn garden_spray(mut v: Vec<f32>, p: Point, yaw: f64, width: f64, height: f64,
+                     lean: f64, tile: i32, color: u32, bend: f64, simple: bool) {
+    if tile<0 || tile>=24 || width<=0.0 || height==0.0 { return }
+    let i = tile.to_u64()*6
+    let x = GARDEN_FRAME[i].to_f64()
+    let y = GARDEN_FRAME[i+1].to_f64()
+    let w = GARDEN_FRAME[i+2].to_f64()-x
+    let h = GARDEN_FRAME[i+3].to_f64()-y
+    let rx = (GARDEN_FRAME[i+4].to_f64()+0.5-x)/w
+    let ry = (GARDEN_FRAME[i+5].to_f64()+0.5-y)/h
+    let dx = yaw.cos()
+    let dz = yaw.sin()
+    let twist = if lean<0.0 { -1.0 } else { 1.0 }
+    let anchor = 1.0-(2.0*ry-1.0).abs()
+    let zero = GardenTip { p, n:pt(0.0,1.0,0.0), u:0.0, v:0.0, color }
+    let last: [GardenTip;3] = [zero;3]
+    let steps: u64 = if simple { 1 } else { 2 }
+    for j in 0..=steps {
+        let t = j.to_f64()/steps.to_f64()
+        let rise = ry-t
+        // Piecewise linear camber crosses zero at the attachment texel.
+        let bow = if simple { 0.0 } else { (1.0-(2.0*t-1.0).abs()-anchor)*width*0.115 }
+        let base = if tile==16 || tile==17 { 0.98-0.18*t } else { 1.08-0.39*t }
+        let rgb = tint(color,base)
+        let previous = zero
+        let old = zero
+        for k in 0..=steps {
+            let u = if k==0 { 0.0 } else if k==steps { 1.0 } else { rx }
+            let side = u-rx
+            let across = side*width+bend*rise
+            let fold = if simple { 0.0 } else { side.abs()*width*0.28 }
+            let depth = lean*rise+twist*(bow-fold)
+            let pos = pt(p.x+dx*across-dz*depth,p.y+height*rise,p.z+dz*across+dx*depth)
+            let up = 0.91-0.32*t
+            let outward = 0.28+0.29*t
+            let normal = pt(0.86*side*dx-outward*dz,up,0.86*side*dz+outward*dx)
+            let flex = bound(height.abs()*rise.abs(),0.0,1.8)
+            let next = GardenTip { p:pos, n:normal, u:(x+u*w)/1280.0, v:(y+t*h)/1920.0, color:rgb, flex }
+            if k>0 && j>0 { garden_face(mut v,old,last[k],next,previous) }
+            old = last[k]
+            last[k] = next
+            previous = next
+        }
+    }
+}
+
+// Preserve each root's route coordinates, including in turns and split
+// trails. Interpolate the actual two ground triangles rather than sampling
+// a smooth function between their vertices. The diagonal is reversed on
+// the west bank. Reuse the stream's exact hollow rows and lane spacing.
+priv fn garden_pin(lo: TrailLine, hi: TrailLine, hole: GroundMouth,
+                   z: f64, side: f64, radius: f64) -> Point {
+    let t = bound((z-lo.z)/std.f64.max(0.0000001,hi.z-lo.z),0.0,1.0)
+    let cut0 = ground_split(hole,lo.z,side)
+    let cut1 = ground_split(hole,hi.z,side)
+    let tide0 = mix(ground_coast(lo.left),ground_coast(lo.right),lo.t)
+    let tide1 = mix(ground_coast(hi.left),ground_coast(hi.right),hi.t)
+    let a0 = if side<0.0 { 8.52 } else { bound(lo.a,6.98,17.0) }
+    let b0 = if side<0.0 { 18.5 } else { bound(mix(lo.b,a0+9.0,tide0),a0+1.8,28.0) }
+    let a1 = if side<0.0 { 8.52 } else { bound(hi.a,6.98,17.0) }
+    let b1 = if side<0.0 { 18.5 } else { bound(mix(hi.b,a1+9.0,tide1),a1+1.8,28.0) }
+    let l: u64 = 0
+    let r: u64 = 26
+    while r-l>1 {
+        let k = (l+r)/2
+        let a = ground_lane(k,side,cut0,a0,b0)
+        let b = ground_lane(k,side,cut1,a1,b1)
+        if side*mix(a,b,t)<radius { l=k } else { r=k }
+    }
+    let left = if side>0.0 { l } else { r }
+    let right = if side>0.0 { r } else { l }
+    let x = radius*side
+    let edge0 = ground_lane(right,side,cut0,a0,b0)
+    let edge1 = ground_lane(left,side,cut1,a1,b1)
+    let split = mix(edge0,edge1,t)
+    let p0 = map_at(lo,edge0)
+    let p1 = map_at(hi,edge1)
+    let p = lerp3(p0,p1,t)
+    if x<split {
+        let x0 = ground_lane(left,side,cut0,a0,b0)
+        let weight = bound((split-x)/std.f64.max(0.0000001,edge0-x0),0.0,1.0-t)
+        return plus(p,times(minus(map_at(lo,x0),p0),weight))
+    }
+    let x1 = ground_lane(right,side,cut1,a1,b1)
+    let weight = bound((x-split)/std.f64.max(0.0000001,x1-edge1),0.0,t)
+    plus(p,times(minus(map_at(hi,x1),p1),weight))
+}
+
+// Meadow, fern, thicket, reef and salt populations follow independent
+// noise streams. Deserts stay open. No plants break the salt horizon.
+priv const GARDEN_STANDS: [u64;17] = [20,23,22,22,19,19,7,7,20,19,18,21,7,22,0,7,0]
+priv const GARDEN_BEDS: [u64;17] = [8,7,6,6,6,8,0,0,6,6,5,8,3,3,0,0,0]
+priv const GARDEN_COPSES: [u64;17] = [4,5,5,3,5,4,0,4,5,3,4,5,3,0,0,0,0]
+priv const GARDEN_VIGOR: [f64;17] = [
+    1.16,1.38,1.07,0.92,1.06,1.23,1.01,1.64,1.14,0.94,1.08,1.26,0.63,1.52,0.0,1.08,0.0
+]
+
+priv fn garden_kind(id: i32, bed: i32, roll: f64) -> i32 {
+    // Beds 0 and 1 are the inner and outer stands, 2 is a low verge
+    // accent, 3 is an upland thicket behind the standing timber.
+    if bed==3 {
+        return match id {
+            0 => if roll<0.28 { 4 } else { 18 },
+            1 => if roll<0.41 { 4 } else { 23 },
+            2 => 8, 3 => if roll<0.43 { 5 } else { 7 },
+            4 => 9, 5 => 10, 7 => 14, 8 => 11,
+            9 => 6, 11 => if roll<0.45 { 23 } else { 18 },
+            12 => 7, _ => 18,
+        }
+    }
+    match id {
+        0 => if bed==1 && roll<0.25 { 18 } else if roll<0.18 { 20 }
+             else if roll<(if bed==1 { 0.36 } else { 0.29 }) { 3 } else { 4 },
+        1 => if bed==1 && roll<0.42 { 23 } else if roll<0.13 { 22 } else { 4 },
+        2 => if roll<0.30 { 20 } else if roll<0.81 { 5 } else { 7 },
+        3 => if roll<0.16 { 20 } else if roll<0.69 { 5 } else { 7 },
+        4 => if bed==2 && roll<0.38 { 20 } else if roll<0.59 { 7 } else { 9 },
+        5 => if bed==1 { 18 } else if roll<0.31 { 23 } else { 7 },
+        6 => if roll<0.35 { 19 } else { 15 },
+        7 => 14,
+        8 => if roll<0.19 { 20 } else if roll<0.78 { 4 } else { 11 },
+        9 => if roll<0.72 { 6 } else if roll<0.86 { 20 } else { 7 },
+        10 => if roll<0.37 { 4 } else if roll<0.67 { 5 } else { 18 },
+        11 => if roll<0.60 { 23 } else if roll<0.80 { 4 } else { 7 },
+        12 => 7,
+        13 => if roll<0.48 { 12 } else { 13 },
+        _ => if roll<0.24 { 19 } else { 15 },
+    }
+}
+
+priv fn garden_hue(id: i32, tile: i32, roll: f64) -> u32 {
+    if tile==20 { return 0xfff8ec }
+    if tile==7 {
+        if id==4 { return 0xff9a53 }
+        if id==9 || id==12 { return 0xaebaac }
+        if id==3 { return 0xc3cea4 }
+        return 0xb9d38c
+    }
+    match id {
+        0 => if tile==4 { 0xfcffd8 } else { 0xd4f4c4 },
+        1 => 0xb9f9cb, 2 => 0xf4fbd0, 3 => 0xd9e1d9,
+        4 => 0xffedc4, 5 => 0xb8e6ab, 8 => 0xd8ffc0,
+        9 => 0xffede9, 10 => 0x8bc4ff, 11 => 0xb3eba9,
+        13 => if tile==12 { 0xffffef } else if roll<0.42 { 0xbfffac } else { 0xffe491 },
+        _ => 0xfff9ea,
+    }
+}
+
+priv fn garden_plant(mut v: Vec<f32>, lines: [TrailLine], hole: GroundMouth,
+                     z: f64, side: f64, distance: f64, size: f64, id: i32,
+                     bed: i32, key: u32, detail: i32) {
+    let a: u64 = 0
+    let b = lines.len()-1
+    while b-a>1 {
+        let j = (a+b)/2
+        if lines[j].z<z { a=j } else { b=j }
+    }
+    let seed = key
+    let radius = distance
+    let t = bound((z-lines[a].z)/std.f64.max(0.0000001,lines[b].z-lines[a].z),0.0,1.0)
+    // Keep roots on the bank, or beyond the far edge of the stream.
+    // The coral garden has a continuous seabed with no land-water split.
+    if side>0.0 && id!=13 && mix(lines[a].water,lines[b].water,t)>0.08 {
+        let inner = mix(lines[a].a,lines[b].a,t)-0.36
+        let outer = mix(lines[a].b,lines[b].b,t)+0.40
+        if radius>inner && radius<outer {
+            if bed==0 || bed==2 {
+                if inner<5.55 { return }
+                radius = mix(5.47,inner,pick(mut seed,0.17,0.98))
+            } else {
+                radius = outer+pick(mut seed,0.12,2.1)
+            }
+        }
+    }
+    if side<0.0 && (id==5 || id==11) && radius>8.1 && radius<18.84 {
+        radius = if bed==3 { 19.15+pick(mut seed,0.0,4.0) } else { pick(mut seed,6.63,8.06) }
+    }
+    if radius<5.34 || radius>43.0 || side*ground_split(hole,z,side)>radius-0.64 { return }
+    let p = garden_pin(lines[a],lines[b],hole,z,side,radius)
+    let angle = random(mut seed)*TAU
+    let tile = garden_kind(id,bed,random(mut seed))
+    let hue = garden_hue(id,tile,random(mut seed))
+    let color = tint(hue,pick(mut seed,if bed==3 { 0.79 } else { 0.93 },1.08))
+    let aspect: f64 = if tile==14 { 0.74 } else if tile==19 { 0.84 }
+        else if tile==12 || tile==13 { 1.24 } else if tile==4 { 1.31 } else { 1.12 }
+    // Let the sword ferns build a broad shoulder above the smaller daisies.
+    // Leave the distant thickets and the silhouette behind the arch alone.
+    let fan = id==0 && (tile==4 || tile==3) && (bed==0 || bed==2)
+    let spread = if fan { 1.24 } else { 1.0 }
+    // Leave the entire riding envelope visible, including the radius of
+    // the ball on full lock. Reserve room for the lateral curl of a frond.
+    let width = std.f64.min(size*aspect*spread,1.27*(radius-5.06))
+    let height = std.f64.min(size*spread,width*(if tile==14 { 1.88 } else { 1.49 }))
+    let root = pt(p.x,p.y-0.022-height*0.047,p.z)
+    let fine = detail==2 && bed!=3
+    garden_spray(mut v,root,angle,width,height,width*0.18,tile,color,width*0.062,!fine)
+    garden_spray(mut v,root,angle+1.48,width*0.87,height*0.89,-width*0.14,
+        tile,tint(color,0.91),-width*0.074,!fine || bed==2)
+    if fine && bed==0 && key%3==0 {
+        garden_spray(mut v,root,angle-0.91,width*0.69,height*0.62,
+            -width*0.19,tile,color,width*0.028,true)
+    }
+}
+
+/// Place clustered stands rather than a continuous hedge. All decisions
+/// use cell-local seeds. LOD only changes folds and supplementary sprays.
+priv fn garden_grow(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
+    if detail<=0 { return }
+    let z0 = n.to_f64()*16.0
+    let id = map_biome(m,z0+8.0)
+    let i = id.to_u64()
+    let count = GARDEN_STANDS[i]
+    if count==0 { return }
+    let hole = ground_mouth(m,z0)
+    let rows = ground_rows(hole,z0,true)
+    let lines = Vec.with_capacity<TrailLine>(rows.len())
+    for z in rows { lines.push(map_line(m,z)) }
+    let key = habitat_spread(native_habitat_seed(m.seed,n,id)^0x431821b)
+    let phase = (key%16384).to_f64()*TAU/16384.0
+    let coast = id==9 || id==12
+    let reserved = map_reserved(m,z0+8.0)
+    for k in 0..count {
+        let rng = habitat_spread(key^salt(k.to_u32()+1,0x68d23a3))
+        let side: f64 = if coast || k%2==0 { -1.0 } else { 1.0 }
+        let slot = (k.to_f64()+0.94*random(mut rng))/count.to_f64()
+        let z = z0+0.38+15.2*bound(slot+0.058*(15.0*slot+phase+side*2.7).sin(),0.0,1.0)
+        let inner = k%5<3
+        let arid = 1.0-trail_habitat(z,side)
+        let gap = 0.17+1.54*arid*arid+0.21*(1.0+(z*0.51+1.84*side).cos())
+        let margin = if inner { gap+pick(mut rng,0.24,1.56) } else { pick(mut rng,2.5,10.15) }
+        // The large ferns sit just behind the low edge planting. A winding
+        // inner line leaves the fronds room to open without clipping a rider.
+        let toe = if id==0 { 5.98+0.19*(z*0.52+side*2.7).sin() } else { 5.52 }
+        let distance = std.f64.max(toe,verge(z,side)+margin)
+        let strength = 0.5+0.4*(z*0.18+phase+side*2.17).cos()
+        let factor = if inner { 0.86+0.27*smooth(0.18,1.4,gap) }
+                     else if reserved { 1.26 } else { 1.76 }
+        let size = pick(mut rng,0.78,1.43)*factor*(0.86+0.43*strength)*GARDEN_VIGOR[i]
+        garden_plant(mut v,lines,hole,z,side,distance,size,id,if inner { 0 } else { 1 },rng,detail)
+    }
+    // Smaller companion plants trace the irregular inner margin. Bias
+    // their heights toward the crest of each drift, not toward the path.
+    for k in 0..GARDEN_BEDS[i] {
+        let rng = habitat_spread(key^salt(k.to_u32()+1,0x7d36c102))
+        let side: f64 = if coast || k%2==0 { -1.0 } else { 1.0 }
+        let center = z0+pick(mut rng,1.45,14.55)
+        let radius = 5.41+0.92*(1.0-trail_habitat(center,side))+pick(mut rng,0.0,0.68)
+        let scale = pick(mut rng,0.53,0.88)*GARDEN_VIGOR[i]
+        for j in 0..4 {
+            let t = (j.to_f64()+random(mut rng)*0.63)/4.0
+            let rise = (3.14159265*t).sin()
+            let z = center+(t-0.5)*2.71
+            let d = radius+0.58*rise+pick(mut rng,-0.13,0.33)
+            let size = scale*(0.54+0.49*rise)
+            garden_plant(mut v,lines,hole,z,side,d,size,id,2,rng,detail)
+        }
+    }
+    // Soft masses below the canopy break up bare banks in a reverse
+    // view. Keep the centre of a landmark clearing open at both tiers.
+    for k in 0..GARDEN_COPSES[i] {
+        let rng = habitat_spread(key^salt(k.to_u32()+1,0x9a27da69))
+        let side: f64 = if coast || k%2==0 { -1.0 } else { 1.0 }
+        let center = z0+pick(mut rng,2.5,13.5)
+        let radius = pick(mut rng,if reserved { 18.0 } else { 10.74 },32.0)
+        let ceiling = if id==3 || coast { 1.57 } else if id==2 { 2.4 } else { 3.63 }
+        let size = ceiling*pick(mut rng,0.62,1.13)
+        for j in 0..3 {
+            let a = phase+j.to_f64()*2.39996323+pick(mut rng,-0.43,0.43)
+            let r = j.to_f64()*1.14
+            let h = size*pick(mut rng,0.49,1.04)
+            garden_plant(mut v,lines,hole,center+r*a.sin(),side,radius+r*a.cos(),h,id,3,rng,detail)
+        }
+    }
+}
+
+test "garden atlas and planted cells stay within the original landscape bands" {
+    let v = Vec.with_capacity<f32>(800*36)
+    for k in 0..24 {
+        let i = k*6
+        assert GARDEN_FRAME[i]<GARDEN_FRAME[i+4] && GARDEN_FRAME[i+4]<GARDEN_FRAME[i+2]
+        assert GARDEN_FRAME[i+1]<GARDEN_FRAME[i+5] && GARDEN_FRAME[i+5]<GARDEN_FRAME[i+3]
+        assert GARDEN_FRAME[i+2]<1280 && GARDEN_FRAME[i+3]<1920
+        v.clear()
+        garden_spray(mut v,pt(1.0,2.0,3.0),0.73,2.2,1.3,-0.25,k.to_i32(),0xf2f9e9,0.12,false)
+        assert v.len()==8*36
+    }
+    let epochs: [f64;19] = [0.0;19]
+    epochs[1] = 17.0
+    for i in 0..17 { epochs[i+2] = i.to_f64() }
+    let m = make_map(137,0,3,false,0.0,0.0,epochs)
+    for i in 0..17 {
+        let cell = (i*84+4).to_i32()
+        v.clear()
+        garden_grow(mut v,m,cell,1)
+        let mid_size = v.len()
+        v.clear()
+        garden_grow(mut v,m,cell,2)
+        assert v.len()%36==0 && v.len()<=800*36 && v.len()>=mid_size
+        if i==14 || i==16 { assert v.is_empty() } else { assert mid_size>0 }
+        for j in 0..v.len()/12 {
+            let at = j*12
+            assert v[at]>0.0 && v[at]<1.0 && v[at+1]>0.0 && v[at+1]<1.0
+            assert v[at+5]==1.0
+            assert v[at+9].to_f64().is_finite() && v[at+10].to_f64().is_finite() && v[at+11].to_f64().is_finite()
+        }
+    }
+}

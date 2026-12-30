@@ -1,0 +1,290 @@
+/// The wheel track and its loose material are visual only. Keep the last
+/// twelve metres of tread and recycle a separate small pool for impacts.
+namespace underbough
+
+// Original surface pigments and scatter multipliers in riding order.
+priv const TRACE_INK: [u32;17] = [
+    0x601f16,0x487039,0xa28644,0x938c79,0xd9773e,0x60503b,0xc6713e,0xb3d5eb,
+    0x7a983d,0xb4beb5,0xb884d6,0x654936,0x555552,0x329795,0xdc9958,0xb45533,0xdfdbc2
+]
+priv const TRACE_RATE: [f64;17] = [
+    0.54,0.67,0.87,0.41,1.0,0.85,0.60,0.69,0.81,0.80,0.72,0.79,0.92,1.18,0.70,0.61,0.74
+]
+priv const TRACE_STEP: f64 = 0.8
+
+@derive(Copy)
+priv struct TraceRow {
+    z: f64
+    link: bool
+    points: [Point;5]
+    ink: u32
+    rim: u32
+    opacity: f64
+}
+
+@derive(Copy)
+priv struct TraceBit {
+    origin: Point
+    end: Point
+    kind: i32
+    color: u32
+    born: f64
+    life: f64
+    lift: f64
+    angle: f64
+    size: f64
+}
+
+priv struct SurfaceTraces {
+    marks: [TraceRow;16]
+    bits: [TraceBit;20]
+    vertices: Vec<f32>
+    active: bool = false
+    seed: u32 = 0
+    depth: u32 = 0
+    random_state: u32 = 0
+    head: u64 = 0
+    count: u64 = 0
+    cursor: u64 = 0
+    used: u64 = 0
+    previous_z: f64 = 0.0
+    previous_x: f64 = 0.0
+    linked: bool = false
+    debt: f64 = 0.0
+    spray: f64 = 0.0
+    damp: f64 = 0.0
+    rain: f64 = 0.0
+}
+
+priv fn traces_new() -> SurfaceTraces {
+    let p = pt(0.0,0.0,0.0)
+    let mark = TraceRow { z: 0.0, link: false, points: [p;5], ink: 0, rim: 0, opacity: 0.0 }
+    let bit = TraceBit { origin: p, end: p, kind: 0, color: 0, born: 0.0, life: 1.0,
+                         lift: 0.0, angle: 0.0, size: 0.0 }
+    SurfaceTraces { marks: [mark;16], bits: [bit;20],
+        vertices: Vec.with_capacity((15*24+20*12)*12) }
+}
+
+priv fn trace_clear(mut t: SurfaceTraces) {
+    t.active = false
+    t.linked = false
+    t.head = 0
+    t.count = 0
+    t.cursor = 0
+    t.used = 0
+    t.debt = 0.0
+    t.spray = 0.0
+    t.damp = 0.0
+    t.rain = 0.0
+    t.vertices.clear()
+}
+
+// Skip the whole cut-out apron. No strip may join across a hole or jump.
+priv fn trace_solid(r: Ride, z: f64, x: f64) -> bool {
+    for p in r.rows {
+        if p.kind == MOUTH && (p.z-z).abs() < p.length+1.0 && (p.x-x).abs() < p.radius+0.65 {
+            return false
+        }
+    }
+    true
+}
+
+// Interpolate the actual tread vertices on a near terrain row. Sampling
+// the smooth height function alone cuts through the mesh on steep banks.
+priv fn trace_foot(line: TrailLine, x: f64) -> Point {
+    let i: u64 = 1
+    while i < GROUND_TREAD && x.abs() > GROUND_INNER[i] { i += 1 }
+    let a = GROUND_INNER[i-1]
+    let b = GROUND_INNER[i]
+    let side = if x < 0.0 { -1.0 } else { 1.0 }
+    lerp3(map_at(line,side*a),map_at(line,side*b),(x.abs()-a)/(b-a))
+}
+
+priv fn trace_stamp(mut t: SurfaceTraces, r: Ride, z: f64, x: f64) {
+    if !trace_solid(r,z,x) { t.linked = false; return }
+    let line = map_line(r.map,z)
+    let id = line.id.to_u64()
+    let soft = id == 5 || id == 6 || id == 7 || id == 11 || id >= 14
+    let grain = 1.0+0.088*(z*3.1).sin()+0.052*(z*11.64).sin()
+    let width = (if soft { 0.25 } else { 0.226 })*grain
+    let center = trace_foot(line,x)
+    let left = trace_foot(line,x-width)
+    let right = trace_foot(line,x+width)
+    let ink = blend_rgb(TRACE_INK[id],0x384c54,0.31*t.damp)
+    let rim = tint(GROUND_TONES[5*id],1.26)
+    let press = if soft { 0.43 } else if id == 2 || id == 4 { 0.23 } else { 0.17 }
+    t.marks[t.head] = TraceRow { z, link: t.linked, ink, rim,
+        points: [left,lerp3(center,left,0.76),center,lerp3(center,right,0.76),right],
+        opacity: (press+0.10*t.damp)*grain }
+    t.head = (t.head+1)%16
+    if t.count < 16 { t.count += 1 }
+    t.linked = true
+}
+
+// Each chip follows one short arc between two sampled points. This keeps
+// uphill and downhill splashes close to the tread without per-frame probes.
+priv fn trace_lift(mut t: SurfaceTraces, r: Ride, id: u64, wet: bool, burst: bool, side: f64) {
+    let z = r.rider[Z]
+    let x = r.rider[X]
+    let leaf = id == 1 || id == 2 || id == 4 || id == 10
+    let needle = id == 0 || id == 8
+    let kind = if id == 13 { 0 } else if wet { 3 } else if needle { 2 } else if leaf { 1 } else { 0 }
+    let life = pick(mut t.random_state,0.25,0.40)*(if kind == 1 { 1.41 } else { 1.0 })
+    let speed = r.rider[SPEED]
+    let ahead = speed*life*pick(mut t.random_state,0.19,0.39)
+    let dx = side*life*pick(mut t.random_state,0.95,2.4)*(if burst { 1.38 } else { 1.0 })
+    let origin = map_point(r.map,z,x+side*0.19)
+    let end = map_point(r.map,z+ahead,x+side*0.19+dx)
+    let lift = life*life*(if burst { 2.45 } else { 1.48 })
+    let angle = pick(mut t.random_state,0.0,TAU)
+    let base = if kind == 3 { 0.043 } else if kind == 0 { 0.129 } else { 0.090 }
+    let size = base*pick(mut t.random_state,0.66,1.17)
+    let color = if kind == 3 { 0x9accd7 } else if id == 0 { 0xb57538 }
+        else if id == 7 { 0xd4e7ef } else { TRACE_INK[id] }
+    t.bits[t.cursor] = TraceBit { origin, end, kind, color, born: r.action_time,
+        life, lift, angle, size }
+    t.cursor = (t.cursor+1)%20
+    if t.used < 20 { t.used += 1 }
+}
+
+priv fn trace_enabled(r: Ride, u: Menu) -> bool {
+    u.page == 1 && !u.reduced && !r.falling && r.kind != HOME_RIDE && r.kind != SCOUT_RIDE
+}
+
+priv fn traces_tick(mut t: SurfaceTraces, r: Ride, u: Menu, dt: f64) {
+    if !trace_enabled(r,u) { if t.active { trace_clear(mut t) }; return }
+    let z = r.rider[Z]
+    let x = r.rider[X]
+    if !t.active || r.map.seed != t.seed || r.map.depth != t.depth ||
+        z < t.previous_z || z-t.previous_z > 5.0 {
+        trace_clear(mut t)
+        t.active = true
+        t.seed = r.map.seed
+        t.depth = r.map.depth
+        t.random_state = r.map.seed^0xb3ac33d9
+        t.previous_z = z
+        t.previous_x = x
+    }
+    let elapsed = bound(dt,0.0,0.12)
+    let id = map_biome(r.map,z).to_u64()
+    let contact = !airborne(r.rider)
+    t.spray = if r.signal_id == PUDDLE { 1.0 } else { std.f64.max(0.0,t.spray-elapsed) }
+    let water = r.map.recipe[row(id.to_u32())+WATER]*(0.39+0.61*t.rain)+0.25*t.rain+t.spray
+    t.damp = bound(t.damp+elapsed*((if contact { water*1.14 } else { 0.0 })-0.125),0.0,1.0)
+    let solid = trace_solid(r,z,x)
+    if contact && solid {
+        let next = ((t.previous_z/TRACE_STEP).floor()+1.0)*TRACE_STEP
+        while next <= z && z > t.previous_z {
+            let across = mix(t.previous_x,x,(next-t.previous_z)/(z-t.previous_z))
+            trace_stamp(mut t,r,next,across)
+            next += TRACE_STEP
+        }
+        t.debt += elapsed*14.0*(0.25+0.94*r.rider[SPEED]/TOP_SPEED)*TRACE_RATE[id]
+    } else {
+        t.linked = false
+        t.debt = 0.0
+    }
+    t.previous_z = z
+    t.previous_x = x
+    if !solid { return }
+    let wet = water > 0.49 || t.rain > 0.62 || id == 9 || id == 12 || id == 16
+    let burst: u64 = if r.signal_id == PUDDLE { 8 } else if r.signal_id == LEAF { 6 }
+        else if r.signal_id == BRANCH || r.signal_id == 5 { 4 } else { 0 }
+    let scatter = t.debt.to_u64()
+    t.debt -= scatter.to_f64()
+    for i in 0..(burst+scatter) {
+        let side = if i < burst { if i%2 == 0 { -1.0 } else { 1.0 } } else { flip(mut t.random_state) }
+        trace_lift(mut t,r,id,wet,i<burst,side)
+    }
+}
+
+priv fn trace_edge(mut v: Vec<f32>, a: TraceRow, j: u64, fade: f64) {
+    let alpha = if j == 0 || j == 4 { 0.0 } else if j == 2 { 1.0 } else { 0.35 }
+    air_v(mut v,a.points[j],if j == 2 { a.ink } else { a.rim },alpha*a.opacity*fade)
+}
+
+priv fn trace_scatter(mut v: Vec<f32>, bit: TraceBit, clock: f64) {
+    let f = (clock-bit.born)/bit.life
+    if f < 0.0 || f >= 1.0 { return }
+    let height = 4.0*f*(1.0-f)
+    let center = plus(lerp3(bit.origin,bit.end,f),pt(0.0,bit.lift*height,0.0))
+    let alpha = 1.0-smooth(0.50,0.99,f)
+    let size = bit.size*smooth(0.0,0.22,height)
+    if bit.kind == 1 || bit.kind == 2 {
+        let turn = bit.angle+f*4.3
+        let long = pt(size*turn.cos(),size*0.46*(turn*2.0).sin(),size*turn.sin())
+        let width = size*(if bit.kind == 2 { 0.15 } else { 0.52 })
+        let side = pt(-width*turn.sin(),width*0.67,width*turn.cos())
+        let a = minus(center,long)
+        let b = plus(center,long)
+        air_tri(mut v,a,b,plus(center,side),tint(bit.color,1.28),alpha*0.87)
+        air_tri(mut v,b,a,minus(center,side),bit.color,alpha*0.90)
+        return
+    }
+    // Soft edges for powder and silt, small glints for actual spray.
+    let drop = bit.kind == 3
+    let opacity = alpha*(if drop { 0.77 } else { 0.34 })
+    let out = pt(size,0.0,0.0)
+    let rise_by = pt(0.0,size*(if drop { 1.23 } else { 0.71 }),0.0)
+    let rim: [Point;4] = [plus(center,rise_by),plus(center,out),minus(center,rise_by),minus(center,out)]
+    for i in 0..4 {
+        air_v(mut v,center,bit.color,opacity)
+        air_v(mut v,rim[i],bit.color,if drop && i == 0 { opacity } else { 0.0 })
+        air_v(mut v,rim[(i+1)%4],bit.color,if drop && i == 3 { opacity } else { 0.0 })
+    }
+}
+
+priv fn trace_mesh(mut t: SurfaceTraces, z: f64, clock: f64) {
+    t.vertices.clear()
+    for i in 1..t.count {
+        let a = t.marks[(t.head+31-t.count+i)%16]
+        let b = t.marks[(t.head+32-t.count+i)%16]
+        if !b.link || z-b.z > 12.0 { continue }
+        let lo = 1.0-smooth(8.76,12.0,z-a.z)
+        let hi = 1.0-smooth(8.76,12.0,z-b.z)
+        for j in 0..4 {
+            trace_edge(mut t.vertices,a,j,lo)
+            trace_edge(mut t.vertices,b,j,hi)
+            trace_edge(mut t.vertices,a,j+1,lo)
+            trace_edge(mut t.vertices,a,j+1,lo)
+            trace_edge(mut t.vertices,b,j,hi)
+            trace_edge(mut t.vertices,b,j+1,hi)
+        }
+    }
+    for i in 0..t.used { trace_scatter(mut t.vertices,t.bits[i],clock) }
+}
+
+priv fn traces_draw(mut t: SurfaceTraces, r: Ride, u: Menu, sky: SkyLight) needs { GLDevice } {
+    if !t.active || !trace_enabled(r,u) { return }
+    t.rain = sky.wet
+    trace_mesh(mut t,r.rider[Z],r.action_time)
+    // One lit, depth-tested alpha batch. Polygon offset keeps the pressed
+    // pigment flush without adding geometry to the shadow pass.
+    if !t.vertices.is_empty() { gl_draw(t.vertices,0,34) }
+}
+
+test "surface traces end at jumps and clear in Freecam" {
+    let t = traces_new()
+    let u = menu_empty()
+    u.page = 1
+    let r = ride_new(profile_new(),137,TRIAL_RIDE,3,0,u)
+    traces_tick(mut t,r,u,0.01)
+    r.rider[Z] = 2.0
+    r.signal_id = PUDDLE
+    traces_tick(mut t,r,u,0.05)
+    assert t.count == 2 && t.used >= 8 && t.damp > 0.0
+    trace_mesh(mut t,2.0,0.1)
+    assert t.vertices.len() > 24*12 && t.vertices.len()%36 == 0
+    r.signal_id = 0
+    r.rider[Z] = 3.0
+    r.rider[HOP] = 0.42
+    traces_tick(mut t,r,u,0.05)
+    assert t.count == 2 && !t.linked
+    r.rider[HOP] = 0.0
+    r.rider[Z] = 3.6
+    traces_tick(mut t,r,u,0.05)
+    assert t.count == 3 && !t.marks[2].link
+    u.page = 4
+    traces_tick(mut t,r,u,0.01)
+    assert !t.active && t.count == 0 && t.used == 0 && t.vertices.is_empty()
+}

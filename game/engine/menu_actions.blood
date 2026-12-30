@@ -42,6 +42,9 @@ priv fn ui_set_cursor(mut u: Menu, id: i32) {
 }
 
 priv fn ui_enter(mut u: Menu, page: i32) {
+    if page == 7 { studio_start(mut u) }
+    // A staged sky lasts only for this Freecam visit.
+    u.sky_show = false
     u.page = page
     u.previous = page
     u.panel = 0
@@ -115,11 +118,23 @@ priv fn ui_back(mut u: Menu) -> i32 {
         ui_set_cursor(mut u,if u.panel == 4 { 25 } else { 8 })
         return 0
     }
-    if u.page == 7 && u.panel != 0 {
-        let field = u.panel
-        u.panel = 0
-        ui_set_cursor(mut u,field)
-        return 17
+    if u.page == 7 {
+        u.studio.drag = 0
+        if u.panel != 0 {
+            let field = u.panel
+            let previous = u.studio.pigment
+            studio_put(mut u,previous)
+            u.panel = 0
+            ui_set_cursor(mut u,field)
+            return 17
+        }
+        let equipped = u.studio.equipped
+        studio_put(mut u,equipped)
+        let target = u.back
+        ui_enter(mut u,target)
+        u.back = 0
+        u.cursor = 22
+        return 18
     }
     if u.page == 3 && u.panel != 0 {
         u.panel = 0
@@ -144,7 +159,13 @@ priv fn ui_back(mut u: Menu) -> i32 {
 
 priv fn ui_change_color(mut u: Menu, id: i32, direction: i32, click_x: f64, width: f64) -> i32 {
     let color = if u.panel == 43 { u.body } else { u.band }
-    if id == 50 { return ui_back(mut u) }
+    if id == 50 {
+        let field = u.panel
+        u.panel = 0
+        u.studio.drag = 0
+        ui_set_cursor(mut u,field)
+        return 17
+    }
     if id == 49 {
         let i = if click_x >= 0.0 { bound(12.0*click_x/width,0.0,11.0).to_i32() } else {
             ui_cycle(std.num.max(0,ui_sample(color)),direction,12)
@@ -162,7 +183,7 @@ priv fn ui_change_color(mut u: Menu, id: i32, direction: i32, click_x: f64, widt
         color = (color & (0xffffff ^ mask)) | (channel << shift)
     }
     if u.panel == 43 { u.body = color } else { u.band = color }
-    u.custom = true
+    studio_identify(mut u)
     17
 }
 
@@ -173,6 +194,7 @@ priv fn ui_edit(mut u: Menu, id: i32, direction: i32, click_x: f64, width: f64) 
         return 17
     }
     if id == 45 {
+        u.finish = 0
         u.custom = false
         return 19
     }
@@ -181,6 +203,9 @@ priv fn ui_edit(mut u: Menu, id: i32, direction: i32, click_x: f64, width: f64) 
     if id == 42 { u.coating = ui_cycle(u.coating,direction,3) }
     if id == 43 || id == 44 {
         if click_x >= 0.0 || direction == 0 {
+            let pigment = studio_take(u)
+            u.studio.pigment = pigment
+            u.studio.drag = 0
             u.panel = id
             ui_set_cursor(mut u,46)
             return 0
@@ -189,13 +214,30 @@ priv fn ui_edit(mut u: Menu, id: i32, direction: i32, click_x: f64, width: f64) 
         let fresh = ui_color(ui_cycle(std.num.max(0,ui_sample(col)),direction,12))
         if id == 43 { u.body = fresh } else { u.band = fresh }
     }
-    u.custom = true
+    studio_identify(mut u)
     17
 }
 
 priv fn ui_activate(mut u: Menu,id: i32,delta: i32,click_x: f64,width: f64) -> i32 {
     let direction = if delta != 0 { delta } else if click_x >= 0.0 && click_x < width*0.47 { -1 } else { 1 }
     if id == 0 { return 0 }
+    if u.page == 7 {
+        if id == 25 {
+            let target = u.back
+            ui_enter(mut u,target)
+            u.back = 0
+            u.cursor = 22
+            return 17
+        }
+        if id == 143 { return ui_back(mut u) }
+        if id == 140 && u.pattern != 5 {
+            let previous = u.body
+            u.body = u.band
+            u.band = previous
+            studio_identify(mut u)
+            return 17
+        }
+    }
     if id >= 100 && id <= 116 {
         let selected = id-100
         if u.biome != selected && click_x >= 0.0 {
@@ -243,6 +285,11 @@ priv fn ui_activate(mut u: Menu,id: i32,delta: i32,click_x: f64,width: f64) -> i
     if id == 32 || id == 33 { u.age = 0.0 }
     if id == 32 { u.freeze = !u.freeze }
     if id == 33 { u.solar = (u.solar+258.0+direction.to_f64()*21.5)%258.0 }
+    if id == 36 && u.page == 4 {
+        u.sky_show = !u.sky_show
+        u.age = 0.0
+        return 0
+    }
     if id == 34 || id == 54 {
         u.panel = if u.panel != 0 { 0 } else if id == 54 { 2 } else { 1 }
         return 0
@@ -288,6 +335,7 @@ pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
     if u.page == 4 {
         if key == 70 { return ui_activate(mut u,32,1,-1.0,0.0) }
         if key == 84 { return ui_activate(mut u,33,1,-1.0,0.0) }
+        if key == 13 { return ui_activate(mut u,36,1,-1.0,0.0) }
     }
     if u.page == 9 && u.panel == 3 {
         let digit = ui_lan_key(key)
@@ -307,6 +355,10 @@ pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
     u.mouse_y = my
     let x = mx/r.scale
     let y = my/r.scale
+    if u.page == 7 {
+        let action = studio_input(mut u,r,rows,x,y,click,key,dt)
+        if action >= 0 { return action }
+    }
     let hover = ui_hot(rows,x,y)
     u.hover = hover
     if u.page == 4 && (click || (moved && ui_flight_slot(r,x,y) != 0)) { u.age = 0.0 }
@@ -314,7 +366,12 @@ pub fn menu_action(mut u: Menu, w: i32, h: i32, mx: f64, my: f64, click: bool,
     if click {
         for k in 0..rows.len() {
             let q = rows[k]
-            if q.id == hover && q.enabled { return ui_activate(mut u,q.id,0,x-q.x,q.w) }
+            if q.id == hover && q.enabled {
+                if u.page == 7 && (q.id == 41 || q.id == 42 || q.id == 49) {
+                    return studio_pick(mut u,q,x,y)
+                }
+                return ui_activate(mut u,q.id,0,x-q.x,q.w)
+            }
         }
         return 0
     }

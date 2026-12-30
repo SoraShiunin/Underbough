@@ -9,17 +9,26 @@ layout(location=3) in vec2 uv;
 uniform mat4 projection, modelview;
 uniform mat3 normalMatrix;
 uniform vec4 state;
-uniform vec4 mapping, aerial;
+uniform vec4 mapping, aerial, current;
 out vec2 texcoord;
 out vec4 primary;
 out vec3 eyePoint;
 out vec3 nEye;
 out float reliefMask;
 void main() {
-    vec4 eye = modelview * vec4(position,1.);
+    vec3 local = position;
+    if (mapping.w < 0.) {
+        // Fixed roots, yielding leaf tips. World coordinates preserve the
+        // breeze when the view changes or a neighboring cell becomes active.
+        float phase = dot(position.xz,vec2(.63,.39));
+        float bend = sin(current.x*2.+phase)+.39*sin(current.x*5.-phase*1.57);
+        local.xz += color.a*current.y*bend*vec2(.047,.024);
+    }
+    vec4 eye = modelview * vec4(local,1.);
     gl_Position = projection * eye;
     eyePoint = eye.xyz;
     primary = color;
+    if (mapping.w < 0.) primary.a = 1.;
     nEye = state.x > 0. ? normalMatrix * normal : vec3(0.,0.,1.);
     // The host can mark fully mapped patches with a whole-tile offset.
     // Decode at vertices so derivatives never cross an atlas boundary.
@@ -28,10 +37,46 @@ void main() {
     if (mapping.z < 0.) texcoord += vec2(1.,-2.)*aerial.w;
 }`;
 
+// The depth program reuses the visible vertex layout and the very same
+// root-weighted bending function, including when scenery is frozen.
+const DEPTH_VERTEX = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 position;
+layout(location=1) in vec4 color;
+layout(location=3) in vec2 uv;
+uniform vec4 axes[3];
+uniform vec3 origin;
+uniform vec2 breeze;
+uniform highp int mode;
+out vec2 st;
+void main() {
+    vec3 local = position;
+    if (mode == 2) {
+        float phase = dot(position.xz,vec2(.63,.39));
+        float bend = sin(breeze.x*2.+phase)+.39*sin(breeze.x*5.-phase*1.57);
+        local.xz += color.a*breeze.y*bend*vec2(.047,.024);
+    }
+    vec4 delta = vec4(local-origin,1.);
+    gl_Position = vec4(dot(axes[0],delta),dot(axes[1],delta),dot(axes[2],delta),1.);
+    st = uv;
+}`;
+
+const DEPTH_FRAGMENT = `#version 300 es
+precision highp float;
+uniform highp sampler2D image;
+uniform highp int mode;
+in vec2 st;
+void main() {
+    if (mode != 0 && texture(image,st).a < .36) discard;
+}`;
+
 const FRAGMENT = `#version 300 es
 precision highp float;
 uniform highp sampler2D image, environment, slopes, irradiance;
-uniform vec4 beam, tilt, aerial;
+uniform vec4 beam, tilt, aerial, current, weather;
+uniform highp sampler2DShadow sunDepth;
+uniform vec4 lightRows[6], contact;
+uniform float remoteBias;
 uniform vec3 ambient, dir0, dir1, diffuse0, diffuse1, specular0, specular1;
 uniform vec4 material; // RGB specular reflectance and shininess
 uniform vec4 state;    // lighting, texture, alpha threshold (-1 off), fog density
@@ -66,22 +111,93 @@ vec3 relief(vec3 n, float scale) {
     return unit(n - slope * fade * inversesqrt(1. + 4.*dot(slope,slope)));
 }
 
+// Compare with one of two adjoining light windows. PCF is performed by
+// the depth sampler. The closest window filters two extra subtexel taps.
+float occluder(vec3 p, float slope, bool nearField, out float weight) {
+    vec4 world = vec4(p,1.);
+    int j = nearField ? 0 : 3;
+    vec3 q = vec3(dot(lightRows[j],world),dot(lightRows[j+1],world),dot(lightRows[j+2],world));
+    float edge = max(max(abs(q.x),abs(q.y)),abs(q.z));
+    weight = 1.-smoothstep(.76,.985,edge);
+    if (edge >= .985) return 1.;
+    float bias = nearField ? contact.w : remoteBias;
+    float depth = .5+.5*q.z-.000047-bias*(.25+1.6*slope);
+    vec3 uvw = vec3(q.xy*vec2(.25,.5)+vec2(nearField ? .25 : .75,.5),depth);
+    if (!nearField) return texture(sunDepth,uvw);
+    vec2 d = contact.x*vec2(.5,1.);
+    vec3 a = vec3(d*vec2(.41,.19),0.);
+    vec3 b = vec3(d*vec2(-.37,.31),0.);
+    vec3 c = vec3(d*vec2(-.04,-.50),0.);
+    return (texture(sunDepth,uvw+a)+texture(sunDepth,uvw+b)+texture(sunDepth,uvw+c))/3.;
+}
+
+float sunVisibility(float slope) {
+    vec3 offset = eyePoint * camera;
+    float distanceFade = 1.-smoothstep(contact.z-22.,contact.z,length(offset));
+    if (distanceFade <= 0.) return 1.;
+    float close = 1., distant = 1., focus = 0., edge = 0.;
+    if (dot(offset,offset) < 12100.) close = occluder(offset,slope,true,focus);
+    if (focus < 1.) {
+        float farLight = occluder(offset,slope,false,edge);
+        distant = mix(1.,farLight,edge);
+    }
+    return mix(1.,mix(distant,close,focus),contact.y*distanceFade);
+}
+
 // The same low-frequency field projects on scenery and moving meshes.
 // Keep the field in scene coordinates, including when the view rolls.
-vec3 lightFilter() {
+vec3 lightFilter(out float haze) {
+    haze = 0.;
     vec3 local = eyePoint * camera;
-    vec2 p = beam.xy + beam.z*(local.xz + local.y*tilt.xy);
-    vec3 light = texture(irradiance, p).rgb;
+    vec2 span = beam.z*(local.xz + local.y*tilt.xy);
+    vec2 p = beam.xy + span;
+    vec4 light = texture(irradiance, p);
     float depth = 1. - smoothstep(25.,116.,-eyePoint.z);
     if (beam.w < 0.) {
         vec2 q = vec2(-p.y,p.x) - tilt.zw;
         float glint = texture(irradiance,q).g;
         float ridge = .23*max(glint,light.g)+.77*glint*light.g;
-        return vec3(.87,.94,.96)+vec3(.44,.82,.78)*ridge*(-beam.w)*depth;
+        return vec3(.82,.90,.96)+vec3(.55,1.10,1.04)*ridge*(-beam.w)*depth;
     }
     float coverage = beam.w * depth;
-    float spot = smoothstep(.20,.87,light.r+light.b*.16);
-    return mix(vec3(1.),mix(vec3(.44,.54,.67),vec3(1.43,1.32,1.12),spot),coverage);
+    float gap = .72*light.r + .11*light.b + .17*light.a;
+    float spot = smoothstep(.20,.73,gap);
+    // Gather the same projected gaps along the visible part of the ray.
+    // Wide mips soften the light in the air but keep the leaf edges on
+    // the trail. The integral ends at the fragment, never over the rider.
+    if (current.z > 0.) {
+        float reach = max(1.,length(local));
+        vec2 stepUV = span*min(1.,29./reach);
+        float through = .49*textureLod(irradiance,beam.xy+.36*stepUV,2.75).r
+                      + .51*textureLod(irradiance,beam.xy+.82*stepUV,2.45).r;
+        float forward = max(0.,dot(eyePoint/reach,dir0));
+        haze = current.z*smoothstep(6.,43.,reach)*(.068 + .232*through)*(.64+.92*forward*forward);
+    }
+    vec3 sun = vec3(1.43,1.32,1.12)+current.z*vec3(.15,.077,-.12);
+    vec3 shade = vec3(.41,.51,.64)-current.z*vec3(.16,.18,.16);
+    return mix(vec3(1.),mix(shade,sun,spot),coverage);
+}
+
+// Reflect the mountain strip and sky already bound for the ceramic.
+// A shallow film is almost flat even where salt rims stand proud.
+vec3 film(vec3 base, vec3 n, vec3 v, float wet, bool brine) {
+    vec3 surfaceN = n * camera;
+    vec3 plane = unit(mix(surfaceN,vec3(0.,1.,.165),brine ? .955 : .66));
+    vec3 ray = reflect(-v * camera,plane);
+    vec3 sky = mix(fogColor,weather.rgb,smoothstep(.04,.77,ray.y));
+    if (brine && probe.w >= 0.) {
+        float az = atan(ray.x,ray.z);
+        vec2 st = vec2(fract(.888+(az+.048*sin(5.*az))*.47746483),
+                       clamp((.228-.105*cos(az)-ray.y)/(.357+.073*cos(az)),0.,1.));
+        vec4 mountains = textureLod(environment,vec2(st.x,probe.w+.31*st.y),1.85);
+        float edge = smoothstep(0.,.062,st.y)*(1.-smoothstep(.76,1.,st.y));
+        vec3 tint = mix(vec3(.23,.29,.45),vec3(.99,.97,1.),current.w);
+        sky = mix(sky,mountains.rgb*tint,mountains.a*edge*.73);
+        sky *= vec3(.82,.93,1.04);
+    }
+    float fresnel = pow(1.-clamp(dot(v*camera,plane),0.,1.),5.);
+    float sun = pow(max(0.,dot(ray,dir0*camera)),154.)*current.w;
+    return mix(base,sky,wet*(.21+.62*fresnel)) + specular0*(.47*sun*wet);
 }
 
 vec3 coated(vec3 base, vec3 n, vec3 v, float up, float ndv, float a, vec3 halfway) {
@@ -102,6 +218,14 @@ vec3 coated(vec3 base, vec3 n, vec3 v, float up, float ndv, float a, vec3 halfwa
     // Diffuse sky fill and warm reflected ground light remain under the coat.
     base *= .93 + .22*smoothstep(-.88,.8,up);
     base += (probe.rgb*(.17-.10*up) + sky*.095)*base;
+    // The enamel picks up broken reflections of the canopy above the
+    // horizon. The ceramic body should still read as cream in direct sun.
+    if (current.z > 0.) {
+        float opening = textureLod(irradiance,ray.xz*.78+ray.y*.09,1.65).r;
+        env *= mix(vec3(1.),mix(vec3(.24,.27,.12),vec3(1.14,1.04,.78),opening),
+                   current.z*smoothstep(-.13,.37,ray.y));
+        base *= 1.-current.z*(.14+.09*max(0.,-up));
+    }
     vec3 reflected = env * (.16 + .53*fresnel) * material.r;
     return base + reflected + material.rgb*(spec*specular0 + .35*rim*specular1);
 }
@@ -109,6 +233,7 @@ vec3 coated(vec3 base, vec3 n, vec3 v, float up, float ndv, float a, vec3 halfwa
 void main() {
     vec4 texel = vec4(1.);
     if (state.y > 0.) texel = texture(image,texcoord);
+    if (mapping.w < 0.) texel.rgb /= max(texel.a,.04);
     vec4 pixel = primary * texel;
     if (state.x > 0.) {
         vec3 n = unit(nEye);
@@ -145,7 +270,30 @@ void main() {
             key += mapping.z*back*diffuse0*vec3(1.15,1.,.62);
         }
         vec3 direct = vec3(1.);
-        if (beam.w != 0.) direct = lightFilter();
+        float haze = 0.;
+        if (beam.w != 0.) direct = lightFilter(haze);
+        if (contact.y > 0.) {
+            float visibility = sunVisibility(1.-abs(dot(n,dir0)));
+            direct *= visibility;
+            fill *= mix(vec3(.85,.89,.98),vec3(1.),visibility);
+        }
+        if (current.z > 0.) {
+            // Skylight stays cool in the shade. Sapwood and leaf tissue
+            // shift toward red gold and citron in transmitted sunlight.
+            fill *= mix(vec3(1.),vec3(.97,.92,.84),current.z);
+            if (mapping.z > 0.) {
+                float green = smoothstep(.01,.18,primary.g*albedo.g-primary.r*albedo.r);
+                vec3 tint = mix(vec3(1.11,.90,.77),vec3(1.19,1.18,.79),green);
+                albedo *= mix(vec3(1.),tint,current.z);
+                key += current.z*green*vec3(.10,.12,.02);
+            }
+        }
+        // In blue water the red pigment on the closest fans catches
+        // narrow shafts. Only near, translucent foliage gets this fill.
+        if (beam.w < 0. && mapping.z > 0.) {
+            float scatter = current.w*(1.-smoothstep(8.,42.,-eyePoint.z));
+            fill += scatter*vec3(.24,.23,.17)*(.64+.36*direct.g);
+        }
         pixel.rgb = primary.rgb*max(albedo,vec3(.05))*(fill+1.10*direct*key);
         vec3 halfVector = unit(v+dir0);
         if (surface.w > 0.) {
@@ -158,12 +306,21 @@ void main() {
             vec3 skylight = mix(fogColor,vec3(.62,.85,.98),.47)*(ambient+diffuse0);
             pixel.rgb = mix(pixel.rgb,skylight,rim*(1.-smoothstep(.42,.85,primary.r)));
         }
-        if (mapping.w > 0.) {
+        if (mapping.w > 1.5) {
+            float brine = smoothstep(.032,.26,texel.b-texel.r);
+            pixel.rgb = film(pixel.rgb,n,v,brine,true);
+        } else if (weather.a > 0. && surface.y > 0. && mapping.y == 0. && mapping.z == 0.) {
+            // Water gathers in patches and drains after the rain.
+            float bowl = texture(irradiance,texcoord*.5).b;
+            float wet = weather.a*smoothstep(.29,.69,bowl)*smoothstep(.54,.955,up);
+            pixel.rgb = film(pixel.rgb*(1.-.24*wet),n,v,wet,false);
+        } else if (mapping.w > 0.) {
             vec3 coat = coated(pixel.rgb,n,v,up,ndv,a,halfVector);
             pixel.rgb += (coat-pixel.rgb) * mix(vec3(1.),direct,.65);
         } else if (material.r > 0.) {
             pixel.rgb += specular0*material.rgb*pow(max(dot(n,halfVector),0.),max(1.,material.w))*a;
         }
+        pixel.rgb = mix(pixel.rgb,vec3(1.,.76,.39),haze);
     }
     if (pixel.a <= state.z) discard;
     // Resolve coverage after the leaf test. The complete panorama is
@@ -175,10 +332,10 @@ void main() {
     result = vec4(mix(fogColor,pixel.rgb,exp(-d*d*aerial.z)),pixel.a*cover);
 }`;
 
-function link(gl) {
+function link(gl,vert=VERTEX,frag=FRAGMENT) {
     const program = gl.createProgram();
     try {
-        for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
+        for (const [type, source] of [[gl.VERTEX_SHADER, vert], [gl.FRAGMENT_SHADER, frag]]) {
             const shader = gl.createShader(type);
             try {
                 gl.shaderSource(shader, source);
@@ -207,18 +364,19 @@ const ARRAY_MASK = {0x8074: 1, 0x8076: 2, 0x8075: 4, 0x8078: 8};
 const IDENTITY = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 const MAX_QUADS = 1024;
 
-export function createGraphics(gl, getMemory) {
+export function createGraphics(gl, getMemory, takeBitmap) {
     const program = link(gl);
     gl.useProgram(program);
     const u = {};
     for (const key of ['projection','modelview','normalMatrix','ambient','dir0','dir1',
         'diffuse0','diffuse1','specular0','specular1','material','state','fogColor','image',
-        'surface','mapping','probe','camera','environment','slopes','irradiance','beam','tilt','aerial'])
+        'surface','mapping','probe','camera','environment','slopes','irradiance','beam','tilt','aerial','current','weather','sunDepth','contact','remoteBias','lightRows[0]'])
         u[key] = gl.getUniformLocation(program, key);
     gl.uniform1i(u.image, 0);
     gl.uniform1i(u.environment, 1);
     gl.uniform1i(u.slopes, 2);
     gl.uniform1i(u.irradiance, 3);
+    gl.uniform1i(u.sunDepth, 4);
     const anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
     const samples = anisotropy ? Math.min(4,gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
     const frame = new Float32Array(9);
@@ -562,6 +720,7 @@ export function createGraphics(gl, getMemory) {
     }
     function dropBuffer(buffer) {
         if (buffer.vao) gl.deleteVertexArray(buffer.vao);
+        if (buffer.depthVao) gl.deleteVertexArray(buffer.depthVao);
         gl.deleteBuffer(buffer.handle);
     }
     function dropTexture(item) {
@@ -601,6 +760,118 @@ export function createGraphics(gl, getMemory) {
         bound.size = n;
     }
 
+    // One depth atlas serves a pair of views. Blood supplies the light
+    // space, ordered draw packets, resolution and weather parameters.
+    let shadowSize = 0, shadowMap = null, shadowTarget = null, depthProgram = null, depthUniforms;
+    const breeze = new Float32Array(2);
+    function allocateDepth(w,h) {
+        const tex = gl.createTexture();
+        if (!tex) return null;
+        bindAux(4,tex);
+        gl.activeTexture(gl.TEXTURE4);
+        const t = gl.TEXTURE_2D;
+        gl.texStorage2D(t,1,gl.DEPTH_COMPONENT16,w,h);
+        gl.texParameteri(t,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+        gl.texParameteri(t,gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL);
+        gl.texParameteri(t,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        gl.texParameteri(t,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(t,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(t,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.activeTexture(gl.TEXTURE0);
+        return tex;
+    }
+    function setupDepth(side) {
+        if (shadowMap) return shadowSize;
+        flush();
+        side = Math.min(maxTextureSize >> 1,side);
+        if (side >= 512) {
+            shadowTarget = gl.createFramebuffer();
+            shadowMap = allocateDepth(side*2,side);
+            if (shadowTarget && shadowMap) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER,shadowTarget);
+                gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadowMap,0);
+                gl.drawBuffers([gl.NONE]);
+                gl.readBuffer(gl.NONE);
+                const ready = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+                gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+                if (ready) {
+                    try {
+                        depthProgram = link(gl,DEPTH_VERTEX,DEPTH_FRAGMENT);
+                        depthUniforms = {};
+                        for (const key of ['origin','breeze','mode','axes[0]'])
+                            depthUniforms[key] = gl.getUniformLocation(depthProgram,key);
+                        shadowSize = side;
+                        return side;
+                    } catch (error) { console.warn('Depth rendering unavailable',error); }
+                }
+            }
+        }
+        // Keep a complete comparison sampler even on the projected path.
+        gl.deleteFramebuffer(shadowTarget);
+        gl.deleteTexture(shadowMap);
+        shadowTarget = null;
+        shadowMap = allocateDepth(1,1);
+        return 0;
+    }
+    function depthPass(p,n,list,size) {
+        if (n !== 32 || size % 3 || !shadowSize) return invalid(gl.INVALID_VALUE);
+        flush();
+        views();
+        const first = p>>>2, begin = list>>>2, end = begin+size;
+        gl.uniform4fv(u.contact,floats,first+24,4);
+        if (floats[first+25] === 0) return;
+        gl.uniform4fv(u['lightRows[0]'],floats,first,24);
+        gl.uniform1f(u.remoteBias,floats[first+31]);
+        gl.useProgram(depthProgram);
+        gl.uniform3fv(depthUniforms.origin,floats,first+28,3);
+        gl.uniform2fv(depthUniforms.breeze,breeze);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,shadowTarget);
+        gl.enable(gl.DEPTH_TEST);
+        gl.disable(gl.STENCIL_TEST);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.2,2);
+        gl.depthMask(true);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        let last = -1, mode = -1;
+        for (let i=begin;i<end;i+=3) {
+            const tile = words[i], mesh = buffers.get(words[i+1]);
+            if (tile > 1 || !mesh?.size) continue;
+            if (tile !== last) {
+                gl.viewport(tile*shadowSize,0,shadowSize,shadowSize);
+                gl.uniform4fv(depthUniforms['axes[0]'],floats,first+tile*12,12);
+                last = tile;
+            }
+            const cutout = textures.get(words[i+2]);
+            const kind = !cutout ? 0 : (responses.get(cutout)?.data[7] < 0 ? 2 : 1);
+            if (kind !== mode) {
+                gl.uniform1i(depthUniforms.mode,kind);
+                mode = kind;
+            }
+            if (cutout) applyTexture(cutout);
+            if (!mesh.depthVao) {
+                mesh.depthVao = gl.createVertexArray();
+                gl.bindVertexArray(mesh.depthVao);
+                gl.bindBuffer(gl.ARRAY_BUFFER,mesh.handle);
+                // Same 32-byte layout as gl_pack_static in graphics.blood.
+                gl.vertexAttribPointer(0,3,gl.FLOAT,false,32,0);
+                gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,32,20);
+                gl.vertexAttribPointer(3,2,gl.FLOAT,false,32,24);
+                gl.enableVertexAttribArray(0);
+                gl.enableVertexAttribArray(1);
+                gl.enableVertexAttribArray(3);
+            } else gl.bindVertexArray(mesh.depthVao);
+            gl.drawArrays(gl.TRIANGLES,0,mesh.size>>>5);
+        }
+        gl.bindVertexArray(null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+        gl.depthMask(depthWrite);
+        if (!capabilities.has(gl.DEPTH_TEST)) gl.disable(gl.DEPTH_TEST);
+        if (capabilities.has(gl.STENCIL_TEST)) gl.enable(gl.STENCIL_TEST);
+        if (!capabilities.has(gl.POLYGON_OFFSET_FILL)) gl.disable(gl.POLYGON_OFFSET_FILL);
+        // gl_frame owns the next viewport and clears the main target.
+        gl.useProgram(program);
+    }
+
     let disposed = false;
     function dispose() {
         if (disposed) return;
@@ -618,6 +889,9 @@ export function createGraphics(gl, getMemory) {
         gl.deleteVertexArray(quadVao);
         gl.deleteBuffer(quadVertices);
         gl.deleteBuffer(quadIndices);
+        gl.deleteFramebuffer(shadowTarget);
+        gl.deleteTexture(shadowMap);
+        gl.deleteProgram(depthProgram);
         gl.deleteTexture(white);
         gl.deleteProgram(program);
         store = bytes = words = floats = null;
@@ -625,6 +899,35 @@ export function createGraphics(gl, getMemory) {
 
     let depthWrite = true;
     const imports = {
+        ub_depth_size:setupDepth,
+        ub_depth_pass:depthPass,
+        // A Blood atlas is laid out in source pixels. Upload decoded tiles
+        // in place, keeping the browser's image buffers off the Wasm heap.
+        ub_tile(id,p,n,ptr,count) {
+            if (count !== 8 || !textures.has(id)) return 0;
+            flush();
+            views();
+            const bitmap = takeBitmap(p,n);
+            const [w,h,x,y,tw,th,first,last] = words.subarray(ptr>>>2,(ptr>>>2)+8);
+            const target = gl.TEXTURE_2D;
+            applyTexture(textures.get(id));
+            if (first) {
+                gl.texStorage2D(target,1+Math.floor(Math.log2(Math.max(w,h))),gl.RGBA8,w,h);
+                gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+                gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+                gl.texParameteri(target,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+                gl.texParameteri(target,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            }
+            const fits = bitmap && bitmap.naturalWidth===tw && bitmap.naturalHeight===th &&
+                x+tw<=w && y+th<=h;
+            if (fits) {
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+                try { gl.texSubImage2D(target,0,x,y,gl.RGBA,gl.UNSIGNED_BYTE,bitmap); }
+                finally { gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false); }
+            }
+            if (last) gl.generateMipmap(target);
+            return fits ? 1 : 0;
+        },
         // Optional per-texture parameters supplied by the Blood renderer.
         ub_surface(id,ptr,count,size,data,len) {
             if (count !== 8 || !textures.has(id) || (len && len !== size*size*2))
@@ -657,7 +960,7 @@ export function createGraphics(gl, getMemory) {
             }
         },
         ub_probe(id,field,ptr,count) {
-            if (count !== 16) return invalid(gl.INVALID_VALUE);
+            if (count !== 24) return invalid(gl.INVALID_VALUE);
             flush();
             views();
             bindAux(1,textures.get(id) || white);
@@ -667,6 +970,10 @@ export function createGraphics(gl, getMemory) {
             gl.uniform4fv(u.beam,floats,first+4,4);
             gl.uniform4fv(u.tilt,floats,first+8,4);
             gl.uniform4fv(u.aerial,floats,first+12,4);
+            gl.uniform4fv(u.current,floats,first+16,4);
+            breeze[0] = floats[first+16];
+            breeze[1] = floats[first+17];
+            gl.uniform4fv(u.weather,floats,first+20,4);
         },
         glGetError() {
             flush();

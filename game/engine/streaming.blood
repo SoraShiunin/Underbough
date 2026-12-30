@@ -33,6 +33,7 @@ priv struct TrailCell {
     priv ground: Batch
     priv banks: Batch
     priv trees: Batch
+    priv garden: Batch
     priv stand: Batch
     priv water: Batch
     priv mid: Point
@@ -41,6 +42,7 @@ priv struct TrailCell {
 
 pub struct NativeStream {
     priv slots: Vec<Option<TrailCell>>
+    priv light_size: i32 = 0
     priv seed: u32
     priv layer_id: u32
     priv edition: i32 = -1
@@ -70,6 +72,7 @@ priv fn unlink_cell(c: TrailCell) needs { GLDevice } {
     batch_done(c.ground)
     batch_done(c.banks)
     batch_done(c.trees)
+    batch_done(c.garden)
     batch_done(c.stand)
     batch_done(c.water)
 }
@@ -95,18 +98,21 @@ priv fn terrain_signature(m: TrailMap, n: i32) -> i32 {
     map_biome(m,z-40.0)*289 + map_biome(m,z+8.0)*17 + map_biome(m,z+56.0)
 }
 
-priv fn stream_build(m: TrailMap, n: i32, detail: i32) -> TrailCell needs { GLDevice } {
+priv fn stream_build(m: TrailMap, n: i32, detail: i32, planar: bool) -> TrailCell needs { GLDevice } {
     let z = n.to_f64()*16.0
     let near = detail > 0
     let id = map_biome(m,z+8.0)
     let surface: Vec<f32> = []
     let banks: Vec<f32> = []
     let trees: Vec<f32> = []
+    let garden: Vec<f32> = []
     let stand: Vec<f32> = []
     let water: Vec<f32> = []
     native_ground(mut surface,mut banks,m,z,near)
     native_water(mut water,m,z,near)
     wood_grove(mut trees,m,n,detail)
+    garden_grow(mut garden,m,n,detail)
+    if id == 0 { nurse_log(mut trees,mut garden,m,n,detail) }
     native_habitat(mut stand,m,n,detail)
     for p in contact_rows(m,z,z+16.0) {
         native_obstacle(mut stand,mut water,m,p,near)
@@ -116,7 +122,8 @@ priv fn stream_build(m: TrailMap, n: i32, detail: i32) -> TrailCell needs { GLDe
     TrailCell {
         index: n, detail, stamp: terrain_signature(m,n), id, mid, slope,
         ground: freeze_mesh(move surface,false), banks: freeze_mesh(move banks,false),
-        trees: freeze_mesh(move trees,near), stand: freeze_mesh(move stand,near), water: freeze_mesh(move water,false),
+        garden: freeze_mesh(move garden,false),
+        trees: freeze_mesh(move trees,near && planar), stand: freeze_mesh(move stand,near && planar), water: freeze_mesh(move water,false),
     }
 }
 
@@ -130,7 +137,7 @@ priv fn keep_slot(c: Option<TrailCell>, n: i32, level: i32, m: TrailMap) -> bool
 priv fn consume_slot(mut cache: NativeStream, m: TrailMap, n: i32, level: i32) needs { GLDevice } {
     let slot = tile_slot(n)
     if keep_slot(cache.slots[slot],n,level,m) { return }
-    let next = stream_build(m,n,level)
+    let next = stream_build(m,n,level,cache.light_size == 0)
     if std.mem.replace(mut cache.slots[slot],.Some(move next)) is .Some(old) { unlink_cell(old) }
     cache.starts += 1
 }
@@ -221,7 +228,7 @@ priv fn cast_cell(c: TrailCell, b: Batch, sky: SkyLight) needs { GLDevice } {
     }
 }
 
-priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32, minerals: [u32], water_tile: u32,
+priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32, minerals: [u32], water_tile: u32, garden: u32,
                      pose_data: [f64], pass: i32, flight: bool) needs { GLDevice } {
     let len = (cache.front-cache.back+1).to_u64()
     let ahead = pose_data[5] >= pose_data[2]
@@ -248,6 +255,7 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                 let weathering = minerals[ROCK_FAMILY[c.id.to_u64()]]
                 batch_draw(c.stand,weathering,DEVICE_HAZE)
                 batch_draw(c.trees,bark,4)
+                if garden != 0 { batch_draw(c.garden,garden,4) }
             }
             else { batch_draw(c.water,water_tile,2) }
         }

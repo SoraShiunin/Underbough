@@ -1,0 +1,302 @@
+/// The old fire-scarred redwood. Each spoke carries both sides of the
+/// trunk. Shelves, broken fibres and epiphytes share its actual vertices.
+namespace underbough
+
+priv const LOG_HEAD: f64 = 22.6
+priv const LOG_INTERVAL: f64 = 336.0
+
+/// Reserve the same two shoulders while scattering trees. Keep this cheap
+/// for all other cells, including the opening run through other biomes.
+priv fn nurse_reserved(m: TrailMap, z: f64) -> bool {
+    if z<LOG_HEAD-6.0 { return false }
+    let head = LOG_HEAD+((z-LOG_HEAD+6.0)/LOG_INTERVAL).floor()*LOG_INTERVAL
+    if z>head+14.0 { return false }
+    if map_biome(m,head-3.0)!=0 || map_biome(m,head+11.0)!=0 { return false }
+    if map_reserved(m,head-3.0) || map_reserved(m,head+11.0) { return false }
+    let site = map_sites(m,head+4.0)
+    if (site.flags&1)!=0 && (site.z-head-4.0).abs()<m.recipe[2]*0.5+8.0 { return false }
+    true
+}
+
+@derive(Copy)
+priv struct LogSpoke {
+    inside: Point
+    outside: Point
+    normal: Point
+    heart: u32
+    shell: u32
+    v: f64
+}
+
+priv fn nurse_vertex(mut wood: Vec<f32>, a: LogSpoke, outer: bool, u: f64) {
+    let tx = BARK_START+BARK_SPAN*u
+    if outer { vert(mut wood,a.outside,a.normal,a.shell,1.0,tx,a.v) }
+    else { vert(mut wood,a.inside,times(a.normal,-1.0),a.heart,1.0,tx,a.v) }
+}
+
+/// The atlas repeats around the circumference, never across its leaf half.
+/// Share a seam in space, but give each edge its own endpoint UV.
+priv fn nurse_panel(mut wood: Vec<f32>, a: LogSpoke, b: LogSpoke,
+                    c: LogSpoke, d: LogSpoke, u: f64, end: f64, outer: bool) {
+    nurse_vertex(mut wood,a,outer,u)
+    nurse_vertex(mut wood,b,outer,end)
+    nurse_vertex(mut wood,c,outer,end)
+    nurse_vertex(mut wood,a,outer,u)
+    nurse_vertex(mut wood,c,outer,end)
+    nurse_vertex(mut wood,d,outer,u)
+}
+
+/// A metre-spaced guide follows the same map_basis as the cedar tread.
+/// Follow the low bank only below the visible shell to bury each foot.
+priv fn nurse_position(axis: Point, center: Point, dip: f64, x: f64, y: f64) -> Point {
+    let t = road_cross(x)
+    pt(center.x+x+t*(axis.x-1.0),center.y+y+dip*(1.0-smooth(-2.87,0.07,y)),center.z+t*axis.z)
+}
+
+priv fn nurse_spoke(centers: [Point], axes: [Point], banks: [Point],
+                    a: f64, f: f64, phase: f64) -> LogSpoke {
+    let x = a.cos()
+    let y = a.sin()
+    let furrow = 0.13*(8.0*a+0.41*f).sin()+0.087*(21.0*a-0.89*f).cos()+0.11*(4.0*a+phase).sin()
+    let heart = 7.61+0.28*(4.1*f+phase).sin()+furrow
+    let shell = heart+1.63+0.23*(9.0*a+phase).cos()+0.17*(17.0*a).sin()
+    let tooth = 0.37*(9.0*a+phase).sin()+0.34*(16.0*a).cos()+0.10*(32.0*a).sin()
+    let z = 7.82*f+(0.6+0.58*f)*tooth+0.81*x-0.62*y
+    let at = bound(z+4.0,0.0,15.999)
+    let i = at.to_u64()
+    let t = at-i.to_f64()
+    let p = lerp3(centers[i],centers[i+1],t)
+    let axis = lerp3(axes[i],axes[i+1],t)
+    let bank = lerp3(banks[i],banks[i+1],t)
+    let dip = if x<0.0 { bank.x } else { bank.z }
+    let inside = nurse_position(axis,p,dip,x*heart+0.42*y,1.022*y*heart+0.28*x-0.41)
+    let outside = nurse_position(axis,p,dip,x*shell+0.42*y,1.022*y*shell+0.28*x-0.41)
+    let curl = -0.084*(8.0*a+0.41*f).cos()+0.14*(21.0*a-0.89*f).sin()
+    let radial = x-y*curl
+    let rise = y+x*curl
+    let along = -rise*(centers[i+1].y-centers[i].y)*axis.x-0.137*(4.1*f+phase).cos()
+    let normal = unit3(pt(axis.x*radial-axis.z*along,rise,axis.z*radial+axis.x*along))
+    let lip = (2.0*f-1.0)*(2.0*f-1.0)
+    let light = 0.95+0.22*(7.0*a+phase).sin()*(f*0.83).cos()+0.19*(17.0*a+f-0.63).sin()+0.21*lip*lip
+    let green = smooth(0.61,0.92,y)*bound(0.36+0.37*(11.0*a+phase+f*3.1).sin(),0.0,0.72)
+    let hue = blend_rgb(0xa8592c,0x829131,green)
+    LogSpoke { inside,outside,normal,heart:tint(0xd0783c,light),shell:tint(hue,light),
+        v:1.55*f+0.079*(3.0*a).sin()+0.015*(a*19.0+f*5.0).cos() }
+}
+
+/// Exposed end grain wraps around a golden band of sapwood and a dark rim.
+priv fn nurse_band(mut v: Vec<f32>, a: Point, b: Point, c: Point, d: Point, u0: f64, u1: f64,
+                   v0: f64, v1: f64, core: u32, rim: u32) {
+    let n = unit3(cross3(minus(c,a),minus(d,b)))
+    vert(mut v,a,n,core,1.0,u0,v0)
+    vert(mut v,b,n,core,1.0,u0,v1)
+    vert(mut v,c,n,rim,1.0,u1,v1)
+    vert(mut v,a,n,core,1.0,u0,v0)
+    vert(mut v,c,n,rim,1.0,u1,v1)
+    vert(mut v,d,n,rim,1.0,u1,v0)
+}
+
+priv fn nurse_rim(mut wood: Vec<f32>, mut garden: Vec<f32>, a: LogSpoke, b: LogSpoke,
+                  angle: f64, step: f64, phase: f64, front: bool, near: bool) {
+    let face = if front { -1.0 } else { 1.0 }
+    let cut_a = lerp3(a.inside,a.outside,0.735+0.07*(angle*10.0+phase).cos())
+    let cut_b = lerp3(b.inside,b.outside,0.735+0.07*((angle+step)*10.0+phase).cos())
+    let shade = 0.87+0.18*(angle*8.0+phase).sin()+0.123*(angle*31.0).cos()
+    let v0 = angle*2.9
+    let v1 = (angle+step)*2.9
+    let u0 = BARK_START
+    let u1 = BARK_START+BARK_SPAN*0.73
+    let u2 = BARK_START+BARK_SPAN
+    nurse_band(mut wood,a.inside,b.inside,cut_b,cut_a,u0,u1,v0,v1,tint(0x9f4b24,shade),tint(0xffbf73,shade))
+    nurse_band(mut wood,cut_a,cut_b,b.outside,a.outside,u1,u2,v0,v1,tint(0xaa5329,shade),tint(0x71391d,shade))
+    let h = (angle+0.5*step).sin()
+    if h<0.24 || (angle*16.0+phase*face).sin()< -0.37 { return }
+    let root = lerp3(cut_a,cut_b,0.46)
+    let size = 0.96+0.38*(angle*7.0+phase).cos()
+    let twist = 0.46*(angle*3.0+phase).sin()
+    let height = size*(if h>0.71 { 0.83 } else { 1.16 })
+    // On a hanging card the lower pixels have negative rise. Lean those
+    // tips out into the opening, clear of the vertical cut face.
+    garden_spray(mut garden,root,twist,1.46*size,height,-face*0.47,16,0xd3e690,0.27*twist,!near)
+    if near {
+        garden_spray(mut garden,root,twist+1.23,1.28*size,height*0.76,-face*0.28,17,0xf6eeb4,-0.23,false)
+        garden_spray(mut garden,root,twist-0.42,0.88,0.51,face*0.4,4,0xf5ea9c,0.14,true)
+    }
+}
+
+/// A rounded bracket with a russet cap, pale growth line and cupped gills.
+/// The fan starts inside its own bark vertex. White atlas UVs shade the
+/// cap from vertex colour without sampling the cedar or canopy panels.
+priv fn nurse_shelf(mut wood: Vec<f32>, seat: LogSpoke, r: f64, phase: f64) {
+    let start = wood.len()
+    let inward = unit3(pt(-seat.normal.x,0.0,-seat.normal.z-0.36))
+    let side = pt(-inward.z,0.0,inward.x)
+    let root = minus(seat.inside,times(inward,0.091*r))
+    let top = plus(root,pt(0.0,r*0.18,0.0))
+    let low = plus(root,pt(0.0,-r*0.19,0.0))
+    let cap = top
+    let edge = root
+    let underside = low
+    let pigment = blend_rgb(0x9d451c,0xc87938,0.51+0.46*phase.sin())
+    for i in 0..9 {
+        let t = i.to_f64()*0.125-0.5
+        let a = 2.67*t
+        let width = r*(1.0-0.91*t*t+0.061*(22.0*t+phase).sin())
+        let wing = plus(times(inward,width*a.cos()),times(side,width*1.22*a.sin()))
+        let lip = plus(plus(root,wing),pt(0.0,r*(0.069*(t*9.0+phase).sin()-0.068),0.0))
+        let inner = plus(lerp3(top,lip,0.78),pt(0.0,0.048*r,0.0))
+        let gill = plus(lip,pt(0.0,-0.091*r,0.0))
+        if i>0 {
+            tri(mut wood,top,inner,cap,pigment)
+            quad(mut wood,inner,lip,edge,cap,0xe29d55)
+            quad(mut wood,lip,gill,underside,edge,0xfaddac)
+            tri(mut wood,low,underside,gill,if i%2==0 { 0xb39263 } else { 0xd2b17b })
+        }
+        cap = inner
+        edge = lip
+        underside = gill
+    }
+    wood_tex(mut wood,start)
+}
+
+/// A split along the inside of a log follows two existing shell edges.
+/// Sink the flanks slightly into heartwood and taper the ends to nothing.
+priv fn nurse_splint(mut wood: Vec<f32>, a: LogSpoke, b: LogSpoke,
+                     c: LogSpoke, d: LogSpoke, f: f64, next: f64, phase: f64) {
+    let v0 = f*1.67
+    let v1 = next*1.67
+    let t0 = 0.53+0.19*(phase+4.0*f).sin()
+    let t1 = 0.53+0.19*(phase+4.0*next).sin()
+    let start = lerp3(a.inside,b.inside,t0)
+    let end = lerp3(d.inside,c.inside,t1)
+    let h = 0.142+0.053*phase.cos()
+    let crest = minus(start,times(a.normal,h*(f*TAU*0.5).sin()))
+    let crown = minus(end,times(d.normal,h*(next*TAU*0.5).sin()))
+    let edge1 = plus(lerp3(a.inside,b.inside,t0-0.18),times(a.normal,0.043))
+    let edge2 = plus(lerp3(d.inside,c.inside,t1-0.18),times(d.normal,0.043))
+    let edge3 = plus(lerp3(a.inside,b.inside,t0+0.18),times(b.normal,0.043))
+    let edge4 = plus(lerp3(d.inside,c.inside,t1+0.18),times(c.normal,0.043))
+    let scar = blend_rgb(0x75371a,0xd58443,0.55+0.36*phase.sin())
+    nurse_band(mut wood,edge1,edge2,crown,crest,0.137,0.157,v0,v1,0x542711,scar)
+    nurse_band(mut wood,crest,crown,edge4,edge3,0.157,0.188,v0,v1,tint(scar,1.08),0x6a2b17)
+}
+
+priv fn nurse_garden(mut wood: Vec<f32>, mut garden: Vec<f32>, p: LogSpoke, i: u64,
+                     j: u64, phase: f64) {
+    let left = i>27
+    let k = if left { 54-i } else { i }
+    let side = if left { 1.0 } else { -1.0 }
+    let seed = phase+3.41*i.to_f64()+1.47*j.to_f64()
+    let shelf: u64 = if left { 12 } else { 10 }
+    if (k==shelf && (j==3 || j==6)) || (k==shelf+1 && j==7) ||
+       (k==shelf+2 && j==5) || (left && k==shelf+3 && j==8) {
+        nurse_shelf(mut wood,p,0.648+0.212*seed.cos(),seed)
+    }
+    if j>0 && j<9 && k==8 {
+        let w = 1.39+0.31*seed.sin()
+        let yaw = 0.41*seed.cos()
+        garden_spray(mut garden,p.inside,yaw,w,0.87,-0.27,3,0xc0e277,side*0.54,false)
+        garden_spray(mut garden,p.inside,yaw+1.23,w*0.84,0.72,-side*0.42,4,0xe3f4ac,-0.1,true)
+        if j==2 || j==7 {
+            garden_spray(mut garden,p.inside,yaw,w*1.51,1.73,-0.26,3,0xcee697,side*0.95,false)
+        }
+    }
+    if k==10 && (j==2 || j==8) {
+        let spread = 0.21*seed.sin()
+        garden_spray(mut garden,p.inside,spread,2.14,1.58,-0.61,4,0xe5f394,side*0.91,false)
+        garden_spray(mut garden,p.inside,spread+1.43,1.74,2.03,-side*0.72,3,0xdae692,-0.38,false)
+    }
+    if k==11 && (j==1 || j==8) {
+        let yaw = 0.24*seed.cos()
+        garden_spray(mut garden,p.inside,yaw,1.35,1.18,0.11,17,0xeaf0bb,side*0.18,false)
+        garden_spray(mut garden,p.inside,yaw-0.93,1.27,0.76,side*0.36,4,0xe7fb9c,side*0.35,false)
+    }
+    if j>0 && j<9 && k>13 && (i+17*j)%23==0 {
+        garden_spray(mut garden,p.outside,seed,2.38,1.4,0.24,3,0xe4ed94,0.26,false)
+        garden_spray(mut garden,p.outside,seed+1.31,1.91,1.23,0.43,4,0xeaf699,0.19,false)
+    }
+}
+
+/// One shell in cell one, returning every 21 cells of unbroken redwood.
+/// Flat litter stays on the trail. Keep all foliage away from the rolling
+/// line, and never put a tunnel over a drop, a fork or a reserved site.
+priv fn nurse_log(mut wood: Vec<f32>, mut garden: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
+    if n<1 || n%21!=1 { return }
+    let head = LOG_HEAD+(n-1).to_f64()*16.0
+    if !nurse_reserved(m,head+4.0) || (m.trial && head+12.0>=m.limit) { return }
+    for p in contact_rows(m,head-9.0,head+17.0) {
+        if p.kind==MOUTH { return }
+        if p.kind==BRANCH && p.z>head-3.0 && p.z<head+11.0 { return }
+    }
+    let zero = pt(0.0,0.0,0.0)
+    let centers: [Point;17] = [zero;17]
+    let axes: [Point;17] = [zero;17]
+    let banks: [Point;17] = [zero;17]
+    for j in 0..17 {
+        let row = map_line(m,head-4.0+j.to_f64())
+        if row.split>0.0 || row.id!=0 { return }
+        let datum = map_at(row,0.0)
+        centers[j] = datum
+        axes[j] = pt(row.normal_x,0.0,-row.normal_x*row.slope)
+        banks[j] = pt(std.f64.min(0.0,map_at(row,-8.25).y-datum.y),0.0,
+                      std.f64.min(0.0,map_at(row,8.25).y-datum.y))
+    }
+    let state = m.seed ^ salt(n.to_u32(),0x879ffbcd) ^ 0x4af03a65
+    let phase = random(mut state)*TAU
+    let near = detail>0
+    let count: u64 = if near { 54 } else { 18 }
+    let rows: u64 = if near { 9 } else { 3 }
+    let span = count/9
+    let step = (TAU*0.5+0.94)/count.to_f64()
+    let blank = LogSpoke { inside:zero,outside:zero,normal:zero,heart:0,shell:0,v:0.0 }
+    let last: [LogSpoke;55] = [blank;55]
+    let ring: [LogSpoke;55] = [blank;55]
+    for j in 0..=rows {
+        let f = j.to_f64()/rows.to_f64()
+        for i in 0..=count {
+            let angle = -0.47+step*i.to_f64()
+            ring[i] = nurse_spoke(centers,axes,banks,angle,f,phase)
+            if near { nurse_garden(mut wood,mut garden,ring[i],i,j,phase) }
+            if i==0 { continue }
+            let a = ring[i-1]
+            let b = ring[i]
+            if j==0 { nurse_rim(mut wood,mut garden,a,b,angle-step,step,phase,true,near) }
+            if j==rows { nurse_rim(mut wood,mut garden,b,a,angle,-step,phase,false,near) }
+            if j==0 { continue }
+            let u = (i-1)%span
+            let u0 = u.to_f64()/span.to_f64()
+            let u1 = (u+1).to_f64()/span.to_f64()
+            nurse_panel(mut wood,last[i-1],last[i],b,a,u0,u1,true)
+            nurse_panel(mut wood,a,b,last[i],last[i-1],u0,u1,false)
+            if near && i>7 && i<48 && (i%5==1 || i%5==3) {
+                nurse_splint(mut wood,last[i-1],last[i],b,a,(j-1).to_f64()/rows.to_f64(),f,phase+2.17*i.to_f64())
+            }
+        }
+        last = ring
+    }
+}
+
+test "nurse log occupies a single redwood cell and keeps the cedar atlas boundary" {
+    let plan: Vec<f64> = []
+    let m = make_map(137,0,3,false,std.f64.INFINITY,0.0,plan)
+    let wood: Vec<f32> = []
+    let garden: Vec<f32> = []
+    assert nurse_reserved(m,24.0) && !nurse_reserved(m,54.0)
+    nurse_log(mut wood,mut garden,m,0,1)
+    nurse_log(mut wood,mut garden,m,2,1)
+    assert wood.is_empty() && garden.is_empty()
+    for level in 0..2 {
+        nurse_log(mut wood,mut garden,m,1,level.to_i32())
+        assert !wood.is_empty() && !garden.is_empty()
+        assert wood.len()%36==0 && garden.len()%36==0
+        let budget: u64 = if level==0 { 400 } else { 3600 }
+        assert wood.len()<=budget*36
+        for i in 0..wood.len()/12 {
+            let k = i*12
+            assert wood[k]>=0.0 && wood[k]<0.36
+            assert wood[k+9].is_finite() && wood[k+10].is_finite() && wood[k+11].is_finite()
+        }
+        wood.clear()
+        garden.clear()
+    }
+}

@@ -5,6 +5,8 @@ namespace underbough
 priv struct Stage {
     priv bake: MaterialBake
     priv bark: u32
+    priv garden: u32
+    priv traces: SurfaceTraces
     priv light_field: u32
     priv water_tile: u32
     priv glaze_tile: u32
@@ -13,6 +15,10 @@ priv struct Stage {
     priv vista: Panorama
     priv cache: NativeStream
     priv lens: NativeLens
+    priv launch: NativeLens
+    priv departing: bool = false
+    priv settle: f64 = 0.0
+    priv sky_preview: f64 = 0.0
     priv reel: NativeReplay
     priv view: [f64; 11]
     priv solids: Vec<f32>
@@ -92,13 +98,16 @@ priv fn stage_new(mut u: Menu, root: str) -> Stage needs { ImageHost, GLDevice }
     let height: i32 = 0
     let far = load_rgba("$root/horizons.webp",mut width,mut height)
     let ridge = if far.is_empty() { 0 } else { gl_upload(width,height,far,true) }
+    let cache = stream_new()
+    cache.light_size = device_light_size(device_tier())
     Stage {
         bake: material_idle(), minerals: [0;4], light_field: device_light_field(),
+        garden: garden_atlas(root), traces: traces_new(), launch: native_lens(),
         bark: device_material(512,bark_pixels(512),[0.026,0.0,0.0,0.05,0.81,0.0,0.20,0.0]),
         water_tile: device_material(128,water_pixels(),[0.056,3.0,0.53,0.73,0.919,0.0,-1.0,0.0]),
         glaze_tile: device_material(256,ceramic_pixels(),[0.0,0.0,0.0,0.0,0.95,0.0,0.0,1.0]),
         sheets: material_sheets(root), vista: panorama_new(ridge),
-        cache: stream_new(), lens: native_lens(), reel: replay_new(), view: [0.0; 11],
+        cache: move cache, lens: native_lens(), reel: replay_new(), view: [0.0; 11],
         solids: [], vapor: [], sky: Vec.with_capacity(205200), air: Vec.with_capacity(72000),
         hero: stage_marble(g,false), ghost: stage_marble(glaze_scheme(0),true),
         racers: [], textures: [0;17], glaze: g,
@@ -112,6 +121,7 @@ priv fn stage_close(mut s: Stage, u: Menu) needs { GLDevice } {
     for it in s.racers { batch_done(it) }
     for i in 0..REGIONS { gl_release(s.textures[i]) }
     gl_release(s.bark)
+    gl_release(s.garden)
     gl_release(s.glaze_tile)
     gl_release(s.water_tile)
     gl_release(s.light_field)
@@ -182,9 +192,33 @@ priv fn stage_camera(mut s: Stage, r: Ride, u: Menu, w: Window, dt: f64) {
     } else {
         let mode = if r.kind==HOME_RIDE || u.page==7 { 3 } else { s.cam_mode }
         follow_view(mut s.lens,mut s.view,r.map,r.rider,aspect,dt,mode,u.reduced)
+        if s.departing {
+            let time = r.clock[1]
+            if u.page != 1 || time >= 0.62 || u.reduced || s.lens.hide_ball {
+                s.departing = false
+            } else {
+                // Both cameras follow the same moving ball. Only the viewpoint
+                // changes, keeping the trail and the time of day continuous.
+                let shoulder: [f64;11] = [0.0;11]
+                s.launch.pixels = s.lens.pixels
+                follow_view(mut s.launch,mut shoulder,r.map,r.rider,aspect,dt,3,false)
+                let ease = smooth(0.0,0.62,time)
+                for k in 0..6 { s.view[k] = mix(shoulder[k],s.view[k],ease) }
+                s.view[9] = mix(shoulder[9],s.view[9],ease)
+                s.view[10] *= ease
+            }
+        }
+        if u.page == 1 && !u.reduced && !s.lens.hide_ball {
+            if r.signal_id == 5 { s.settle = 0.068 }
+            if s.settle > 0.0001 {
+                s.view[1] -= s.settle
+                s.view[4] -= s.settle*0.32
+                s.settle *= (-9.0*dt).exp()
+            }
+        } else { s.settle = 0.0 }
         if u.page == 7 {
             frame_glaze(mut s.view,aspect)
-            if !u.reduced { s.display_rot = r.action_time*0.41 }
+            s.display_rot = u.turn_pitch
         }
     }
     s.visible = !s.lens.hide_ball
@@ -247,12 +281,25 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
     stage_camera(mut s,r,u,w,dt)
     let id = map_biome(r.map,s.station_z)
     let fly_mode = u.page==4
-    let solar = if fly_mode { u.solar } else { r.solar_time }
-    let sky = native_sky_clock(id,r.seed,r.action_time,r.clock[0],r.map.trial,solar)
+    // A replay rewinds the atmosphere with its recorded ball. A borrowed
+    // camera may watch or stage the effect without touching the journal.
+    let rewind = if s.reel_now { s.reel.span-s.reel.age } else { 0.0 }
+    let elapsed = std.f64.max(0.0,r.action_time-rewind)
+    let solar = if fly_mode { u.solar } else { r.solar_time-rewind }
+    let sky = native_sky_clock(id,r.seed,elapsed,r.clock[0],r.map.trial,solar)
+    let event = if r.falling { SkyMoment {} } else {
+        sky_present(r.skies,id,r.clock[1]-rewind,elapsed,fly_mode)
+    }
+    if fly_mode && u.sky_show {
+        if !u.freeze && !u.reduced { s.sky_preview += dt }
+        event = sky_moment(SKY_REGION[id.to_u64()],(0.5+s.sky_preview/SKY_DURATION)%1.0)
+    } else { s.sky_preview = 0.0 }
+    if event.kind > 0 { sky_tone(mut sky,event) }
     let eye = pt(s.view[0],s.view[1],s.view[2])
-    device_probe(s.vista.texture,s.light_field,id,eye,sky,if u.reduced { 0.0 } else { r.action_time })
+    device_probe(s.vista.texture,s.light_field,id,eye,sky,if u.reduced { 0.0 } else { elapsed })
     let ball = pt(s.view[6],s.view[7],s.view[8])
     let fog = if id==13 { 134.0 } else { 262.0-78.0*sky.wet }
+    if event.kind == 6 { fog /= 1.0+0.92*event.power }
     let speed = if r.kind==HOME_RIDE { 8.0 } else { r.rider[SPEED] }
     s.cache.visible = device_sight(id,fog)
     if r.falling {
@@ -264,11 +311,15 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
         let next = map_biome(r.map,s.station_z+448.0)
         if next != id { stage_load_surface(mut s,next,8) }
     }
+    device_depth(s.cache,eye,sky,s.bark,s.garden,r.falling)
     let v = s.view
     gl_frame(w.width,w.height,eye.x,eye.y,eye.z,v[3],v[4],v[5],v[9],v[10],
         fog,sky.sky,sky.horizon,sky.sun.x,sky.sun.y,sky.sun.z,sky.light)
     s.sky.clear()
-    native_dome(mut s.sky,id,r.seed,r.action_time,eye,sky)
+    native_dome(mut s.sky,id,r.seed,elapsed,eye,sky)
+    if event.kind >= 1 && event.kind <= 3 {
+        event_dome(mut s.sky,eye,sky,event.kind,event.phase,event.power,u.reduced)
+    }
     gl_draw(s.sky,0,19)
     if r.falling {
         gl_draw(s.solids,s.minerals[ROCK_FAMILY[id.to_u64()]],0)
@@ -278,24 +329,32 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
         // coverage, lay down the entire vista first and recede into it.
         if DEVICE_HAZE != 0 { panorama_front(mut s.vista,id,eye,s.minerals[2]) }
         let unrestricted = fly_mode || s.reel_now
-        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.view,0,unrestricted)
+        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,0,unrestricted)
         if DEVICE_HAZE == 0 { panorama_front(mut s.vista,id,eye,s.minerals[2]) }
         if s.visible { stage_foot(r.map,s.station_z,s.cross_track,ball,sky) }
-        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.view,1,unrestricted)
-        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.view,2,unrestricted)
+        if s.cache.light_size == 0 {
+            stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,1,unrestricted)
+        }
+        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,2,unrestricted)
     }
     if s.visible {
-        let yaw = if u.page==7 { 0.39 } else { road_slope(r.map,s.station_z).atan() }
-        stage_ball(s.hero,s.glaze_tile,ball,s.display_rot,yaw,1.0,glaze_flags(s.glaze.finish))
+        let yaw = if u.page==7 { u.turn_yaw }
+            else if s.reel_now || fly_mode || r.falling { road_slope(r.map,s.station_z).atan() }
+            else { s.lens.yaw }
+        let bank = if u.page==7 { 0.0 } else { -0.24-s.cross_track*0.025 }
+        gl_push(ball.x,ball.y,ball.z,yaw,s.display_rot,bank,1.0)
+        batch_draw(s.hero,s.glaze_tile,glaze_flags(s.glaze.finish))
+        gl_pop()
     }
     if r.falling {
         gl_draw(s.vapor,0,2)
     } else {
         if !s.reel_now { stage_company(mut s,r,log,lobby) }
-        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.view,3,fly_mode || s.reel_now)
+        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,3,fly_mode || s.reel_now)
+        if !s.reel_now { traces_draw(mut s.traces,r,u,sky) }
         s.air.clear()
         if !u.reduced {
-            native_air_map(mut s.air,id,r.seed,r.action_time,eye,sky,r.map)
+            air_along(mut s.air,id,r.seed,elapsed,eye,sky,r.map,event)
             gl_draw(s.air,0,3)
         }
     }

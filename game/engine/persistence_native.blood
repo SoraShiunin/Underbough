@@ -17,13 +17,30 @@ priv fn profile_open_folder(folder: str) -> Profile needs { std.sys.Fs } {
         p.folder = folder.clone()
         let file = std.path.join(folder,"profile.ub")
         let _ = profile_read_file(mut p,file) ?? false
+        let skies = std.path.join(folder,"skies.ub")
+        let data = std.sys.Fs.read_regular_bounded_nofollow(skies,SKIES_SIZE) ?? std.bytes.Bytes.new()
+        let _ = profile_unpack_skies(mut p,data.view_of())
     }
     p
 }
 
+/// Called with the profile lock held. An unreadable or newer event record
+/// is left untouched, and a failed optional write can retry next checkpoint.
+priv fn profile_sync_skies(mut p: Profile) needs { std.sys.Fs } {
+    p.skies &= 127
+    if p.skies == p.saved_skies { return }
+    let path = std.path.join(p.folder,"skies.ub")
+    if std.sys.Fs.exists(path) ?? true {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path,SKIES_SIZE) ?? std.bytes.Bytes.new()
+        if !profile_unpack_skies(mut p,data.view_of()) || p.skies == p.saved_skies { return }
+    }
+    let bytes = profile_pack_skies(p.skies)
+    if (try std.sys.Fs.write_atomic(path,bytes.view_of())).is_ok() { p.saved_skies = p.skies }
+}
+
 /// Merge concurrent high-water marks only into the save image. A second
 /// window unlocking a landscape must not reorder the player's active ride.
-priv fn profile_commit(p: Profile) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn profile_commit(mut p: Profile) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if p.folder.is_empty() { return false }
     std.sys.Fs.make_dir_all(p.folder)?
     let path = std.path.join(p.folder,"profile.ub")
@@ -50,12 +67,13 @@ priv fn profile_commit(p: Profile) -> bool needs { std.sys.Fs } fails { std.sys.
     }
     let bytes = profile_pack(b,p.prefs,marks,enamels)
     std.sys.Fs.write_atomic(path,bytes.view_of())?
+    profile_sync_skies(mut p)
     true
 }
 
 pub fn profile_store(mut p: Profile) -> bool needs { std.sys.Fs } {
     if p.folder.is_empty() { return false }
-    let ok = profile_commit(p) ?? false
+    let ok = profile_commit(mut p) ?? false
     if ok {
         p.book[3] = 0.0
         p.touched = 0
@@ -88,6 +106,33 @@ test "native profile checkpoints retain progress from other windows" {
         assert (try std.sys.Fs.write_atomic(file,broken)).is_ok()
         assert !profile_store(mut p)
         assert !(profile_read_file(mut q,file) ?? false)
+    }
+}
+
+test "sky discoveries merge separately and leave future sidecars untouched" {
+    provide { std.sys.MemFs } {
+        let folder = "sky-journal"
+        let path = std.path.join(folder,"skies.ub")
+        let a = profile_open_folder(folder)
+        assert profile_store(mut a)
+        assert !(std.sys.Fs.exists(path) ?? true)
+        let b = profile_open_folder(folder)
+        a.skies = 1
+        b.skies = 64
+        assert profile_store(mut a) && profile_store(mut b)
+        assert b.skies == 65 && profile_open_folder(folder).skies == 65
+        let damaged = profile_pack_skies(65).into_vec()
+        damaged[4] = 67
+        assert !profile_unpack_skies(mut a,damaged) && a.skies == 1
+        damaged[3] = 2
+        assert (try std.sys.Fs.write_atomic(path,damaged)).is_ok()
+        a.skies |= 2
+        a.marks[0] = 4
+        assert profile_store(mut a)
+        let c = profile_open_folder(folder)
+        assert c.marks[0] == 4 && c.skies == 0
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(path,SKIES_SIZE) ?? std.bytes.Bytes.new()
+        assert raw.len() == SKIES_SIZE && raw.view_of()[3] == 2
     }
 }
 

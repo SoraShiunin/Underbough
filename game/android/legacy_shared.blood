@@ -63,6 +63,23 @@ priv fn legacy_places(mut p: Profile, obj: std.json.Cursor) -> bool fails { std.
     true
 }
 
+/// The web journal stored a set of names, not numerical event IDs.
+/// Preserve the original ordering of UPhenomena.index (bits 0 through 6).
+priv fn legacy_skies(obj: std.json.Cursor) -> u32 fails { std.json.Bad } {
+    let events = obj.field("events")?
+    let mask: u32 = 0
+    for _i in 0..16 {
+        let .Some(item) = events.next_elem()? else { break }
+        let name = item.as_str() ?? ""
+        let bit: u32 = match name {
+            "eclipse" => 1, "meteor" => 2, "aurora" => 4, "moths" => 8,
+            "bloom" => 16, "mist" => 32, "plankton" => 64, _ => 0
+        }
+        mask |= bit
+    }
+    mask
+}
+
 priv fn legacy_hud(mut p: Profile, obj: std.json.Cursor) -> bool fails { std.json.Bad } {
     let percent = obj.field("opacity")?.as_u64()?
     if percent > 100 { return false }
@@ -133,8 +150,24 @@ priv fn legacy_decode(mut p: Profile, slot: u64, s: str) -> bool fails { std.jso
     if docs.next_doc()?.is_none() || docs.next_doc()?.is_some() { return false }
     let obj = std.json.Cursor.new(bytes)
     if slot <= 2 { return legacy_book(mut p,slot,obj)? }
-    if slot == 3 { return legacy_places(mut p,obj)? }
+    if slot == 3 {
+        let places = legacy_places(mut p,obj) ?? false
+        let skies = legacy_skies(obj) ?? 0
+        p.skies |= skies
+        return places || skies != 0
+    }
     if slot == 4 { return legacy_hud(mut p,obj)? }
     if slot == 5 { return legacy_ball(mut p,obj)? }
     false
+}
+
+test "legacy journal imports named skies independently of landmarks" {
+    let p = profile_new()
+    let data = "{\"places\":[2,6],\"events\":[\"eclipse\",\"aurora\",\"moths\",\"plankton\",\"aurora\",\"unknown\"]}"
+    assert (legacy_decode(mut p,3,data) ?? false)
+    assert p.marks[0] == 4 && p.marks[2] == 1 && p.skies == 77
+    assert (legacy_decode(mut p,3,"{\"events\":[\"meteor\",\"bloom\",\"mist\"]}") ?? false)
+    assert p.skies == 127 && p.marks[0] == 4
+    assert (legacy_decode(mut p,3,"{\"places\":[1],\"events\":false}") ?? false)
+    assert p.marks[0] == 2 && p.skies == 127
 }

@@ -4,7 +4,7 @@ namespace underbough
 
 priv const UI_PARCHMENT: u32 = 0xfff6df
 priv const UI_MIST: u32 = 0xc3d1c6
-priv const UI_HONEY: u32 = 0xffd18a
+priv const UI_HONEY: u32 = 0xffcf80
 priv const UI_DEEP: u32 = 0x071811
 priv const UI_INK: u32 = 0x241e0e
 priv const UI_SPRING: u32 = 0xb9e8bf
@@ -141,6 +141,11 @@ priv fn ui_round(f: Letterpress,x: f64,y: f64,w: f64,h: f64,rad: f64,c: u32,a: f
 }
 
 priv fn ui_wash(u: Menu,r: Tableau) needs { GLDevice } {
+    if u.page == 0 {
+        ui_clearing(r)
+        ui_title_air(u,r)
+        return
+    }
     if r.narrow {
         gl_rect(0.0,0.0,r.w,r.h,UI_DEEP,if u.page == 7 { 0.10 } else { 0.54 })
         let t = if u.page == 7 { r.h*0.32 } else { r.h*0.20 }
@@ -163,7 +168,7 @@ priv fn ui_arrow(x: f64,y: f64,direction: f64,c: u32,a: f64) needs { GLDevice } 
 
 priv fn ui_stroke(u: Menu,q: UiZone,a: f64) needs { GLDevice } {
     if u.brush != 0 {
-        gl_image(u.brush,q.x-q.w*0.047,q.y-0.29*q.h,q.w*1.094,q.h*1.58,a)
+        gl_image(u.brush,q.x-q.w*0.047,q.y-0.32*q.h,q.w*1.094,q.h*1.64,a)
     } else {
         ui_round(u.press,q.x,q.y,q.w,q.h,11.0,UI_HONEY,a)
     }

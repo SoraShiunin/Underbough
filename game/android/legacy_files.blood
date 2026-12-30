@@ -89,6 +89,7 @@ priv fn legacy_restore(mut p: Profile, root: str) -> bool needs { std.sys.Fs } f
     if std.sys.Fs.exists(native)? { return false }
     if !legacy_apply(mut p,db) { return false }
     let bytes = profile_pack(p.book,p.prefs,p.marks,p.enamels)
+    profile_sync_skies(mut p)
     std.sys.Fs.write_atomic(native,bytes.view_of())?
     true
 }

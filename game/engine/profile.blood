@@ -26,6 +26,8 @@ pub struct Profile {
     pub folder: str
     pub marks: Vec<u32>
     pub enamels: u32
+    pub skies: u32 = 0
+    priv saved_skies: u32 = 0
     priv prefs: ProfilePrefs
     priv touched: u32
     priv retry_at: f64
@@ -77,6 +79,7 @@ pub fn profile_menu(p: Profile, mut u: Menu) {
     u.enabled = profile_enabled(p.book)
     u.pinned_id = p.book[1].to_i32()
     u.enamels = p.enamels
+    u.skies = p.skies
     u.marks.clear()
     for i in 0..REGIONS { u.marks.push(p.marks[i]) }
     u.distances.clear()
@@ -153,6 +156,32 @@ pub fn profile_extend(p: Profile, mut epochs: Vec<f64>, z: f64, seed: u32) {
 priv const PROFILE_V1: u32 = 0x01504255
 priv const PROFILE_TAG: u32 = 0x02504255
 priv const PROFILE_SIZE: u64 = 120
+
+/// Keep the seven witnessed events separate from both generations of the
+/// riding profile, so an older installation can still read and save a ride.
+priv const SKIES_TAG: u32 = 0x01534255
+priv const SKIES_SIZE: u64 = 9
+
+priv fn profile_pack_skies(mask: u32) -> std.bytes.Bytes {
+    let a = std.bytes.Bytes.with_capacity(SKIES_SIZE)
+    a.push_u32_le(SKIES_TAG)
+    a.push_byte((mask & 127).to_u8())
+    let check = stamp(a.view_of())
+    a.push_u32_le(check)
+    a
+}
+
+/// Union with a pending discovery only after validating the entire record.
+priv fn profile_unpack_skies(mut p: Profile, bytes: [u8]) -> bool {
+    if bytes.len() != SKIES_SIZE || bytes[4] > 127 { return false }
+    let r = std.bytes.Reader.new(bytes)
+    if (r.u32_le() ?? 0) != SKIES_TAG { return false }
+    let _ = r.seek(5)
+    if (r.u32_le() ?? 0) != stamp(bytes[0..5]) { return false }
+    p.saved_skies = bytes[4].to_u32()
+    p.skies |= p.saved_skies
+    true
+}
 
 priv fn profile_pack(b: [f64], s: ProfilePrefs, marks: [u32], enamels: u32) -> std.bytes.Bytes {
     let a = std.bytes.Bytes.with_capacity(PROFILE_SIZE)

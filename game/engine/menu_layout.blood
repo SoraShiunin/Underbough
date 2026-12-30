@@ -51,7 +51,7 @@ priv fn ui_sheet_x(r: Tableau) -> f64 {
 }
 
 priv fn ui_editor_y(r: Tableau) -> f64 {
-    if r.narrow { r.h*0.41 } else { r.cy-102.0 }
+    if r.narrow { r.h*0.423 } else { r.cy-154.0 }
 }
 
 priv fn ui_bit(mask: u32, i: i32) -> bool {
@@ -107,20 +107,20 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
     let cy = r.cy
     let x = r.left
     if u.page == 0 {
-        let y = cy - 74.0
+        let y = if r.narrow { r.h*0.56 } else { cy-74.0 }
         ui_row(mut z,r,1,y,65.0)
         ui_row(mut z,r,2,y+71.0,54.0)
         ui_row(mut z,r,24,y+126.0,54.0)
         ui_row(mut z,r,21,y+181.0,54.0)
         ui_row(mut z,r,23,y+236.0,54.0)
         if r.narrow {
-            ui_add(mut z,22,r.w*0.5-116.0,y-57.0,232.0,44.0)
+            ui_add(mut z,22,r.w*0.5-116.0,y-71.0,232.0,44.0)
         } else {
             ui_add(mut z,22,r.w*0.69-114.0,r.h*0.815,228.0,48.0)
         }
         ui_add(mut z,26,r.w-136.0,26.0,48.0,48.0)
         ui_add(mut z,20,r.w-78.0,26.0,48.0,48.0)
-        if CAN_CLOSE_WINDOW { ui_add(mut z,13,r.w-109.0,r.h-64.0,79.0,42.0) }
+        if CAN_CLOSE_WINDOW { ui_add(mut z,13,r.w-109.0,if r.narrow { r.h-49.0 } else { r.h-64.0 },79.0,42.0) }
     } else if u.page == 1 {
         if u.network && u.room.len() > 0 {
             ui_add(mut z,7,r.w-143.0,26.0,113.0,48.0)
@@ -184,9 +184,10 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
     } else if u.page == 4 {
         let toolbar = r.w*0.5 - 177.0
         let y = r.h-84.0
-        ui_add(mut z,32,toolbar,y,115.0,45.0)
-        ui_add(mut z,33,toolbar+121.0,y,123.0,45.0)
-        ui_add(mut z,9,toolbar+250.0,y,104.0,45.0)
+        ui_add(mut z,32,toolbar,y,86.0,45.0)
+        ui_add(mut z,33,toolbar+92.0,y,94.0,45.0)
+        ui_add(mut z,36,toolbar+192.0,y,94.0,45.0)
+        ui_add(mut z,9,toolbar+292.0,y,62.0,45.0)
     } else if u.page == 5 {
         let y = cy-151.0
         ui_row(mut z,r,26,y,57.0)
@@ -200,20 +201,27 @@ priv fn ui_zones(u: Menu, r: Tableau) -> Vec<UiZone> {
         ui_gallery(u,r,mut z)
     } else if u.page == 7 {
         let y = ui_editor_y(r)
+        let bar = if r.narrow { 362.0 } else { 397.0 }
+        let gap = if r.narrow { 0.0 } else { 11.0 }
         if u.panel == 0 {
-            ui_row(mut z,r,40,y,56.0)
-            ui_row(mut z,r,41,y+58.0,53.0)
-            ui_row(mut z,r,42,y+113.0,53.0)
-            ui_row(mut z,r,43,y+168.0,53.0)
-            ui_row(mut z,r,44,y+223.0,53.0)
-            ui_add(mut z,25,x,y+293.0,r.wide*0.61,52.0)
-            ui_add(mut z,45,x+r.wide*0.64,y+293.0,r.wide*0.36,52.0)
+            ui_row(mut z,r,40,y,48.0)
+            ui_row(mut z,r,41,y+82.0+gap,100.0)
+            ui_row(mut z,r,42,y+193.0+2.0*gap,53.0)
+            let pair = y+263.0+3.0*gap
+            let width = (r.wide-58.0)*0.5
+            ui_add(mut z,43,x,pair,width,62.0)
+            z.push(UiZone { id: 140, x: x+width+4.0, y: pair, w: 50.0, h: 62.0, enabled: u.pattern != 5 })
+            z.push(UiZone { id: 44, x: x+width+58.0, y: pair, w: width, h: 62.0, enabled: u.pattern != 5 })
+            ui_add(mut z,45,x,y+bar,r.wide*0.25,52.0)
+            ui_add(mut z,143,x+r.wide*0.26,y+bar,r.wide*0.25,52.0)
+            ui_add(mut z,25,x+r.wide*0.565,y+bar,r.wide*0.435,52.0)
         } else {
-            ui_row(mut z,r,46,y,54.0)
-            ui_row(mut z,r,47,y+65.0,54.0)
-            ui_row(mut z,r,48,y+130.0,54.0)
-            ui_row(mut z,r,49,y+195.0,49.0)
-            ui_row(mut z,r,50,y+270.0,54.0)
+            ui_row(mut z,r,46,y+48.0,54.0)
+            ui_row(mut z,r,47,y+109.0+gap,54.0)
+            ui_row(mut z,r,48,y+170.0+2.0*gap,54.0)
+            ui_row(mut z,r,49,y+240.0+3.0*gap,98.0)
+            ui_add(mut z,143,x,y+bar,r.wide*0.39,52.0)
+            ui_add(mut z,50,x+r.wide*0.45,y+bar,r.wide*0.55,52.0)
         }
     } else if u.page == 9 && u.panel == 3 {
         let valid = ui_lan_ready(u)

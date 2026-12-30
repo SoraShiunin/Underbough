@@ -34,7 +34,7 @@ priv const VISTA_REACH: [f64;17] = [
 ]
 priv const VISTA_ROWS: [u64;17] = [2,2,2,0,2,2,1,0,2,2,2,2,2,1,1,1,0]
 priv const VISTA_COLOR: [u32;17] = [
-    0xd8edde,0xb5f3b2,0xffedb5,0xe7f4ff,0xffb77d,0xc0e1ca,0xffd5a5,0xeff8ff,
+    0xffce85,0xb5f3b2,0xffedb5,0xe7f4ff,0xffb77d,0xc0e1ca,0xffd5a5,0xeff8ff,
     0xd8f9bd,0xb9c6eb,0x9667ff,0x8bc4ce,0x929fbe,0x053849,0xffce8a,0xffb6a6,0xffe6ea
 ]
 
@@ -154,7 +154,7 @@ priv fn vista_front(i: u64, step: u64) -> VistaColumn {
     let grade = -0.143*z-0.036
     let crest = grade+height*coast
     let weight = if i == 13 { 0.48+0.14*pockets+0.054*fringe }
-        else { 0.944+0.030*pockets+0.019*(angle*8.0-phase).sin() }
+        else { 0.921+0.030*pockets+0.019*(angle*8.0-phase).sin() }
     let radius = if i == 13 { 76.0 } else { 121.0 }
     VistaColumn {
         x: x*radius, z: z*radius, top: crest*radius, base: grade*radius,
@@ -174,7 +174,7 @@ priv fn vista_slope(mut band: RidgeBand, c: VistaColumn, i: u64, level: u64) {
     // Two half-circle panels give 460 horizontal texels per radian. Use
     // the same vertical density until the foot rolls down into the haze.
     let ripple = 0.009*(c.x*0.075+c.z*0.036).sin()
-    let texel = if level == 3 { 0.606+ripple } else {
+    let texel = if level == 3 { 0.865+ripple } else {
         bound(0.775+depth*1.18+ripple,0.574,0.970)
     }
     // The reef reuses the repeatable limestone from the wreck's seabed.
@@ -185,7 +185,11 @@ priv fn vista_slope(mut band: RidgeBand, c: VistaColumn, i: u64, level: u64) {
     let curve: [f64;4] = [1.0,0.997,0.813,0.644]
     let alpha: [f64;4] = [0.0,1.0,0.90,0.0]
     let p = times(pt(c.x,c.base-radius*depth,c.z),curve[level])
-    let weight = c.strength*alpha[level]
+    // Close atmospheric gaps without a solid dark cut across the far
+    // forest. Let more of the middle ridge show through at the foot.
+    let forest = i==0 || i==1 || i==2 || i==4 || i==5 || i==8 || i==10 || i==11
+    let veil = if !forest { 1.0 } else if level==2 { 0.52 } else { 0.78 }
+    let weight = c.strength*alpha[level]*veil
     vert(mut band.verts,p,pt(0.0,1.0,0.0),0xffffff,weight,u,w)
     band.transmission.push(weight.to_f32())
 }

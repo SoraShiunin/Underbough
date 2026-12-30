@@ -1,0 +1,189 @@
+/// Timed skies follow expedition distance. They never consume road random
+/// numbers or award discoveries when shown from Freecam or a replay.
+namespace underbough
+
+priv const SKY_FIRST: f64 = 425.0
+priv const SKY_SPACING: f64 = 1075.0
+priv const SKY_DURATION: f64 = 17.0
+priv const SKY_REGION: [i32;17] = [1,5,4,2,5,6,1,3,4,6,4,6,2,7,2,1,3]
+
+priv fn sky_name(kind: i32) -> str {
+    match kind {
+        1 => "Solar eclipse", 2 => "Meteor shower", 3 => "Polar lights",
+        4 => "Lantern flight", 5 => "Petal wind", 6 => "Cloud tide",
+        7 => "Luminous current", _ => ""
+    }
+}
+
+@derive(Copy)
+priv struct SkyMoment {
+    priv kind: i32 = 0
+    priv phase: f64 = 0.0
+    priv power: f64 = 0.0
+}
+
+priv struct EncounterSky {
+    priv clock: [f64;6] = [-1.0,0.0,0.0,0.0,0.0,0.0]
+    // Keep the most recent event after it finishes so a ten-second
+    // instant replay can still pass back through its closing frames.
+    priv last: i32 = 0
+    priv from: f64 = 0.0
+    priv area_id: i32 = -1
+    priv active_at: f64 = 0.0
+}
+
+priv fn ride_sky(mut r: Ride, mut p: Profile) {
+    if r.kind != ENDLESS_RIDE || r.clock[0] < SKY_FIRST { return }
+    let slot = ((r.clock[0]-SKY_FIRST)/SKY_SPACING).floor()
+    let fresh = slot != r.skies.clock[0]
+    if !fresh && r.skies.clock[2] == 0.0 { return }
+    let area = map_biome(r.map,r.rider[Z])
+    let sky = if fresh && !r.falling {
+        native_sky_clock(area,r.seed,r.action_time,r.clock[0],false,r.solar_time).night
+    } else { 0.0 }
+    let flags = if r.falling { 7 } else { 6 }
+    let kind = SKY_REGION[area.to_u64()]
+    let status = sky_event(mut r.skies.clock,r.clock[1],r.clock[0],area.to_u32(),kind,sky,
+                           SKY_FIRST,SKY_SPACING,SKY_DURATION,1.0,flags)
+    if status <= 0 { return }
+    r.skies.last = r.skies.clock[2].to_i32()
+    r.skies.from = r.skies.clock[1]
+    r.skies.area_id = area
+    r.skies.active_at = r.action_time
+    if status != 2 { return }
+    let bit: u32 = 1 << (r.skies.last-1).to_u32()
+    if (p.skies & bit) == 0 {
+        p.skies |= bit
+        r.updated = true
+        r.checkpoint = true
+    }
+    if r.pop_seconds <= 0.0 { ride_tip(mut r,sky_name(r.skies.last)) }
+}
+
+priv fn sky_moment(kind: i32, phase: f64) -> SkyMoment {
+    if kind <= 0 || phase <= 0.0 || phase >= 1.0 { return SkyMoment {} }
+    SkyMoment { kind, phase, power: smooth(0.0,0.26,phase)*(1.0-smooth(0.70,1.0,phase)) }
+}
+
+priv fn sky_present(s: EncounterSky, id: i32, ride_time: f64, elapsed: f64, flying: bool) -> SkyMoment {
+    if s.last == 0 || id != s.area_id { return SkyMoment {} }
+    let drift = if flying { std.f64.max(0.0,elapsed-s.active_at) } else { 0.0 }
+    sky_moment(s.last,(ride_time-s.from+drift)/SKY_DURATION)
+}
+
+priv fn sky_tone(mut light: SkyLight, event: SkyMoment) {
+    let a = event.power
+    if event.kind == 1 {
+        light.sky = tint(light.sky,1.0-0.74*a)
+        light.horizon = tint(light.horizon,1.0-0.56*a)
+        light.light *= 1.0-0.37*a
+    } else if event.kind == 2 {
+        light.sky = blend_rgb(light.sky,0x243761,a*0.37*(1.0-light.night))
+    } else if event.kind == 3 || event.kind == 7 {
+        let water = event.kind == 7
+        let color = if water { 0x09d6dd } else { 0x6bbdcd }
+        light.horizon = blend_rgb(light.horizon,tint(color,0.56+light.light*0.44),a*0.24)
+        if !water { light.sky = blend_rgb(light.sky,0x202c61,a*0.59*(1.0-light.night)) }
+    } else if event.kind == 6 {
+        let cloud = blend_rgb(light.horizon,0xe2e1cd,0.49*light.light)
+        light.sky = blend_rgb(light.sky,cloud,0.53*a)
+        light.horizon = blend_rgb(light.horizon,cloud,0.91*a)
+    }
+}
+
+/// Draw only during a local event. Place each little flight at an absolute
+/// station, with terrain clearance, then fade at both edges of the window.
+priv fn sky_drift(mut v: Vec<f32>, event: SkyMoment, id: i32, time: f64, eye: Point, samples: [Point]) {
+    if event.kind < 4 || event.power < 0.008 { return }
+    let cloud = event.kind == 6
+    let water = event.kind == 7
+    let step = if cloud { 6.1 } else if water { 1.52 } else { 2.14 }
+    let count: u64 = if cloud { 8 } else if water { 29 } else { 21 }
+    let first = (eye.z/step).floor()
+    for i in 0..count*2 {
+        if v.len() > (2000-20)*36 { break }
+        let k = first+i.to_f64()-count.to_f64()
+        let phase = k*3.745+time*0.93
+        let offset = k*7.718+0.65*time
+        let z = k*step+0.76*offset.sin()
+        let dz = (z-eye.z).abs()
+        if dz > 41.0 { continue }
+        let place = air_station(samples,z)
+        let x = 4.37*offset.cos()+1.29*phase.sin()
+        let h = if cloud { 1.27+0.29*phase.sin() } else { 2.72+1.07*phase.cos()+0.63*(offset*2.0).sin() }
+        let c = plus(place,pt(x,h+0.79*smooth(2.0,4.8,x.abs()),0.0))
+        let ray = minus(c,eye)
+        let distance = norm3(ray.x,ray.y,ray.z)
+        let a = smooth(3.9,8.5,distance)*(1.0-smooth(26.0,40.5,distance))*event.power
+        if a < 0.007 { continue }
+        let dir = times(ray,1.0/distance)
+        let r = unit3(cross3(air_pole(dir),dir))
+        let up = cross3(dir,r)
+        if cloud {
+            air_disc(mut v,c,times(r,6.5),times(up,1.36),0xe0efec,a*0.15,0.0,12)
+        } else if water {
+            let pulse = 0.65+0.35*(2.1*phase).cos()
+            let size = 0.051+0.017*offset.sin()
+            air_glow(mut v,c,dir,4.6*size,0x23ffe4,0.51*a*pulse,9)
+            air_glow(mut v,c,dir,size,0xe1ffff,a,6)
+            let twin = plus(c,plus(times(up,0.167),times(r,0.103*phase.sin())))
+            air_glow(mut v,twin,dir,0.52*size,0x57f8ff,0.86*a,5)
+        } else if event.kind == 5 {
+            let color = if i%3 == 0 { 0xffe6bc } else if id == 4 { 0xff7860 } else { 0xffabc8 }
+            air_petal(mut v,11,c,phase*1.7,0.112+0.043*offset.sin(),color,a*0.93)
+            air_petal(mut v,11,plus(c,pt(0.27,0.18*phase.sin(),0.18)),offset,0.084,0xffefcf,a*0.82)
+        } else {
+            // A warm thorax between two pairs of translucent beating wings.
+            air_glow(mut v,c,dir,0.30,0xffad27,0.50*a,10)
+            let lift = (time*10.1+k*1.313).sin()
+            let tip = plus(c,times(up,0.06))
+            let tail = minus(c,times(up,0.053))
+            for j in 0..2 {
+                let edge = times(r,(if j == 0 { -1.0 } else { 1.0 })*(0.088+0.046*lift))
+                let peak = plus(c,plus(edge,times(up,0.088-0.03*lift)))
+                let fold = plus(c,plus(times(edge,0.75),times(up,-0.01)))
+                air_tri(mut v,peak,tip,fold,0xffefae,a)
+                air_tri(mut v,fold,tip,tail,0xffc15a,0.86*a)
+                air_tri(mut v,fold,tail,plus(tail,times(edge,0.64)),0xffaa40,a)
+            }
+        }
+    }
+}
+
+test "each landscape has a sky and only a living expedition can claim it" {
+    let mask: u32 = 0
+    for i in 0..17 {
+        let kind = SKY_REGION[i]
+        mask |= 1 << (kind-1).to_u32()
+        assert !sky_name(kind).is_empty()
+        let preview = sky_moment(kind,0.5)
+        assert preview.power == 1.0 && preview.kind == kind
+        let light = native_sky_clock(i.to_i32(),11,42.0,480.0,false,42.0)
+        let v: Vec<f32> = []
+        let eye = pt(0.0,1.3,1.0)
+        let samples: [Point;20] = [eye;20]
+        for j in 0..20 { samples[j] = pt(0.0,0.0,j.to_f64()*8.0-72.0) }
+        if kind < 4 { event_dome(mut v,eye,light,kind,0.5,1.0,false) }
+        else { sky_drift(mut v,preview,i.to_i32(),6.0,eye,samples) }
+        assert v.len()>0 && v.len()<=2000*36 && v.len()%36==0
+    }
+    assert mask == 127
+    let u = menu_empty()
+    let p = profile_new()
+    let r = ride_new(p,137,ENDLESS_RIDE,3,0,u)
+    r.clock[0] = 424.99
+    ride_sky(mut r,mut p)
+    assert r.skies.last == 0
+    r.clock[0] = 425.0
+    r.clock[1] = 39.0
+    ride_sky(mut r,mut p)
+    assert r.skies.last == 1 && p.skies == 0
+    r.clock[1] = 42.0
+    ride_sky(mut r,mut p)
+    assert p.skies == 1 && r.checkpoint
+    r.checkpoint = false
+    r.clock[1] = 57.0
+    ride_sky(mut r,mut p)
+    assert !r.checkpoint && sky_present(r.skies,0,57.0,57.0,false).kind == 0
+    assert sky_present(r.skies,0,49.0,57.0,false).kind == 1
+}

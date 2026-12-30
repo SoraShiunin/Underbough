@@ -96,7 +96,8 @@ priv fn artwork(folder: str, name: str) -> bool {
         return name == "journal.uaf" || name == "Fraunces-OFL.txt" || name == "HankenGrotesk-OFL.txt"
     }
     folder == "assets" && (name == "weathered-heartwood.webp" || name == "biome-surfaces.webp" ||
-        name == "horizons.webp")
+        name == "horizons.webp" || name == "spatial-foliage.webp" || name == "spray-meadows.webp" ||
+        name == "spray-canopy.webp" || name == "spray-shore.webp" || name == "spray-fringe.webp")
 }
 
 /// Only public browser entry files, game images and the font atlas with
@@ -134,13 +135,14 @@ priv fn stage_sound(game: str, dest: str, silent: bool) -> bool
     let pack = std.bytes.Bytes.new()
     pack.push_str("UBS1")
     let count: u64 = 0
-    for folder in ["assets/audio","assets/foley"] {
+    for folder in ["assets/audio","assets/foley","assets/hollow-passage"] {
         let source = std.path.join(game,folder)
         if silent || !std.sys.Fs.exists(source)? { continue }
         if !directory(source)? { return false }
-        let suffix = if folder == "assets/audio" { ".mp3" } else { ".wav" }
+        let suffix = if folder == "assets/foley" { ".wav" } else { ".mp3" }
         for entry in std.sys.Fs.list(source)? {
             if entry.kind != .File || !ordinary(entry.name) || !entry.name.ends_with(suffix) { continue }
+            if folder == "assets/hollow-passage" && entry.name != "redwood-passage-creak.mp3" { continue }
             let path = "$folder/${entry.name}"
             let file = std.path.join(game,path)
             let size = std.sys.Fs.stat(file)?.len

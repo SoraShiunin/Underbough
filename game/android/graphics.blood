@@ -814,7 +814,7 @@ priv fn gl_project_shadow(x: f64, y: f64, z: f64, slope_x: f64, slope_z: f64,
     let projection: [f64;16] = [0.0;16]
     gl_projection(mut projection,r,x,y,z)
     let day = smooth(0.10,1.0,bound(sunlight,0.0,1.0))
-    let density = 0.042+day*(0.092+0.075*smooth(0.10,0.82,sy))
+    let density = 0.048+day*(0.168+0.083*smooth(0.10,0.82,sy))
     let alpha = 1.0-(1.0-density).sqrt()
     gl_shadow_bit(if tap == 0 { 1 } else { 2 })
     GLDevice.push_matrix()
@@ -876,10 +876,10 @@ pub fn gl_ball_shadow(x: f64, y: f64, z: f64, radius: f64, floor_y: f64, slope_x
     let bx = (r.ny*az-r.nz*ay)*inv*radius
     let by = (r.nz*ax-r.nx*az)*inv*radius
     let bz = (r.nx*ay-r.ny*ax)*inv*radius
-    let blur = bound(0.174+0.11*gap,0.174,0.64)
-    let opacity = (0.36+0.23*bound(sunlight,0.0,1.0))*(1.0-smooth(1.0,8.0,gap))/(1.0+0.27*gap)
+    let blur = bound(0.112+0.13*gap,0.112,0.64)
+    let opacity = (0.38+0.29*bound(sunlight,0.0,1.0))*(1.0-smooth(1.0,8.0,gap))/(1.0+0.27*gap)
     let rings: [f64;5] = [0.0,1.0-blur,1.0,1.0+blur,1.0+blur*1.65]
-    let weights: [f64;5] = [1.0,0.81,0.385,0.058,0.0]
+    let weights: [f64;5] = [1.0,0.86,0.42,0.058,0.0]
     gl_start_shadow()
     gl_shadow_bit(4)
     let edges: [f32;686] = [0.0;686]

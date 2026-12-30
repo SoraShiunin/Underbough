@@ -19,9 +19,12 @@ priv fn ui_circle(f: Letterpress,x: f64,y: f64,r: f64,c: u32) needs { GLDevice }
 
 priv fn ui_icon(f: Letterpress,x: f64,y: f64,id: i32,c: u32) needs { GLDevice } {
     if id == 1 || id == 6 {
-        ui_line(x-5.0,y-9.0,x-5.0,y+9.0,2.1,c,1.0)
-        ui_line(x-5.5,y-8.5,x+9.0,y+0.5,2.1,c,1.0)
-        ui_line(x-5.5,y+8.5,x+9.0,y-0.5,2.1,c,1.0)
+        let tri: [f64;8] = [x-6.0,y-10.0,x+10.0,y-0.5,x+10.0,y+0.5,x-6.0,y+10.0]
+        let mesh: [f32;72] = [0.0;72]
+        ui_patch(mut mesh,0,tri,c,1.0,1.0)
+        gl_draw(mesh,0,19)
+        ui_line(x-6.0,y-9.7,x+10.0,y-0.3,1.1,c,1.0)
+        ui_line(x-6.0,y+9.7,x+10.0,y+0.3,1.1,c,1.0)
     } else if id == 2 || id == 12 {
         ui_circle(f,x,y+1.5,8.0,c)
         ui_line(x,y+1.5,x+3.0,y-3.0,1.8,c,1.0)
@@ -143,28 +146,88 @@ priv fn ui_aside(u: Menu,id: i32) -> str {
         12 => "Today",
         21 => "${u.unlocked} / 17",
         23 => "All regions",
+        24 => if u.has_best { ui_time(u.best) } else { "Daily & rivals" },
         60 => "Same Wi-Fi",
         _ => ""
     }
 }
 
-priv fn ui_rail(u: Menu,q: UiZone) needs { GLDevice } {
-    let active = ui_focus(u,q)
-    let paper = if active { UI_INK } else { UI_PARCHMENT }
-    let accent = if active { UI_INK } else { UI_HONEY }
-    let move_x = if active {
-        if u.reduced { 5.0 } else { 5.0*smooth(0.0,0.15,u.focus_age) }
-    } else { 0.0 }
+priv fn ui_rail_label(u: Menu,q: UiZone,lit: bool,offset: f64,alpha: f64) needs { GLDevice } {
+    let primary = u.page == 0 && q.id == 1
+    let paper = if lit { UI_INK } else { UI_PARCHMENT }
+    let accent = if lit { UI_INK } else { 0xf6dfa9 }
     let fy = q.y+q.h*0.5
-    let x = q.x+move_x
-    if active { ui_stroke(u,q,1.0) }
+    let x = q.x+offset
     ui_icon(u.press,x+29.0,fy,q.id,accent)
     let label = ui_name_for(u,q.id)
     let tag = ui_aside(u,q.id)
-    let size = ui_fit(u.press,label,q.w-89.0-ui_width(u.press,tag,16.0,false),if q.h>=63.0 { 26.0 } else { 22.0 },true)
-    if !active { ui_type(u.press,label,x+56.0,fy+2.0,size,true,0x000000,0.4) }
-    ui_type(u.press,label,x+56.0,fy,size,true,paper,1.0)
-    ui_end(u.press,tag,q.x+q.w-22.0,fy,16.0,false,if active { UI_INK } else { UI_MIST },0.95)
+    let small = if q.w < 375.0 { 14.5 } else { 15.5 }
+    let large = if q.h >= 63.0 { 26.0 } else if q.w < 375.0 { 21.0 } else { 23.0 }
+    let size = ui_fit(u.press,label,q.w-89.0-ui_width(u.press,tag,small,false),large,true)
+    let baseline = if primary { fy-9.7 } else { fy }
+    if !lit {
+        ui_type(u.press,label,x+56.0,baseline+2.0,size,true,0x041412,0.82*alpha)
+    }
+    ui_type(u.press,label,x+56.0,baseline,size,true,paper,alpha)
+    if primary {
+        let name = ui_name(u,u.area)
+        let ink = if lit { UI_INK } else { ui_region_tone(u.area) }
+        ui_type(u.press,name,x+57.0,fy+14.2,14.2,false,ink,alpha*0.91)
+    }
+    ui_end(u.press,tag,q.x+q.w-22.0,fy,small,false,if lit { UI_INK } else { 0xe4e6d9 },alpha*0.92)
+}
+
+priv fn ui_rail(u: Menu,q: UiZone) needs { GLDevice } {
+    let active = ui_focus(u,q)
+    let move_x = if active {
+        if u.reduced { 4.0 } else { 4.0*ui_unfurl(u.focus_age,0.20) }
+    } else { 0.0 }
+    if active { ui_stroke(u,q,1.0) }
+    ui_rail_label(u,q,active,move_x,1.0)
+}
+
+priv fn ui_title_choice(id: i32) -> bool {
+    id == 1 || id == 2 || id == 24 || id == 21 || id == 23
+}
+
+/// Move a single brush behind all five rows. Use the actual pixel covered
+/// by the paint to choose dark or light type as it passes each line.
+priv fn ui_title_actions(u: Menu,r: Tableau,rows: [UiZone]) needs { GLDevice } {
+    if rows.len() == 0 { return }
+    let from = rows[0]
+    let to = rows[0]
+    for k in 0..rows.len() {
+        let q = rows[k]
+        if !ui_title_choice(q.id) { continue }
+        if q.id == u.last_cursor { from = q }
+        if q.id == u.cursor { to = q }
+    }
+    let enter = if u.reduced { 1.0 } else { ui_unfurl(u.age,0.38) }
+    let t = if u.reduced || u.last_cursor == 0 { 1.0 } else { ui_unfurl(u.focus_age,0.23) }
+    let mark = to
+    mark.y = mix(from.y,to.y,t)
+    mark.h = mix(from.h,to.h,t)
+    mark.x -= (1.0-enter)*19.0
+    let alpha = 0.52+enter*0.48
+    ui_stroke(u,mark,alpha)
+    for k in 0..rows.len() {
+        let q = rows[k]
+        if ui_title_choice(q.id) {
+            let at = q.y+0.5*q.h
+            let lit = (at-(mark.y+mark.h*0.5)).abs() < mark.h*0.45
+            let shift = if q.id == to.id { 4.0*t } else if q.id == from.id { 4.0*(1.0-t) } else { 0.0 }
+            ui_rail_label(u,q,lit,shift+mark.x-q.x,alpha)
+        } else {
+            if q.id == 22 && !r.narrow {
+                let x = q.x+0.5*q.w
+                let y = q.y-std.f64.min(31.0,r.h*0.031)
+                ui_line(x,y,x,q.y,1.4,UI_PARCHMENT,0.84)
+                ui_disc(u.press,x,y,5.5,UI_DEEP,0.38)
+                ui_disc(u.press,x,y,3.0,UI_PARCHMENT,0.99)
+            }
+            ui_toolbar_item(u,q)
+        }
+    }
 }
 
 priv fn ui_toolbar_item(u: Menu,q: UiZone) needs { GLDevice } {
@@ -179,40 +242,67 @@ priv fn ui_toolbar_item(u: Menu,q: UiZone) needs { GLDevice } {
         ui_center(u.press,"Quit",x,y,16.0,false,ink,1.0)
     } else if q.id == 22 {
         ui_round(u.press,q.x-1.0,q.y-1.0,q.w+2.0,q.h+2.0,28.0,UI_PARCHMENT,rim)
-        ui_round(u.press,q.x,q.y,q.w,q.h,26.0,bg,if focus { 1.0 } else { 0.93 })
-        let body = if u.body == 0 { 0xe7d7b3 } else { u.body }
-        let band = if u.band == 0 { 0xa23421 } else { u.band }
+        ui_round(u.press,q.x,q.y,q.w,q.h,26.0,bg,if focus { 1.0 } else { 0.88 })
+        let body = if !u.custom && u.body == 0 { 0xe7d7b3 } else { u.body }
+        let band = if !u.custom && u.band == 0 { 0xa23421 } else { u.band }
         ui_bead(u.press,x-82.0,y,11.0,body,1.0)
         ui_line(x-87.0,y+8.6,x-77.0,y-8.6,4.2,band,1.0)
         ui_center(u.press,"Customize ball",x+17.0,y,19.5,false,ink,1.0)
     } else {
         ui_disc(u.press,x,y,25.0,UI_PARCHMENT,rim)
-        ui_disc(u.press,x,y,23.5,bg,if focus { 1.0 } else { 0.92 })
+        ui_disc(u.press,x,y,23.5,bg,if focus { 1.0 } else { 0.78 })
         ui_icon(u.press,x,y,if q.id == 26 && u.muted { 35 } else { q.id },ink)
     }
 }
 
+priv fn ui_keycap(f: Letterpress,key: str,x: f64,y: f64,w: f64) needs { GLDevice } {
+    ui_round(f,x-1.0,y-13.0,w+2.0,27.0,5.0,UI_PARCHMENT,0.45)
+    ui_round(f,x,y-12.0,w,24.0,4.0,UI_DEEP,0.78)
+    ui_center(f,key,x+0.5*w,y,14.0,false,UI_PARCHMENT,1.0)
+}
+
+priv fn ui_start_hints(u: Menu,r: Tableau) needs { GLDevice } {
+    let x = r.left
+    if r.narrow {
+        let text = if device_tier() > 0 { "Drag to ride. Tap to show controls." } else { "A / D   Steer     W   Faster     H   HUD" }
+        let edge = if CAN_CLOSE_WINDOW { std.f64.min(x+r.wide,r.w-122.0) } else { x+r.wide }
+        let size = ui_fit(u.press,text,edge-x,15.2,false)
+        ui_center(u.press,text,(edge+x)*0.5,r.h-31.0,size,false,0xe4e6d8,1.0)
+    } else if device_tier() > 0 {
+        ui_hud_line(u,"Drag to ride. Tap to show controls.",x+2.0,r.h-42.0,16.0,UI_PARCHMENT,1.0,false)
+    } else {
+        let y = r.h-43.0
+        ui_keycap(u.press,"A",x,y,25.0)
+        ui_keycap(u.press,"D",x+30.0,y,25.0)
+        ui_type(u.press,"Steer",x+65.0,y,15.5,false,0xe4e6d8,1.0)
+        ui_keycap(u.press,"W",x+129.0,y,25.0)
+        ui_type(u.press,"Faster",x+164.0,y,15.5,false,0xe4e6d8,1.0)
+        ui_keycap(u.press,"S",x+234.0,y,25.0)
+        ui_type(u.press,"Brake",x+269.0,y,15.5,false,0xe4e6d8,1.0)
+        ui_keycap(u.press,"H",x+339.0,y,25.0)
+        ui_type(u.press,"Show HUD",x+374.0,y,15.5,false,0xe4e6d8,1.0)
+    }
+}
+
 priv fn ui_trailhead(u: Menu,r: Tableau) needs { GLDevice } {
-    let title_w = if r.narrow { 355.0 } else { r.wide*1.225 }
-    let center = r.left + r.wide*0.5
-    let shift = if u.reduced { 0.0 } else { 8.0*(1.0-smooth(0.0,0.37,u.age)) }
-    let y = r.cy-(if r.narrow { 221.0 } else { 197.0 })-shift
+    let open = if u.reduced { 1.0 } else { ui_unfurl(u.age,0.65) }
+    let width = if r.narrow { std.f64.min(r.wide*1.04,r.h*0.43) } else { r.wide*1.24 }
+    let title_w = width*(0.94+open*0.06)
+    let center = r.left+r.wide*0.5
+    let top = if r.narrow { std.f64.max(84.0,r.h*0.241-width/3.0) } else { r.cy-189.0-width/6.0 }
+    let y = top+width/6.0-(1.0-open)*(if r.narrow { 7.0 } else { 15.0 })
     let x = center-title_w*0.5
+    let alpha = 0.38+0.62*open
     if u.logo != 0 {
-        gl_image_uv(u.logo,x+1.0,y-title_w/6.0+4.0,title_w,title_w/3.0,0.0,0.0,1.0,1.0,0x120b03,0.6)
-        gl_image(u.logo,x,y-title_w/6.0,title_w,title_w/3.0,1.0)
+        gl_image_uv(u.logo,x-4.0,y-title_w/6.0+4.0,title_w+8.0,title_w/3.0+3.0,0.0,0.0,1.0,1.0,0x0b160a,alpha*0.31)
+        gl_image_uv(u.logo,x+1.0,y-title_w/6.0+3.0,title_w,title_w/3.0,0.0,0.0,1.0,1.0,0x120b03,alpha*0.57)
+        gl_image(u.logo,x,y-title_w/6.0,title_w,title_w/3.0,alpha)
     } else {
         let size = ui_fit(u.press,"Underbough",title_w,70.0,true)
-        ui_center(u.press,"Underbough",center,y+4.0,size,true,UI_INK,0.8)
-        ui_center(u.press,"Underbough",center,y,size,true,UI_HONEY,1.0)
+        ui_center(u.press,"Underbough",center,y+4.0,size,true,UI_INK,0.8*alpha)
+        ui_center(u.press,"Underbough",center,y,size,true,UI_HONEY,alpha)
     }
-    if r.narrow {
-        ui_center(u.press,"Drag to steer. Tap to show controls.",center,r.h-96.0,15.0,false,UI_MIST,1.0)
-    } else if device_tier() > 0 {
-        ui_type(u.press,"Drag to steer. Slide up to accelerate.",r.left+2.0,r.h-45.0,15.5,false,UI_MIST,0.94)
-    } else {
-        ui_type(u.press,"A / D   Steer       W   Accelerate       Esc   Pause",r.left+2.0,r.h-45.0,15.5,false,UI_MIST,0.94)
-    }
+    ui_start_hints(u,r)
 }
 
 priv fn ui_pause_header(u: Menu,r: Tableau) needs { GLDevice } {
