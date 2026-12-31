@@ -1,0 +1,128 @@
+/// Browser-only scheduling. These functions share the exact same generator
+/// and tile contract as the fallback. No mutable player state leaves the ride.
+namespace underbough
+
+priv const DEVICE_GROVE: bool = true
+
+
+priv fn library_ready(data: [f32]) -> bool needs { ImageHost } {
+    for k in 0..data.len()/ROOT_STRIDE {
+        let key = data[k*ROOT_STRIDE+7].to_i32()
+        if ImageHost.has(key)!=0 { continue }
+        let id = (key-1)/32
+        let variant = (key-1)%32
+        for lod in 0..3 {
+            let mesh: Vec<f32> = []
+            library_shape(mut mesh,id,variant,lod.to_i32())
+            if mesh.is_empty() || mesh.len()%36!=0 { return false }
+            let packed = gl_pack_static(mesh)
+            if ImageHost.template(key*3+lod.to_i32(),packed)==0 { return false }
+        }
+    }
+    true
+}
+
+priv fn device_instances(data: [f32]) -> Batch needs { ImageHost } {
+    if data.is_empty() { return empty_batch() }
+    if !library_ready(data) { return empty_batch() }
+    library_bounds(data,ImageHost.register(data))
+}
+
+priv fn device_grove_view(data: [f32]) needs { ImageHost } {
+    ImageHost.show(data)
+}
+
+// Include the whole playlist. Two routes can have the same seed and biome
+// here but approach different scenery at the end of the very same cell.
+priv fn device_schedule(m: TrailMap, n: i32, detail: i32, urgent: bool) -> i32 needs { ImageHost } {
+    if m.plan.len()>8*EPOCH { return -1 }
+    let key: [f64;160] = [0.0;160]
+    key[0] = m.seed.to_f64()
+    key[1] = m.depth.to_f64()
+    key[2] = m.edition.to_f64()
+    key[3] = if m.trial { 1.0 } else { 0.0 }
+    key[4] = m.limit
+    key[5] = m.offset
+    key[6] = n.to_f64()
+    key[7] = detail.to_f64()
+    for i in 0..m.plan.len() { key[i+8] = m.plan[i] }
+    ImageHost.request(key[0..8+m.plan.len()],if urgent { 1 } else { 0 })
+}
+
+priv fn bake_batch(slot: i32, move data: Vec<f32>) needs { ImageHost } {
+    if data.is_empty() { return }
+    let lo = pt(0.0,0.0,0.0)
+    let hi = lo
+    mesh_box(data,mut lo,mut hi)
+    let bounds: [f64;6] = [lo.x,lo.y,lo.z,hi.x,hi.y,hi.z]
+    let words = gl_pack_static(data)
+    ImageHost.emit(slot,words,bounds)
+}
+
+// Runs in an independent worker instance of this Wasm module. Nothing
+// here reads a clock, advances the ride RNG or touches the GPU.
+@export("ub_bake_trail")
+pub fn bake_trail(key: [f64]) -> i32 {
+    if key.len()<8 || key.len()>160 || (key.len()-8)%EPOCH!=0 { return 0 }
+    let m = make_map(key[0].to_u32(),key[1].to_u32(),key[2].to_i32(),key[3]!=0.0,
+                     key[4],key[5],key[8..key.len()])
+    let n = key[6].to_i32()
+    let detail = key[7].to_i32()
+    let near = detail>0
+    let z = n.to_f64()*16.0
+    let id = map_biome(m,z+8.0)
+    provide { ImageHost } {
+        let ribbon: u64 = (if near { 20 } else { 4 })*144
+        let surface = Vec.with_capacity<f32>(ribbon*GROUND_TREAD)
+        let banks = Vec.with_capacity<f32>(ribbon*(GROUND_LANES-GROUND_TREAD-1))
+        let patch = native_ground_mesh(mut surface,mut banks,m,z,near)
+        bake_batch(0,move surface)
+        bake_batch(1,move banks)
+        let roots: Vec<f32> = []
+        grove_instances(mut roots,m,n,detail,patch)
+        if roots.len()>288 || !library_ready(roots) { return 0 }
+        let wood: Vec<f32> = []
+        let garden: Vec<f32> = []
+        if near { garden_grow_on(mut garden,m,n,detail,patch) }
+        if id==0 { nurse_log(mut wood,mut garden,m,n,detail) }
+        bake_batch(2,move wood)
+        bake_batch(3,move garden)
+        let stand: Vec<f32> = []
+        let water: Vec<f32> = []
+        stream_scenery(mut stand,mut water,m,n,detail,patch)
+        bake_batch(4,move stand)
+        bake_batch(5,move water)
+        let tiles: [i32;2] = [patch.lines[0].left,patch.lines[patch.lines.len()-1].right]
+        ImageHost.finish(tiles,roots)
+    }
+    1
+}
+
+priv fn received_mesh(data: [f64], slot: u64) -> Batch {
+    let i = slot*7
+    let b = empty_batch()
+    b.color = data[i].to_u32()
+    b.lo = pt(data[i+1],data[i+2],data[i+3])
+    b.hi = pt(data[i+4],data[i+5],data[i+6])
+    b
+}
+
+priv fn device_collect(m: TrailMap, n: i32, detail: i32) -> Option<TrailCell> needs { GLDevice, ImageHost } {
+    let data: [f64;44] = [0.0;44]
+    let roots: [f32;288] = [0.0;288]
+    let count = ImageHost.receive(mut data,mut roots)
+    if count<0 || count>288 { return .None }
+    let z = n.to_f64()*16.0
+    let mid = map_base(m,z+8.0)
+    let slope = (map_base(m,z+16.0).y-map_base(m,z).y)/16.0
+    let cell = TrailCell {
+        index:n, detail, stamp:terrain_signature(m,n), id:map_biome(m,z+8.0), mid, slope,
+        from_tile:data[42].to_i32(), to_tile:data[43].to_i32(),
+        ground:received_mesh(data,0), banks:received_mesh(data,1),
+        trees:received_mesh(data,2), garden:received_mesh(data,3),
+        stand:received_mesh(data,4), water:received_mesh(data,5),
+        instances:device_instances(roots[0..count.to_u64()])
+    }
+    if count>0 && cell.instances.color==0 { unlink_cell(cell); return .None }
+    .Some(move cell)
+}

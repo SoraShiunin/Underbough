@@ -1,13 +1,14 @@
 namespace underbough
 
 /// A tile covers about six metres across by eight along the trail.
-/// Compute albedo once on first use. The device filters the mip pyramid
-/// as the camera moves. The mesh supplies colour and orientation.
+/// The opaque surface carries pigment and an independent physical relief.
+/// Keep colour variation out of the relief so a dye edge casts no shadow.
 @derive(Copy)
 priv struct TextureTone {
     red: f64
     green: f64
     blue: f64
+    relief: f64 = 0.5
 }
 
 priv fn texture_rgb(r: f64, g: f64, b: f64) -> TextureTone {
@@ -15,7 +16,19 @@ priv fn texture_rgb(r: f64, g: f64, b: f64) -> TextureTone {
 }
 
 priv fn texture_mix(a: TextureTone, b: TextureTone, t: f64) -> TextureTone {
-    texture_rgb(mix(a.red, b.red, t), mix(a.green, b.green, t), mix(a.blue, b.blue, t))
+    TextureTone { red: mix(a.red,b.red,t), green: mix(a.green,b.green,t),
+        blue: mix(a.blue,b.blue,t), relief: mix(a.relief,b.relief,t) }
+}
+
+priv fn texture_height(pigment: TextureTone, height: f64) -> TextureTone {
+    TextureTone { red: pigment.red, green: pigment.green, blue: pigment.blue,
+        relief: bound(height,0.06,0.94) }
+}
+
+// The WebGL adapter reads this channel as height and forces terrain and
+// mineral fragments opaque. Fixed-function devices retain literal alpha.
+priv fn texture_fourth(tone: TextureTone) -> u8 {
+    if DEVICE_HAZE != 0 { texture_byte(tone.relief) } else { 255 }
 }
 
 @overflow(wrap)
@@ -122,8 +135,21 @@ priv fn texture_wood(p: TexturePatch) -> TextureTone {
     let bevel = 1.0-smooth(0.0,0.004,(joint-0.008).abs())
     let patina = 0.083*(texture_lattice(stave,1,361)-0.5)
     let cut = end*(0.36+0.12*stream)-0.082*bevel
-    shade *= 0.69+face*(0.31+patina-cut)
-    texture_rgb(shade+0.035,shade-0.045*late,shade-0.068*late-0.036*stream)
+    // Rays of resin cling to the shoulders of the darker growth rings.
+    // Split fibres terminate at each end joint. The broad raised shoulders
+    // of a plank survive downsampling longer than its narrow dark kerf.
+    let resin = smooth(0.47,0.84,0.54*pores+0.46*stream)*(1.0-late)
+    let worn = smooth(0.09,0.55,gap)
+    let bevelled = smooth(0.0,0.052,gap)
+    let split = pressure*(crack+0.31*(1.0-smooth(0.003,0.016,
+                (seam+0.034+0.041*pores).abs())))
+    shade *= 0.61+face*(0.39+patina-cut+0.06*resin)
+    let honey = 0.067*resin+0.039*worn
+    let pigment = texture_rgb(shade+0.040,shade-0.054*late+honey,shade-0.076*late-0.046*stream+0.58*honey)
+    let fibre = 0.079*stream+0.067*pores+0.028*p.chips-0.064*late
+    let relief = 0.19+bevelled*(0.245+fibre+0.042*worn-0.080*knot+
+                 0.038*rim-0.235*split-0.217*end+0.044*bevel)
+    texture_height(pigment,relief)
 }
 
 /// A joined blade and side lobes around one petiole. The signed distance
@@ -191,7 +217,8 @@ priv fn texture_litter(p: TexturePatch, id: i32, base: TextureTone) -> TextureTo
             } else {
                 texture_rgb(0.72*dye,dye+0.14,0.59*dye)
             }
-            let pigment = texture_rgb(tone.red*blade,tone.green*blade,tone.blue*blade)
+            let pigment = texture_height(texture_rgb(tone.red*blade,tone.green*blade,tone.blue*blade),
+                                         result.relief+0.079+0.38*rib+0.045*fold)
             result = texture_mix(result,pigment,edge*scatter*0.91)
         }
     }
@@ -216,7 +243,9 @@ priv fn texture_forest(p: TexturePatch, id: i32) -> TextureTone {
         let spore = smooth(0.82, 0.97, p.grit) * turf
         texture_rgb(value + spore * 0.24, value - 0.15 * turf, value + 0.113 * turf)
     }
-    texture_litter(p, id, tone)
+    let tuft = if id == 1 { 0.18 } else if id == 8 { 0.067 } else { 0.116 }
+    let soil = 0.33+0.14*p.scale+0.121*p.chips+0.062*p.grit+tuft*turf+0.62*speck
+    texture_litter(p,id,texture_height(tone,soil))
 }
 
 /// A warped lattice underlies both the split rock faces and the brine
@@ -240,7 +269,9 @@ priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
         let rise = 0.225*rim+0.107*lace*crust-0.205*cut
         let glaze = 0.825+0.10*p.chips+0.037*crust+rise+dust
         let wet = brine*std.f64.max(0.0,1.0-0.97*rim-0.29*lace)
-        return texture_rgb(glaze-0.548*wet,glaze-0.411*wet,glaze-0.191*wet)
+        let lip = 0.51+0.12*crust+rise
+        return texture_height(texture_rgb(glaze-0.548*wet,glaze-0.411*wet,glaze-0.191*wet),
+                              mix(lip,0.31,wet))
     }
     if id == 7 {
         let scour = texture_noise(x+y,y+0.041*p.wash,7,48,788)
@@ -249,7 +280,8 @@ priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
         let blue = (1.0-frost)*(1.0-0.52*cut)
         let clear = 0.85+p.chips*0.063+0.117*crystal+0.093*scour+dust*0.51
         let fissure = cut*(1.0-frost)
-        return texture_rgb(clear-0.23*blue-0.138*fissure,clear-0.083*blue-0.079*fissure,clear+0.05*blue)
+        return texture_height(texture_rgb(clear-0.23*blue-0.138*fissure,clear-0.083*blue-0.079*fissure,clear+0.05*blue),
+                              0.42+frost*(0.14+0.136*scour+0.053*p.chips)-0.23*fissure)
     }
     let vein = 1.0-smooth(0.008,0.05,(p.scale+0.08*p.chips-0.61).abs())
     let ridge = 0.09*rim-0.38*cut
@@ -257,12 +289,14 @@ priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
     let material = 0.6+0.33*mineral+0.102*p.grit+0.056*p.chips+dust
     if id == 12 {
         let dark = material+ridge-0.082*lichen
-        return texture_rgb(dark-0.066*p.wash,dark+0.054*vein,dark+0.045*p.wash)
+        return texture_height(texture_rgb(dark-0.066*p.wash,dark+0.054*vein,dark+0.045*p.wash),
+                              0.38+0.21*mineral+0.12*p.chips+ridge+0.03*vein)
     }
     if id == 3 {
         let feldspar = smooth(0.64,0.88,p.grit+0.10*p.chips)
         let grey = material+0.15*feldspar+0.17*vein*(1.0-lichen)+ridge*0.78
-        return texture_rgb(grey-0.065*lichen,grey,grey-0.12*lichen)
+        return texture_height(texture_rgb(grey-0.065*lichen,grey,grey-0.12*lichen),
+                              0.30+0.32*mineral+0.12*p.chips+0.059*feldspar+0.70*ridge)
     }
     let rust = id == 15
     let bed = texture_noise(x,y+p.wash*0.042,3,32,256)
@@ -274,7 +308,8 @@ priv fn texture_stone(p: TexturePatch, id: i32) -> TextureTone {
     let clay = material+0.156*(bed-0.5)+0.05*band-streak+
                ridge*gouge*(if rust { 0.48 } else { 0.83 })
     let oxide = if rust { 0.19*bed-0.036*band } else { 0.10*lichen }
-    texture_rgb(clay+0.049,clay-oxide*0.69,clay-oxide)
+    let ledge = 0.34+0.23*bed+0.1*mineral+0.07*band+ridge*gouge*0.62-streak
+    texture_height(texture_rgb(clay+0.049,clay-oxide*0.69,clay-oxide),ledge)
 }
 
 /// Chips of bleached shells collect in the quiet troughs. Their crescent
@@ -295,7 +330,7 @@ priv fn texture_shell(p: TexturePatch, base: TextureTone, wave: f64) -> TextureT
     let a = (dx*c+dy*s)/(0.119+0.45*roll)
     let b = (dy*c-dx*s)/0.146
     let chip = (1.0-smooth(0.57,1.15,a*a+b*b))*smooth(0.27,0.79,a*a+(b+0.52)*(b+0.52))
-    let pearl = texture_rgb(0.99,0.93-0.49*roll,0.75+0.6*roll)
+    let pearl = texture_height(texture_rgb(0.99,0.93-0.49*roll,0.75+0.6*roll),base.relief+0.14)
     texture_mix(base,pearl,chip*(0.78-0.183*wave))
 }
 
@@ -311,12 +346,13 @@ priv fn texture_tidal(p: TexturePatch, id: i32) -> TextureTone {
         let ripple = (0.017+0.025*drift)*wave
         let sand = 0.761+0.67*change+0.098*p.scale+0.038*p.chips+ripple
         let lagoon = texture_rgb(sand+0.087*shell_dust,sand+0.037,sand+0.056*p.wash)
-        return texture_shell(p,lagoon,wave)
+        return texture_shell(p,texture_height(lagoon,0.46+0.137*wave+0.105*p.chips+0.041*p.grit),wave)
     }
     if id == 9 {
         let bank = smooth(0.27,0.62,0.60*p.wash+0.40*p.chips)
         let stone = 0.656+0.21*p.scale+0.11*p.chips+0.042*wave+change
-        return texture_shell(p,texture_rgb(stone+0.036,stone-0.065*bank,stone+0.055*bank),wave)
+        let shingle = texture_rgb(stone+0.036,stone-0.065*bank,stone+0.055*bank)
+        return texture_shell(p,texture_height(shingle,0.33+0.16*p.scale+0.19*p.chips+0.08*wave+0.094*p.grit),wave)
     }
     let wet = smooth(0.31,0.66,p.wash*0.67+p.scale*0.24+0.09*p.grit)
     let silt = smooth(0.57,0.83,0.49*drift+0.32*p.wash+0.19*p.chips)
@@ -324,9 +360,10 @@ priv fn texture_tidal(p: TexturePatch, id: i32) -> TextureTone {
     let ripple = (0.035+0.05*wet)*wave
     if id == 5 {
         let peat = texture_rgb(mud-0.11*wet,mud+0.03*wet,mud+0.092*wet+ripple)
-        return texture_litter(p,id,peat)
+        return texture_litter(p,id,texture_height(peat,0.48+0.16*p.chips-0.158*wet+0.062*silt))
     }
-    texture_rgb(mud+ripple,mud+0.063*wet+ripple,mud+0.094*wet+ripple)
+    texture_height(texture_rgb(mud+ripple,mud+0.063*wet+ripple,mud+0.094*wet+ripple),
+                   0.49+0.073*p.chips+0.081*silt-0.13*wet+0.103*wave)
 }
 
 priv fn texture_dune(p: TexturePatch) -> TextureTone {
@@ -342,7 +379,8 @@ priv fn texture_dune(p: TexturePatch) -> TextureTone {
     let sand = 0.786+0.083*p.wash+0.052*p.scale+0.024*p.chips+
                  0.054*(p.grain-0.52)+(0.021+0.087*drift)*lee+
                  0.017*(1.0-drift)*spur-0.086*sorted*(1.0-0.43*lee)
-    texture_rgb(sand+0.033,sand+0.031*p.grit,sand-0.071*drift+0.052*p.grit)
+    let ridge = 0.42+0.12*p.wash+(0.076+0.135*drift)*lee+0.042*(1.0-drift)*spur+0.044*p.grit
+    texture_height(texture_rgb(sand+0.033,sand+0.031*p.grit,sand-0.071*drift+0.052*p.grit),ridge)
 }
 
 priv fn texture_sample(id: i32, u: f64, v: f64, grain: f64) -> TextureTone {
@@ -381,6 +419,7 @@ pub fn surface_pixels(id: i32, side: i32) -> Vec<u8> {
             pixels[i] = texture_byte(shade.red)
             pixels[i + 1] = texture_byte(shade.green)
             pixels[i + 2] = texture_byte(shade.blue)
+            pixels[i + 3] = texture_fourth(shade)
         }
     }
     pixels
@@ -395,7 +434,10 @@ test "surface maps wrap in both directions for every habitat" {
         assert (a.green - b.green).abs() < 0.00001
         assert (a.blue - b.blue).abs() < 0.00001
         let pixels = surface_pixels(id, 8)
-        assert pixels.len() == 256 && pixels[3] == 255 && pixels[255] == 255
+        assert (a.relief-b.relief).abs() < 0.00001
+        assert pixels.len() == 256
+        if DEVICE_HAZE == 0 { assert pixels[3] == 255 && pixels[255] == 255 }
+        else { assert pixels[3] < 255 && pixels[255] < 255 }
     }
     assert surface_pixels(2, 0).is_empty()
     assert surface_pixels(-1, 64).is_empty()

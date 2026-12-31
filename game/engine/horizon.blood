@@ -1,0 +1,217 @@
+/// Long-distance scenery. Stable landforms follow the route's mean grade.
+/// The source atlas remains a palette, not the shape of the whole valley.
+namespace underbough
+
+// Offsets in panel widths, chosen to frame different painted peaks and
+// saddles. Salt Playa's crop also aligns with its reflected mountain band.
+priv const HORIZON_CROP: [f64;17] = [
+    0.000,0.213,0.445,0.086,0.602,0.304,0.221,0.575,0.695,
+    0.367,0.139,0.517,0.633,0.000,0.394,0.072,0.360
+]
+priv const HORIZON_FRINGE: [f64;17] = [
+    0.016,0.005,0.009,0.003,0.007,0.006,0.002,0.003,0.007,
+    0.002,0.005,0.008,0.002,0.004,0.000,0.002,0.001
+]
+
+// Use integral harmonics so every profile closes at exactly one turn.
+// Height is a fraction of distance. The same recipe works at three scales.
+priv fn horizon_shape(i: u64, angle: f64, phase: f64) -> f64 {
+    let gulf = (angle*3.0+phase).cos()
+    let fold = (angle*7.0-phase).sin()
+    let mass = 0.49+0.23*gulf+0.13*fold
+    let ledge = 1.0-(angle*13.0+phase+1.3*(angle*5.0+phase).cos()).sin().abs()
+    let cut = (angle*29.0+phase).sin()*(angle*11.0-phase).cos()
+    let knob = 0.5+0.5*(angle*19.0-3.4*fold+phase).cos()
+    let ridge = mass+0.23*ledge+0.067*cut
+    if i == 0 {
+        // Redwood Trails. Long fan-shaped ravines below a serrated
+        // line of emergent crowns, with occasional double leaders.
+        let spire = 1.0-(angle*34.0+1.6*fold+cut).sin().abs()
+        return 0.037+0.124*mass+0.045*ledge+spire*(0.024+0.042*knob)
+    }
+    match i {
+        // Fern Basin, Birch Run. Bowl-shaped terraces and rolling copses.
+        1 => 0.025+0.155*mass*mass+0.028*knob+0.021*smooth(0.54,0.63,ridge),
+        2 => 0.029+0.095*mass+0.022*knob+0.008*cut,
+        // Granite Shelf. Fluted buttresses above a glacial shoulder.
+        3 => 0.044+0.097*mass+0.081*ledge*ledge+0.043*smooth(0.50,0.67,ridge),
+        // Maple Vale, Alder Marsh. Domed hillside crowns and low islands.
+        4 => 0.021+0.094*ridge+0.034*knob.sqrt()+0.013*fold,
+        5 => 0.020+0.047*mass+0.032*smooth(0.57,0.72,ridge)+0.009*knob,
+        // Ochre Gorge. Deep clefts in broad, square caprock.
+        6 => 0.033+0.047*mass+0.102*smooth(0.35,0.51,mass+0.13*cut)+0.008*ledge,
+        // Snowline. Steep aretes broken by long snow saddles.
+        7 => 0.012+0.203*mass+0.067*ledge+0.014*cut,
+        // Bamboo Hollow. Limestone towers rise in groups behind the canes.
+        8 => 0.028+0.061*mass+(0.055+0.18*mass)*smooth(0.34,0.93,knob+0.16*cut),
+        // Heather Coast. Rounded headlands, open to seaward.
+        9 => 0.014+0.118*mass*mass+0.016*smooth(0.35,0.64,ridge),
+        // Silvercanopy. High, broad caps echo the foreground mushrooms.
+        10 => 0.028+0.079*mass+(0.052+0.052*ledge)*smooth(0.29,0.48,knob),
+        // Estuary Tangle. Scalloped tidal islets.
+        11 => 0.016+0.046*smooth(0.39,0.68,mass)+0.021*knob+0.011*ledge,
+        // Basalt Breakers. Staggered organ-pipe columns on a broken shelf.
+        12 => 0.026+0.052*mass+0.038*smooth(0.44,0.53,ridge)+0.082*smooth(0.67,0.79,knob),
+        // Limestone bench, fans and turrets under water.
+        13 => 0.033+0.065*mass+0.070*smooth(0.48,0.81,ridge+0.13*cut)+
+            0.026*smooth(0.10,0.75,(angle*37.0+1.6*cut).sin()),
+        // Erg Dunes. A steep slip face opposite each long windward slope.
+        14 => 0.042+0.041*mass+0.027*(angle*6.0+1.13*gulf+phase+0.66*fold).sin(),
+        // Painted Badlands. Erosion steps below isolated hoodoos.
+        15 => 0.026+0.054*mass+0.035*smooth(0.37,0.48,ridge)+
+            0.049*smooth(0.63,0.69,ridge)+0.048*ledge*ledge,
+        // Salt Playa. Negative space on the flats below distant ranges.
+        _ => 0.014+0.039*mass+0.039*smooth(0.53,0.78,ridge)+0.004*cut,
+    }
+}
+
+@derive(Copy)
+priv struct HorizonAnchor {
+    mean_x: f64 = 0.0
+    z: f64 = 0.0
+    grade: f64 = 0.23
+    turn: f64 = 0.0
+    key: u32 = 0
+}
+
+priv fn panorama_anchor(mut p: Panorama, m: TrailMap, z: f64, grade: f64) {
+    let key = decor(m.seed^0x8402af71)
+    p.horizon = HorizonAnchor { mean_x: -m.profile[9], z, grade,
+        turn: 0.13*(key.to_f64()/4294967296.0-0.5), key }
+}
+
+// Translate, don't swivel, when the camera moves. Limit the displacement
+// inside each cylinder even when flying 40 metres uphill or off axis.
+priv fn horizon_offset(anchor: HorizonAnchor, eye: Point, amount: f64) -> Point {
+    let dx = anchor.mean_x-eye.x
+    let dz = anchor.z-eye.z
+    let dy = 2.4-anchor.grade*anchor.z-eye.y
+    let fade = amount/(1.0+(dx*dx+dy*dy+dz*dz)/2500.0).sqrt()
+    plus(eye,times(pt(dx,dy,dz),fade))
+}
+
+// Side ridges are fixed in the world. The view walks along them without
+// moving a pixel of their painted surface relative to the terrain. Store
+// coordinates relative to a nearby 96 m origin for long-running rides.
+priv fn horizon_column(i: u64, anchor: HorizonAnchor, side: f64, z: f64, station: f64) -> VistaColumn {
+    let world = station+z
+    let phase = (anchor.key%8192).to_f64()*0.00073+1.43*side+i.to_f64()*0.637
+    let bend = (world*0.006+phase).sin()
+    let rise = horizon_shape(i,world/310.0+0.15*bend,phase)
+    let reach = if i==13 { 106.0 } else { 158.0 }
+    let distance = reach+8.0*bend
+    let high = 1.33*reach*rise
+    let x = side*distance
+    // Mirror at a station boundary, always inside the atlas gutter.
+    let panel = (world+side*120.0+i.to_f64()*36.0)/384.0
+    let uv = 1.0-(panel-2.0*(0.5*panel).floor()-1.0).abs()
+    VistaColumn { x, z, top: high-z*anchor.grade, base: -z*anchor.grade-34.0,
+        u: 0.042+0.916*uv, strength: 0.59+0.13*bend }
+}
+
+priv fn horizon_edge(mut band: RidgeBand, c: VistaColumn, i: u64, level: u64) {
+    let y = if level==0 { c.top } else if level==1 { c.top-2.8 } else { c.base }
+    let rock = i==13
+    let u = if rock { c.z/32.0 } else { c.u }
+    let uv = if level==2 { 0.956 } else { 0.806-0.0018*(c.top-c.base-34.0)+0.018*level.to_f64() }
+    let v = if rock { (y-c.base)/24.0 } else {
+        (339.0*VISTA_ROWS[i].to_f64()+6.0+324.0*uv)/1024.0
+    }
+    let fade = if level==1 { c.strength } else { 0.0 }
+    vert(mut band.verts,pt(c.x,y,c.z),pt(0.0,1.0,0.0),0xffffff,fade,u,v)
+    band.transmission.push(fade.to_f32())
+}
+
+priv fn horizon_mesh(mut band: RidgeBand, i: u64, anchor: HorizonAnchor, station: f64) {
+    band.verts.clear()
+    band.transmission.clear()
+    let sides: u64 = if i==9 || i==12 { 1 } else { 2 }
+    for j in 0..sides {
+        let side = if j==0 { -1.0 } else { 1.0 }
+        let a = horizon_column(i,anchor,side,-480.0,station)
+        for k in 1..=80 {
+            let b = horizon_column(i,anchor,side,12.0*k.to_f64()-480.0,station)
+            for row in 0..2 {
+                horizon_edge(mut band,a,i,row)
+                horizon_edge(mut band,b,i,row)
+                horizon_edge(mut band,b,i,row+1)
+                horizon_edge(mut band,a,i,row)
+                horizon_edge(mut band,b,i,row+1)
+                horizon_edge(mut band,a,i,row+1)
+            }
+            a = b
+        }
+    }
+}
+
+priv fn horizon_fade(z: f64) -> f64 {
+    1.0-smooth(259.0,421.0,z.abs())
+}
+
+priv fn horizon_draw(mut scene: VistaScene, anchor: HorizonAnchor, eye: Point, texture: u32)
+    needs { GLDevice } {
+    let station = 96.0*(eye.z/96.0+0.5).floor()
+    if scene.flank_id!=scene.habitat || scene.station!=station || scene.flank_key!=anchor.key {
+        horizon_mesh(mut scene.flanks,air_index(scene.habitat),anchor,station)
+        scene.station = station
+        scene.flank_id = scene.habitat
+        scene.flank_key = anchor.key
+        scene.flanks.paint = 0
+    }
+    // A vertex belongs to just one station. Match the foothill tint and
+    // fade only the crest lane, as both ends already have zero opacity.
+    let paint = scene.foothills.paint
+    let repaint = scene.flanks.paint!=paint
+    scene.flanks.paint = paint
+    let r = ((paint>>16)&255).to_f32()*(1.0/255.0)
+    let g = ((paint>>8)&255).to_f32()*(1.0/255.0)
+    let b = (paint&255).to_f32()*(1.0/255.0)
+    let strength = scene.foothills.strength.to_f32()
+    let travel = eye.z-station
+    for j in 0..scene.flanks.transmission.len() {
+        let idx = 12*j
+        if repaint {
+            scene.flanks.verts[idx+2] = r
+            scene.flanks.verts[idx+3] = g
+            scene.flanks.verts[idx+4] = b
+        }
+        let a = scene.flanks.transmission[j]
+        if a>0.0 {
+            let dz = scene.flanks.verts[idx+11].to_f64()-travel
+            scene.flanks.verts[idx+5] = a*strength*horizon_fade(dz).to_f32()
+        }
+    }
+    gl_push(anchor.mean_x,-anchor.grade*station,station,0.0,0.0,0.0,1.0)
+    gl_draw(scene.flanks.verts,texture,19)
+    gl_pop()
+}
+
+test "panorama side ridges lock to the route and hand off outside sight" {
+    let p = panorama_new(1)
+    let m = make_map(137,0,3,false,0.0,0.0,ride_course(0))
+    panorama_anchor(mut p,m,12000.0,0.246)
+    let anchor = p.horizon
+    let eye = pt(0.0,-2945.0,12000.0)
+    let far = horizon_offset(anchor,eye,0.116)
+    let near = horizon_offset(anchor,eye,0.41)
+    assert (near.y-eye.y).abs() > (far.y-eye.y).abs()
+    assert horizon_fade(432.0)==0.0 && horizon_fade(-432.0)==0.0
+    let band = vista_scene()
+    for i in 0..17 {
+        let a = horizon_column(i,anchor,-1.0,216.0,12000.0)
+        let b = horizon_column(i,anchor,-1.0,120.0,12096.0)
+        assert a.x==b.x && a.u==b.u && a.strength==b.strength
+        assert (a.top-b.top+96.0*anchor.grade).abs()<0.000001
+        horizon_mesh(mut band.flanks,i,anchor,12000.0)
+        let sides: u64 = if i==9 || i==12 { 1 } else { 2 }
+        assert band.flanks.verts.len()==sides*80*12*12
+        for j in 0..band.flanks.transmission.len() {
+            let idx = 12*j
+            if sides==1 { assert band.flanks.verts[idx+9]<0.0 }
+            if i!=13 {
+                let v = band.flanks.verts[idx+1]*1024.0-339.0*VISTA_ROWS[i].to_f32()
+                assert v>=6.0 && v<=330.0
+            }
+        }
+    }
+}

@@ -158,6 +158,7 @@ priv fn material_render(mut job: MaterialBake, src: [u8], size: u64, id: u64, ro
             let r = texture_byte(tone.red)
             let g = texture_byte(tone.green)
             let b = texture_byte(tone.blue)
+            job.pixels[k+3] = texture_fourth(tone)
             if !art {
                 job.pixels[k] = r
                 job.pixels[k+1] = g
@@ -169,6 +170,12 @@ priv fn material_render(mut job: MaterialBake, src: [u8], size: u64, id: u64, ro
             let dg = sample.green-bias.mean.green
             let db = sample.blue-bias.mean.blue
             let luma = (2.0*dr+5.0*dg+db)*0.125
+            // Blend a little scanned fibre or grit into the procedural
+            // relief. Luminance alone would emboss stains and pigment.
+            if DEVICE_HAZE != 0 {
+                let etched = bound(luma*0.00051,-0.036,0.036)
+                job.pixels[k+3] = texture_byte(tone.relief+etched)
+            }
             // The original redwood ramp turns from deep red in old
             // checks to pale amber in worn fibres. Anchor its midpoint
             // at the measured tile mean and let the mesh tint the crown.

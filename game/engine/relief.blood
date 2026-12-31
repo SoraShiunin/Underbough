@@ -31,23 +31,26 @@ priv fn stone_colour(u: f64, v: f64, kind: u64, dust: f64) -> TextureTone {
         let drop = smooth(0.84,0.999,(z*TAU*8.0+1.6*beds+0.58*rift+0.47).sin())
         let band = 0.13*lip-0.14*drop+0.22*(beds-0.5)+0.18*(gritstone-0.5)
         let c = wash + 0.59*grain + band - cleft*0.42
-        return texture_rgb(c+0.055,c+0.016*lip,c-0.06*(1.0-beds))
+        let height = 0.41+0.2*beds+0.126*gritstone+0.13*lip-0.138*drop-0.49*cleft+0.07*fold
+        return texture_height(texture_rgb(c+0.055,c+0.016*lip,c-0.06*(1.0-beds)),height)
     }
     if kind == 2 {
         // Fluted limestone with little solution holes and mottled algae.
         let pock = 1.0-smooth(0.04,0.26,fleck+0.5+grit*0.34)
         let c = wash+grain+0.085*frost-0.18*pock-0.6*cleft
-        return texture_rgb(c-0.09*frost,c+0.046,c+0.06*frost)
+        let height = 0.47+0.22*cloud+0.132*fleck-0.23*pock-0.67*cleft+0.067*grit
+        return texture_height(texture_rgb(c-0.09*frost,c+0.046,c+0.06*frost),height)
     }
     if kind == 3 {
         let c = 0.47+0.51*wash+0.63*grain+0.13*pocket+0.18*frost-0.10*seam
         let blue = (1.0-cloud)*0.065
-        return texture_rgb(c-blue,c,c+blue)
+        return texture_height(texture_rgb(c-blue,c,c+blue),0.45+0.17*frost+0.036*pocket-0.095*seam+0.083*fleck)
     }
     // A mix of pale quartz grains, green-gold lichen islands and dark joints.
     let quartz = 1.0-smooth(0.008,0.055,(rift-0.15+0.11*fleck+0.036*grit).abs())
     let c = wash+grain-cleft+quartz*(0.08+0.19*cloud)
-    return texture_rgb(c+0.026*frost,c+0.088*frost,c-0.135*frost)
+    let height = 0.46+0.24*cloud+0.11*rift+0.143*fleck+0.071*grit-0.79*cleft+0.059*quartz
+    return texture_height(texture_rgb(c+0.026*frost,c+0.088*frost,c-0.135*frost),height)
 }
 
 // At the old prefetch boundary a complete stone family was generated in
@@ -76,6 +79,7 @@ priv fn stone_step(mut job: StoneBake, kind: u64, budget: u64) -> bool {
             job.pixels[k] = texture_byte(col.red)
             job.pixels[k+1] = texture_byte(col.green)
             job.pixels[k+2] = texture_byte(col.blue)
+            job.pixels[k+3] = texture_fourth(col)
         }
     }
     job.rows = end
@@ -110,13 +114,28 @@ priv fn water_pixels() -> Vec<u8> {
 /// UV tag for the fully textured islands, transmission (negative for
 /// flowing water) and coating (1 for ceramic, 2 for a mineral film).
 priv fn tread_response(id: i32) -> [f32;8] {
-    if id == 0 { return [0.026,4.0,0.16,0.29,0.86,0.0,0.0,0.0] }
-    if id == 16 { return [0.017,4.0,0.096,0.15,0.85,0.0,0.0,2.0] }
-    if id == 7 { return [0.022,3.0,0.22,0.42,0.88,0.0,0.0,0.0] }
-    if id == 5 || id == 11 { return [0.034,4.0,0.32,0.28,0.85,0.0,0.0,0.0] }
-    if id == 14 || id == 13 { return [0.021,5.0,0.28,0.12,0.86,0.0,0.0,0.0] }
-    if id == 3 || id == 6 || id == 12 || id == 15 { return [0.042,4.0,0.43,0.09,0.84,0.0,0.0,0.0] }
-    [0.033,4.0,0.39,0.08,0.85,0.0,0.0,0.0]
+    // Keep detail frequencies integral. The longitudinal rebase then
+    // falls on the same texel even when neighbouring habitats mix.
+    match id {
+        0 => [0.037,5.0,0.16,0.38,0.84,0.0,0.0,0.0], // polished cedar
+        1 => [0.049,5.0,0.42,0.07,0.85,0.0,0.0,0.0], // cushion moss
+        2 => [0.038,4.0,0.35,0.11,0.85,0.0,0.0,0.0], // leaf litter
+        3 => [0.053,4.0,0.39,0.18,0.84,0.0,0.0,0.0], // cut granite
+        4 => [0.043,3.0,0.34,0.12,0.85,0.0,0.0,0.0], // curled maple leaves
+        5 => [0.036,5.0,0.29,0.31,0.84,0.0,0.0,0.0], // waterlogged peat
+        6 => [0.049,4.0,0.40,0.08,0.84,0.0,0.0,0.0], // ochre
+        7 => [0.032,4.0,0.23,0.43,0.91,0.0,0.0,0.0], // ice under frost
+        8 => [0.035,5.0,0.31,0.14,0.85,0.0,0.0,0.0], // bamboo fibres
+        9 => [0.046,4.0,0.43,0.22,0.84,0.0,0.0,0.0], // coastal shingle
+        10 => [0.041,4.0,0.38,0.16,0.85,0.0,0.0,0.0], // silver spores
+        11 => [0.034,5.0,0.26,0.36,0.84,0.0,0.0,0.0], // tidal mud
+        12 => [0.055,4.0,0.45,0.25,0.83,0.0,0.0,0.0], // fractured basalt
+        13 => [0.033,5.0,0.24,0.16,0.86,0.0,0.0,0.0], // reef sand
+        14 => [0.038,5.0,0.26,0.06,0.86,0.0,0.0,0.0], // lee ripples
+        15 => [0.046,3.0,0.37,0.07,0.83,0.0,0.0,0.0], // painted clay
+        16 => [0.024,4.0,0.094,0.18,0.85,0.0,0.0,2.0], // salt crystal
+        _ => [0.033,4.0,0.39,0.08,0.85,0.0,0.0,0.0]
+    }
 }
 
 test "weathered stone staging restarts cleanly and produces identical texels" {
@@ -138,5 +157,6 @@ test "weathered stone is periodic across both axes" {
         assert (c.red-d.red).abs() < 0.00001
         assert (c.green-d.green).abs() < 0.00001
         assert (c.blue-d.blue).abs() < 0.00001
+        assert (c.relief-d.relief).abs() < 0.00001
     }
 }

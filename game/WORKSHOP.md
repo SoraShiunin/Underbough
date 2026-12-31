@@ -8,9 +8,11 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 | Ball movement, collisions, jumps, timing | ride.blood, rider.blood, contacts.blood, contacts_native.blood, steering.blood, clock.blood |
 | Hollow entry, tunnel and landing | passage.blood, shaft.blood, contacts_native.blood |
 | Routes, forks, biome transitions and surfaces | roadmap.blood, sections.blood, terrain.blood, ground.blood, biomes.blood |
+| Scenery sequences, companion planting and grounding | compositions.blood, ecology.blood, garden.blood, ground.blood |
+| Reusable models, shape variants and distance cuts | library.blood, silhouettes.blood, trees.blood, streaming.blood |
 | Plants, bark, roots, rock and landmarks | habitats.blood, trees.blood, bark.blood, garden.blood, geology.blood, landmarks.blood, nurse_log.blood |
 | Mesh primitives, UVs and material tiles | geometry.blood, mesh.blood, materials.blood, surface_pixels.blood, relief.blood, device_material.blood |
-| Light, fog, sky, scenery, animals and precipitation | atmosphere.blood, panorama.blood, sky.blood, graphics.blood |
+| Light, fog, sky, scenery, animals and precipitation | atmosphere.blood, horizon.blood, panorama.blood, sky.blood, graphics.blood |
 | View distance, upload schedule, detail tiers and draw order | corridor.blood, streaming.blood, stage.blood, lens.blood |
 | Ball presets, patterns, paint and editor | glazes.blood, ceramic.blood, pigments.blood, turntable.blood |
 | Camera and instant replay | camera.blood, flight.blood, replay.blood |
@@ -20,6 +22,12 @@ Edit the Blood source directly. Each platform uses the same gameplay files. The 
 | Trail marks, spray and loose grains | traces.blood |
 | Sky events, sighting credits and Freecam skies | encounters.blood, sky_journey.blood, sky_display.blood, fieldbook.blood |
 | Impact samples, atmospheric beds and rotating music | soundstage.blood, sound_windows.blood |
+
+## Browser scenery
+
+Start with Redwood Trails (biome 0) when changing a scenic sequence. Keep the entrance, focal point and exit on one section seed. Use ecology.blood to reserve the trail, water and landmark clearances. Keep each variant's outline, origin and tint consistent across the three detail levels.
+
+The browser packer substitutes web/parallel.blood for the native engine/parallel.blood. Both the worker and immediate browser path use the same Blood generators. Keep the request layout and bounds in sync with web/trail.js, and the 12-float instance layout with web/driver.js. The browser owns buffer uploads and instanced draws. Change sun coverage and cache policy in web/device_material.blood and preserve the matching depth transforms in the driver.
 
 ## Editing rules
 

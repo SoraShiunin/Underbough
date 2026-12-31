@@ -1,7 +1,35 @@
 // GLES 1.1 client arrays and the fixed-function subset used by the Blood
 // graphics service. The WebGL2 context is exclusive to this adapter.
+// Only instanced VAOs enable these three attributes. A disabled stretch
+// defaults to zero, so regular scenery, HUD quads and the ball pass through.
+const GROVE_VERTEX = `
+layout(location=4) in vec4 placement;
+layout(location=5) in vec4 spin;
+layout(location=6) in vec4 pigment;
+flat out float groveFade;
+vec3 turn(vec3 p) {
+    return vec3(spin.x*p.x + spin.y*p.z, p.y, spin.x*p.z - spin.y*p.x);
+}
+vec3 place(vec3 p) {
+    groveFade = spin.z > 0. ? pigment.a : 1.;
+    if (spin.z <= 0.) return p;
+    p.y *= spin.z;
+    return placement.xyz + placement.w*turn(p);
+}`;
+
+// The two versions of a plant use complementary pixel masks. The same
+// fragment can never write both representations, even with depth writes on.
+const GROVE_FRAGMENT = `
+flat in float groveFade;
+bool groveMasked() {
+    if (groveFade >= 1.) return false;
+    float d = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+    return groveFade >= 0. ? d >= groveFade : d < -groveFade;
+}`;
+
 const VERTEX = `#version 300 es
 precision highp float;
+${GROVE_VERTEX}
 layout(location=0) in vec3 position;
 layout(location=1) in vec4 color;
 layout(location=2) in vec3 normal;
@@ -16,11 +44,11 @@ out vec3 eyePoint;
 out vec3 nEye;
 out float reliefMask;
 void main() {
-    vec3 local = position;
+    vec3 local = place(position);
     if (mapping.w < 0.) {
         // Fixed roots, yielding leaf tips. World coordinates preserve the
         // breeze when the view changes or a neighboring cell becomes active.
-        float phase = dot(position.xz,vec2(.63,.39));
+        float phase = dot(local.xz,vec2(.63,.39));
         float bend = sin(current.x*2.+phase)+.39*sin(current.x*5.-phase*1.57);
         local.xz += color.a*current.y*bend*vec2(.047,.024);
     }
@@ -28,8 +56,14 @@ void main() {
     gl_Position = projection * eye;
     eyePoint = eye.xyz;
     primary = color;
+    vec3 direction = normal;
+    if (spin.z > 0.) {
+        primary.rgb *= pigment.rgb;
+        // Inverse transpose of the nonuniform height scale.
+        direction = turn(vec3(normal.x,normal.y/spin.z,normal.z));
+    }
     if (mapping.w < 0.) primary.a = 1.;
-    nEye = state.x > 0. ? normalMatrix * normal : vec3(0.,0.,1.);
+    nEye = state.x > 0. ? normalMatrix * direction : vec3(0.,0.,1.);
     // The host can mark fully mapped patches with a whole-tile offset.
     // Decode at vertices so derivatives never cross an atlas boundary.
     reliefMask = float(mapping.y == 0. || uv.x >= mapping.y - 32.);
@@ -41,6 +75,7 @@ void main() {
 // root-weighted bending function, including when scenery is frozen.
 const DEPTH_VERTEX = `#version 300 es
 precision highp float;
+${GROVE_VERTEX}
 layout(location=0) in vec3 position;
 layout(location=1) in vec4 color;
 layout(location=3) in vec2 uv;
@@ -50,9 +85,9 @@ uniform vec2 breeze;
 uniform highp int mode;
 out vec2 st;
 void main() {
-    vec3 local = position;
+    vec3 local = place(position);
     if (mode == 2) {
-        float phase = dot(position.xz,vec2(.63,.39));
+        float phase = dot(local.xz,vec2(.63,.39));
         float bend = sin(breeze.x*2.+phase)+.39*sin(breeze.x*5.-phase*1.57);
         local.xz += color.a*breeze.y*bend*vec2(.047,.024);
     }
@@ -63,15 +98,18 @@ void main() {
 
 const DEPTH_FRAGMENT = `#version 300 es
 precision highp float;
+${GROVE_FRAGMENT}
 uniform highp sampler2D image;
 uniform highp int mode;
 in vec2 st;
 void main() {
     if (mode != 0 && texture(image,st).a <= .42) discard;
+    if (groveMasked()) discard;
 }`;
 
 const FRAGMENT = `#version 300 es
 precision highp float;
+${GROVE_FRAGMENT}
 uniform highp sampler2D image, environment, slopes, irradiance;
 uniform vec4 beam, tilt, aerial, current, weather;
 uniform highp sampler2DShadow sunDepth;
@@ -80,7 +118,7 @@ uniform vec3 nextVista; // neighboring panorama, weight, mean terrain grade
 uniform highp sampler2D adjacent, adjacentSlopes;
 uniform vec4 otherSurface, otherMapping;
 uniform float across; // 0 off, 1 two opaque surfaces, -1 awaiting a tile
-uniform float remoteBias;
+uniform vec4 remoteBias; // current eye in the retained light basis, then depth bias
 uniform vec3 ambient, dir0, dir1, diffuse0, diffuse1, specular0, specular1;
 uniform vec4 material; // RGB specular reflectance and shininess
 uniform vec4 state;    // lighting, texture, alpha threshold (-1 off), fog density
@@ -116,7 +154,10 @@ vec3 relief(vec3 n, float scale, float weight) {
     vec3 s = cross(dq,n), t = cross(n,dp);
     float det = dot(dp,s);
     vec3 slope = (dot(duv,dFdx(texcoord))*s+dot(duv,dFdy(texcoord))*t)*(sign(det)/max(1.e-8,abs(det)));
-    float fade = 1. - smoothstep(13.,72.,-eyePoint.z);
+    // At grazing angles a pixel may span several ridges. Attenuate only
+    // the unresolved part, preserving relief in the foreground at speed.
+    float footprint = max(dot(dp,dp),dot(dq,dq));
+    float fade = (1.-smoothstep(13.,72.,-eyePoint.z)) * (1.-smoothstep(.004,.08,footprint));
     return unit(n - slope * fade * inversesqrt(1. + 4.*dot(slope,slope)));
 }
 
@@ -129,7 +170,10 @@ float occluder(vec3 p, float slope, bool nearField, out float weight) {
     float edge = max(max(abs(q.x),abs(q.y)),abs(q.z));
     weight = 1.-smoothstep(.76,.985,edge);
     if (edge >= .985) return 1.;
-    float bias = nearField ? contact.w : remoteBias;
+    // Let the coverage fade move with the eye, while sampling the retained
+    // depth at the exact world location where the caster was drawn.
+    if (!nearField) q += remoteBias.xyz;
+    float bias = nearField ? contact.w : remoteBias.w;
     float depth = .5+.5*q.z-.000047-bias*(.25+1.6*slope);
     vec3 uvw = vec3(q.xy*vec2(.25,.5)+vec2(nearField ? .25 : .75,.5),depth);
     if (!nearField) return texture(sunDepth,uvw);
@@ -142,10 +186,14 @@ float occluder(vec3 p, float slope, bool nearField, out float weight) {
 
 float sunVisibility(float slope) {
     vec3 offset = eyePoint * camera;
-    float distanceFade = 1.-smoothstep(contact.z-22.,contact.z,length(offset));
+    float range = length(offset);
+    float distanceFade = 1.-smoothstep(contact.z-22.,contact.z,range);
     if (distanceFade <= 0.) return 1.;
     float close = 1., distant = 1., focus = 0., edge = 0.;
-    if (dot(offset,offset) < 12100.) close = occluder(offset,slope,true,focus);
+    if (range < 110.) {
+        close = occluder(offset,slope,true,focus);
+        focus *= 1.-smoothstep(80.,110.,range);
+    }
     if (focus < 1.) {
         float farLight = occluder(offset,slope,false,edge);
         distant = mix(1.,farLight,edge);
@@ -259,8 +307,18 @@ void main() {
     if (state.y > 0.) texel = texture(image,texcoord);
     if (mapping.w < 0.) texel.rgb /= max(texel.a,.04);
     float weight = across > 0. ? primary.a : 0.;
-    if (across > 0.) texel = mix(texel,texture(adjacent,texcoord),weight);
+    bool strata = surface.y > 0. && mapping.z == 0.;
+    if (across > 0.) {
+        vec4 neighbor = texture(adjacent,texcoord);
+        // A proud grain emerges before the low spots fill in. The two
+        // endpoints are exact even at the boundary of a streamed tile.
+        weight += .92*weight*(1.-weight)*(neighbor.a-texel.a);
+        texel = mix(texel,neighbor,weight);
+    }
     vec4 pixel = primary * texel;
+    // Terrain and mineral textures store height in the fourth channel.
+    // Never use it to clip the ground or attenuate an object's coverage.
+    if (strata) pixel.a = primary.a;
     if (across != 0.) pixel.a = 1.;
     float reach = length(eyePoint);
     if (state.x > 0.) {
@@ -268,20 +326,40 @@ void main() {
         vec3 v = unit(-eyePoint);
         float mask = mix(.19,1.,reliefMask);
         vec3 albedo = texel.rgb;
+        float cavity = 0., abrasion = 0.;
         if (surface.y > 0.) {
-            vec2 small = texcoord * surface.y + vec2(.361,.713);
+            // Rotate the fine octave, preserving an integral number of
+            // repeats across the 192-tile rebase. Use the same two
+            // filtered samples for pigment, pore height and wear.
+            vec2 fineUV = strata ? mat2(.875,.375,-.375,.875)*texcoord : texcoord;
+            vec2 small = fineUV*surface.y + vec2(.361,.713);
             if (mapping.z < 0.) small += vec2(-5.,7.)*aerial.w;
-            vec3 grain = texture(image,small).rgb;
+            vec4 grain = texture(image,small);
             float w = 1.-smoothstep(6.,48.,-eyePoint.z);
-            vec3 detail = (grain-mapping.x)*surface.z;
+            vec3 detail = (grain.rgb-mapping.x)*surface.z;
             if (across > 0.) {
                 // Both materials retain their own grain frequency. Blending
                 // the UV scale instead would squeeze fibres at every join.
-                vec2 secondary = texcoord*otherSurface.y + vec2(.361,.713);
-                vec3 other = (texture(adjacent,secondary).rgb-otherMapping.x)*otherSurface.z;
+                vec2 secondary = fineUV*otherSurface.y + vec2(.361,.713);
+                vec4 neighbor = texture(adjacent,secondary);
+                vec3 other = (neighbor.rgb-otherMapping.x)*otherSurface.z;
                 detail = mix(detail,other,weight);
+                grain.a = mix(grain.a,neighbor.a,weight);
             }
-            albedo += detail*w;
+            if (strata) {
+                float height = texel.a + .22*w*(grain.a-.5);
+                float slope = 1.-smoothstep(.48,.97,dot(n,camera[1]));
+                cavity = (1.-smoothstep(.19,.52,height))*mask*w;
+                abrasion = smoothstep(.47,.78,height+.12*slope)*mask*w;
+                // Loose grains collect in hollows. Sloping shoulders
+                // expose a lighter, more finely broken mineral layer.
+                float deposit = smoothstep(.32,.68,.82-height+.43*grain.a-.21*slope);
+                albedo += detail*w*(.78+.61*deposit);
+                albedo += vec3(.039,.042,.049)*abrasion*(.52+slope);
+                albedo *= 1.-.093*cavity;
+            } else {
+                albedo += detail*w;
+            }
             if (mapping.z < 0.) {
                 // Crest coverage breaks up shore foam as the ripples cross.
                 float aeration = smoothstep(.47,.81,primary.r);
@@ -300,6 +378,7 @@ void main() {
         float b = max(dot(n,dir1),0.);
         float hemi = .85+.21*up;
         vec3 fill = ambient*hemi+diffuse1*b;
+        fill *= 1.-.35*cavity;
         vec3 key = diffuse0*a;
         if (mapping.z > 0.) {
             float back = max(dot(-n,dir0),0.);
@@ -338,8 +417,13 @@ void main() {
         vec3 halfVector = unit(v+dir0);
         float luster = across > 0. ? mix(surface.w,otherSurface.w,weight) : surface.w;
         if (luster > 0.) {
-            float gloss = pow(max(dot(n,halfVector),0.),36.);
+            // Polished grain carries narrow highlights. Rough banks and
+            // unresolved relief return a softer, broader lobe.
+            float roughness = strata ? clamp(.94-1.42*luster+.29*cavity-.11*abrasion
+                +.16*smoothstep(8.,40.,reach)+.13*(1.-clamp(up,0.,1.)),.24,.99) : .70;
+            float gloss = pow(clamp(dot(n,halfVector),0.,1.),mix(58.,13.,roughness*roughness));
             float fresnel = pow(1.-ndv,4.);
+            if (strata) luster *= (1.-.72*cavity)*(1.26-.54*roughness);
             pixel.rgb += mask*luster*(direct*specular0*gloss*a + .37*fresnel*fogColor);
         }
         if (mapping.z < 0.) {
@@ -348,15 +432,17 @@ void main() {
             pixel.rgb = mix(pixel.rgb,skylight,rim*(1.-smoothstep(.42,.85,primary.r)));
         }
         float salt = (mapping.w > 1.5 ? 1.-weight : 0.) + (otherMapping.w > 1.5 ? weight : 0.);
+        if (weather.a > 0. && strata && mapping.y == 0.) {
+            // The texture lookup stays in uniform flow at a salt seam.
+            float bowl = texture(irradiance,texcoord*.5).b;
+            float wet = weather.a*(1.-salt)*smoothstep(.29,.69,bowl+.17*cavity-.08*abrasion)
+                       *smoothstep(.54,.955,up);
+            pixel.rgb = film(pixel.rgb*(1.-.24*wet),n,v,wet,false);
+        }
         if (salt > 0.) {
             float brine = salt*smoothstep(.032,.26,texel.b-texel.r);
             pixel.rgb = film(pixel.rgb,n,v,brine,true);
-        } else if (weather.a > 0. && surface.y > 0. && mapping.y == 0. && mapping.z == 0.) {
-            // Water gathers in patches and drains after the rain.
-            float bowl = texture(irradiance,texcoord*.5).b;
-            float wet = weather.a*smoothstep(.29,.69,bowl)*smoothstep(.54,.955,up);
-            pixel.rgb = film(pixel.rgb*(1.-.24*wet),n,v,wet,false);
-        } else if (mapping.w > 0.) {
+        } else if (mapping.w == 1.) {
             vec3 coat = coated(pixel.rgb,n,v,up,ndv,a,halfVector);
             pixel.rgb += (coat-pixel.rgb) * mix(vec3(1.),direct,.65);
         } else if (material.r > 0.) {
@@ -370,7 +456,7 @@ void main() {
             pixel.rgb = mix(pixel.rgb,vec3(1.,.76,.39),warmth);
         }
     }
-    if (pixel.a <= state.z) discard;
+    if (pixel.a <= state.z || groveMasked()) discard;
     // Resolve coverage after the leaf test. The complete panorama is
     // already underneath, including at the edges of the camera frustum.
     float d = reach * state.w;
@@ -771,6 +857,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         }
     }
     function dropBuffer(buffer) {
+        if (buffer.instances) return releaseGroveCell(buffer.instances);
         if (buffer.vao) gl.deleteVertexArray(buffer.vao);
         if (buffer.depthVao) gl.deleteVertexArray(buffer.depthVao);
         gl.deleteBuffer(buffer.handle);
@@ -810,6 +897,207 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         if (n) gl.bufferData(target,bytes,usage,from,n);
         else gl.bufferData(target,0,usage);
         bound.size = n;
+    }
+
+    // Each Blood prototype has three retained LODs. A trail cell owns only
+    // immutable transforms. Sharing the same virtual handle space as other
+    // batches makes slot retirement and cached shadow invalidation identical.
+    const groves = new Map(), unusedGroves = new Set(), drawList = [];
+    const ranges = new Float32Array([22,32,72,94,205,250]);
+    let groveTexture = null, padX = 0, padY = 0;
+    function dropGrove(set) {
+        for (const shape of set.levels) if (shape) {
+            gl.deleteVertexArray(shape.vao);
+            gl.deleteBuffer(shape.vertices);
+            gl.deleteBuffer(shape.stream);
+        }
+        groves.delete(set.key);
+        unusedGroves.delete(set);
+    }
+    function trimGroves() {
+        // Keep recently released prototypes for reversals. In-flight sets
+        // are referenced by the pending cell until its replacement completes.
+        while (unusedGroves.size > 24) dropGrove(unusedGroves.values().next().value);
+    }
+    function groveHas(key) {
+        const set = groves.get(key);
+        if (set?.loaded !== 3) return 0;
+        // Blood checks the whole cell before claiming its references. Keep
+        // earlier hits warm while later templates in the same cell upload.
+        if (!set.refs) {
+            unusedGroves.delete(set);
+            unusedGroves.add(set);
+        }
+        return 1;
+    }
+    function groveTemplate(key,ptr,n) {
+        views();
+        n = Number(n);
+        const first = ptr>>>2;
+        if ((ptr&3) || first+n > words.length) return 0;
+        return uploadGrove(key,words.subarray(first,first+n));
+    }
+    // Both worker transfer buffers and main-instance spans share this path.
+    // No view into either backing store survives the synchronous upload.
+    function uploadGrove(key,data) {
+        if (disposed || !Number.isInteger(key) || key<0 || !(data instanceof Uint32Array) ||
+            data.length<24 || data.length%24) return 0;
+        const base = Math.floor(key/3), lod = key%3;
+        let set = groves.get(base);
+        if (set?.levels[lod]) return 1;
+        const vertices = gl.createBuffer(), stream = gl.createBuffer(), vao = gl.createVertexArray();
+        if (!vertices || !stream || !vao) {
+            gl.deleteBuffer(vertices);
+            gl.deleteBuffer(stream);
+            gl.deleteVertexArray(vao);
+            return 0;
+        }
+        if (!set) {
+            set = {key:base, levels:[null,null,null], refs:0, loaded:0, lo:0, hi:0, radius2:0};
+            groves.set(base,set);
+            unusedGroves.add(set);
+            trimGroves();
+        }
+        // Fit one vertical cylinder to all LODs so a changing crown cannot
+        // enter or leave the frustum while the two representations blend.
+        const coords = new Float32Array(data.buffer,data.byteOffset,data.length);
+        for (let i=0;i<coords.length;i+=8) {
+            const x=coords[i], y=coords[i+1], z=coords[i+2];
+            set.lo = Math.min(set.lo,y);
+            set.hi = Math.max(set.hi,y);
+            set.radius2 = Math.max(set.radius2,x*x+z*z);
+        }
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
+        gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+        gl.vertexAttribPointer(0,3,gl.FLOAT,false,32,0);
+        gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,32,20);
+        gl.vertexAttribPointer(2,3,gl.SHORT,true,32,12);
+        gl.vertexAttribPointer(3,2,gl.FLOAT,false,32,24);
+        gl.bindBuffer(gl.ARRAY_BUFFER,stream);
+        for (let i=0;i<7;i++) {
+            gl.enableVertexAttribArray(i);
+            if (i<4) continue;
+            gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,(i-4)*16);
+            gl.vertexAttribDivisor(i,1);
+        }
+        gl.bindVertexArray(null);
+        set.levels[lod] = {vertices,stream,vao,count:data.length/8,used:0,data:new Float32Array(12*8)};
+        set.loaded++;
+        return 1;
+    }
+    function groveCell(ptr,n) {
+        views();
+        const first = ptr>>>2;
+        n = Number(n);
+        if ((ptr&3) || n<12 || n%12 || first+n > floats.length) return 0;
+        const instances = floats.slice(first,first+n);
+        for (let i=0;i<n;i+=12) {
+            if (!(instances[i+3]>0 && instances[i+6]>0 && groveHas(instances[i+7]))) return 0;
+        }
+        for (let i=7;i<n;i+=12) {
+            const set = groves.get(instances[i]);
+            if (set.refs++ === 0) unusedGroves.delete(set);
+        }
+        const id = nextName++;
+        buffers.set(id,{instances,size:instances.byteLength});
+        trimGroves();
+        return id;
+    }
+    function releaseGroveCell(instances) {
+        for (let i=7;i<instances.length;i+=12) {
+            const set = groves.get(instances[i]);
+            if (--set.refs === 0) unusedGroves.add(set);
+        }
+        trimGroves();
+    }
+    function queuePlant(shape,src,i,fade) {
+        if (!shape.used) drawList.push(shape);
+        const at = shape.used;
+        if (at === shape.data.length) {
+            const larger = new Float32Array(2*at);
+            larger.set(shape.data);
+            shape.data = larger;
+        }
+        for (let j=0;j<11;j++) shape.data[at+j] = src[i+j];
+        shape.data[at+11] = fade;
+        shape.used = at+12;
+    }
+    function drawGrove(mesh,depth,tile,first) {
+        const inst = mesh.instances;
+        if (depth) groveTexture = currentTexture;
+        const eye = depth ? first+28 : first;
+        for (let i=0;i<inst.length;i+=12) {
+            const dx=inst[i]-floats[eye], dy=inst[i+1]-floats[eye+1], dz=inst[i+2]-floats[eye+2];
+            const d2=dx*dx+dy*dy+dz*dz;
+            if (d2 >= ranges[5]*ranges[5]) continue;
+            const set=groves.get(inst[i+7]), scale=inst[i+3], stretch=inst[i+6];
+            const h=.5*(set.hi-set.lo)*stretch;
+            const radius=scale*Math.sqrt(set.radius2+h*h)+.25;
+            const cy=dy+.5*(set.hi+set.lo)*stretch*scale;
+            if (depth) {
+                // Sphere against the same orthographic light volume as the
+                // current depth tile. Do not cull off-camera shadow casters.
+                const p=first+tile*12;
+                let outside=false;
+                for(let j=p;j<p+12;j+=4) {
+                    const x=floats[j], y=floats[j+1], z=floats[j+2];
+                    if (Math.abs(dx*x+cy*y+dz*z+floats[j+3])>1.01+radius*Math.sqrt(x*x+y*y+z*z)) {
+                        outside=true; break;
+                    }
+                }
+                if (outside) continue;
+            } else {
+                const front=-(dx*mv[2]+cy*mv[6]+dz*mv[10]);
+                if (front < -radius ||
+                    Math.abs((dx*mv[0]+cy*mv[4]+dz*mv[8])*proj[0])>front+radius*padX ||
+                    Math.abs((dx*mv[1]+cy*mv[5]+dz*mv[9])*proj[5])>front+radius*padY) continue;
+            }
+            const d=Math.sqrt(d2);
+            const level = d<ranges[1] && inst[i+11]>0 ? 2 : d<ranges[3] ? 1 : 0;
+            const start=4-level*2;
+            if (d <= ranges[start]) queuePlant(set.levels[level],inst,i,1);
+            else {
+                const t=(d-ranges[start])/(ranges[start+1]-ranges[start]);
+                const keep=1-t*t*(3-2*t);
+                if (keep>0) queuePlant(set.levels[level],inst,i,keep);
+                if (level && keep<1) queuePlant(set.levels[level-1],inst,i,keep>0 ? -keep : 1);
+            }
+        }
+    }
+    function emitGroves() {
+        for (let i=0;i<drawList.length;i++) {
+            const group=drawList[i];
+            gl.bindVertexArray(group.vao);
+            gl.bindBuffer(gl.ARRAY_BUFFER,group.stream);
+            gl.bufferData(gl.ARRAY_BUFFER,group.data,gl.STREAM_DRAW,0,group.used);
+            gl.drawArraysInstanced(gl.TRIANGLES,0,group.count,group.used/12);
+            group.used=0;
+        }
+        drawList.length=0;
+        gl.bindVertexArray(null);
+    }
+    function flushGroveDepth() {
+        if (!drawList.length) return;
+        applyTexture(groveTexture);
+        gl.uniform1i(depthUniforms.mode,1);
+        emitGroves();
+    }
+    function groveView(ptr,n) {
+        flush();
+        views();
+        const first=ptr>>>2;
+        n = Number(n);
+        if ((ptr&3) || n<9 || first+n>floats.length) return invalid(gl.INVALID_VALUE);
+        prepare();
+        padX = Math.sqrt(1+proj[0]*proj[0]);
+        padY = Math.sqrt(1+proj[5]*proj[5]);
+        for (let k=0;k<6;k++) ranges[k]=floats[first+3+k];
+        for (let i=first+9;i<first+n;i++) {
+            const mesh=buffers.get(floats[i]);
+            if (mesh?.instances) drawGrove(mesh,false,0,first);
+        }
+        emitGroves();
     }
 
     // One depth atlas serves a pair of views. Blood supplies the light
@@ -865,15 +1153,54 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         shadowMap = allocateDepth(1,1);
         return 0;
     }
+    // Frozen mesh handles are unique within this GL context. Retain the
+    // exact remote packet list so a promotion, landing or changed caster
+    // cannot leave an obsolete silhouette. Never retain a Wasm memory view.
+    const remoteDraws = new Uint32Array(64*3*3);
+    const remoteView = new Float32Array(40);
+    const remoteShift = new Float32Array(4);
+    let remoteCount = -1;
+    function reuseRemote(first,split,end) {
+        remoteShift[3] = floats[first+31];
+        if (remoteCount === end-split) {
+            const dx = floats[first+28]-remoteView[28];
+            const dy = floats[first+29]-remoteView[29];
+            const dz = floats[first+30]-remoteView[30];
+            const du = floats[first+36]-remoteView[36];
+            const dv = floats[first+37]-remoteView[37];
+            const margin = floats[first+38];
+            if (dx*dx+dy*dy+dz*dz <= margin*margin && du*du+dv*dv <= 1.) {
+                let i = 0;
+                while (i < remoteCount && remoteDraws[i] === words[split+i]) i++;
+                if (i === remoteCount) {
+                    // Offset from the original render, never accumulated.
+                    for (let j=0,k=12; j<3; j++,k+=4) {
+                        remoteShift[j] = remoteView[k]*dx+remoteView[k+1]*dy+remoteView[k+2]*dz;
+                    }
+                    return true;
+                }
+            }
+        }
+        remoteShift.fill(0,0,3);
+        remoteCount = end-split <= remoteDraws.length ? end-split : -1;
+        for (let i=0;i<remoteCount;i++) remoteDraws[i] = words[split+i];
+        for (let i=12;i<40;i++) remoteView[i] = floats[first+i];
+        return false;
+    }
     function depthPass(p,n,list,size) {
-        if (n !== 36 || size % 3 || !shadowSize) return invalid(gl.INVALID_VALUE);
+        if (n !== 40 || size % 3 || !shadowSize) return invalid(gl.INVALID_VALUE);
         flush();
         views();
         const first = p>>>2, begin = list>>>2, end = begin+size;
         gl.uniform4fv(u.contact,floats,first+24,4);
-        if (floats[first+25] === 0) return;
-        gl.uniform4fv(u['lightRows[0]'],floats,first,24);
-        gl.uniform1f(u.remoteBias,floats[first+31]);
+        if (floats[first+25] === 0) { remoteCount = -1; return; }
+        const split = begin+floats[first+39];
+        if (split < begin || split > end || (split-begin)%3 !== 0) return invalid(gl.INVALID_VALUE);
+        const hit = reuseRemote(first,split,end);
+        // On a cache hit leave the final three rows in the colour program
+        // exactly as they were when we populated the right half of the atlas.
+        gl.uniform4fv(u['lightRows[0]'],floats,first,hit ? 12 : 24);
+        gl.uniform4fv(u.remoteBias,remoteShift);
         gl.uniform4fv(u.sphere,floats,first+32,4);
         gl.useProgram(depthProgram);
         gl.uniform3fv(depthUniforms.origin,floats,first+28,3);
@@ -884,12 +1211,22 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1.2,2);
         gl.depthMask(true);
+        // A viewport doesn't constrain clear(). Preserve the remote half
+        // with a scissor even on frames with no nearby casters.
+        if (hit) {
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(0,0,shadowSize,shadowSize);
+        }
         gl.clear(gl.DEPTH_BUFFER_BIT);
+        if (hit) gl.disable(gl.SCISSOR_TEST);
+        const limit = hit ? split : end;
         let last = -1, mode = -1;
-        for (let i=begin;i<end;i+=3) {
+        for (let i=begin;i<limit;i+=3) {
             const tile = words[i], mesh = buffers.get(words[i+1]);
             if (tile > 1 || !mesh?.size) continue;
             if (tile !== last) {
+                if (last !== -1) flushGroveDepth();
+                mode = -1;
                 gl.viewport(tile*shadowSize,0,shadowSize,shadowSize);
                 gl.uniform4fv(depthUniforms['axes[0]'],floats,first+tile*12,12);
                 last = tile;
@@ -901,6 +1238,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
                 mode = kind;
             }
             if (cutout) applyTexture(cutout);
+            if (mesh.instances) { drawGrove(mesh,true,tile,first); continue; }
             if (!mesh.depthVao) {
                 mesh.depthVao = gl.createVertexArray();
                 gl.bindVertexArray(mesh.depthVao);
@@ -915,6 +1253,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             } else gl.bindVertexArray(mesh.depthVao);
             gl.drawArrays(gl.TRIANGLES,0,mesh.size>>>5);
         }
+        flushGroveDepth();
         gl.bindVertexArray(null);
         gl.bindFramebuffer(gl.FRAMEBUFFER,null);
         gl.depthMask(depthWrite);
@@ -935,6 +1274,9 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         gl.bindTexture(gl.TEXTURE_2D,null);
         gl.useProgram(null);
         for (const b of buffers.values()) dropBuffer(b);
+        for (const set of groves.values()) dropGrove(set);
+        drawList.length=0;
+        groveTexture=null;
         for (const t of textures.values()) dropTexture(t);
         buffers.clear();
         textures.clear();
@@ -952,6 +1294,10 @@ export function createGraphics(gl, getMemory, takeBitmap) {
 
     let depthWrite = true;
     const imports = {
+        ub_grove_has:groveHas,
+        ub_grove_template:groveTemplate,
+        ub_grove_cell:groveCell,
+        ub_grove_view:groveView,
         ub_depth_size:setupDepth,
         ub_depth_pass:depthPass,
         // A Blood atlas is laid out in source pixels. Upload decoded tiles
@@ -1209,5 +1555,29 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             gl.readPixels(x,y,w,h,format,type,bytes,ptr>>>0);
         }
     };
-    return {imports,flush,dispose};
+    // Transferred packed meshes use the same handles and VAOs as local
+    // gl_cache. A cancelled packet can release them before registration.
+    function uploadTerrain(data) {
+        if (disposed || !(data instanceof Uint32Array) || !data.length || data.length%24) return 0;
+        const mesh = createBuffer();
+        if (!mesh) return 0;
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.handle);
+        gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+        mesh.size = data.byteLength;
+        const id = nextName++;
+        buffers.set(id,mesh);
+        return id;
+    }
+    function cancelTerrain(id) {
+        const mesh = buffers.get(id);
+        if (!mesh || mesh.instances) return;
+        buffers.delete(id);
+        dropBuffer(mesh);
+    }
+    function resident() {
+        const keys = [];
+        for (const [key,set] of groves) if (set.loaded === 3) keys.push(key);
+        return keys;
+    }
+    return {imports,flush,dispose,uploadTerrain,cancelTerrain,uploadGrove,resident};
 }

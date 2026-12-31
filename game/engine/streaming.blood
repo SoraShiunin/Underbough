@@ -65,6 +65,7 @@ priv struct TrailCell {
     priv ground: Batch
     priv banks: Batch
     priv trees: Batch
+    priv instances: Batch
     priv garden: Batch
     priv stand: Batch
     priv water: Batch
@@ -116,6 +117,7 @@ priv fn unlink_cell(c: TrailCell) needs { GLDevice } {
     batch_done(c.ground)
     batch_done(c.banks)
     batch_done(c.trees)
+    batch_done(c.instances)
     batch_done(c.garden)
     batch_done(c.stand)
     batch_done(c.water)
@@ -185,7 +187,7 @@ priv fn stream_begin(m: TrailMap, n: i32, detail: i32) -> TrailWork needs { GLDe
         index: n, detail, stamp: terrain_signature(m,n), id, mid, slope,
         from_tile: patch.lines[0].left, to_tile: patch.lines[patch.lines.len()-1].right,
         ground: freeze_mesh(move surface,false), banks: freeze_mesh(move banks,false),
-        garden: empty_batch(), trees: empty_batch(),
+        garden: empty_batch(), trees: empty_batch(), instances: empty_batch(),
         stand: empty_batch(), water: empty_batch(),
     }
     TrailWork { cell:move cell, patch:move patch, wood: [] }
@@ -194,19 +196,25 @@ priv fn stream_begin(m: TrailMap, n: i32, detail: i32) -> TrailWork needs { GLDe
 /// Build heavy groves in two pieces without restarting their random
 /// streams. Only the complete grove reaches the GPU. Scratch geometry is
 /// dropped as soon as its batch has been uploaded.
-priv fn stream_piece(mut job: TrailWork, m: TrailMap, planar: bool) -> bool needs { GLDevice } {
+priv fn stream_piece(mut job: TrailWork, m: TrailMap, planar: bool) -> bool needs { GLDevice, ImageHost } {
     let n = job.cell.index
     let id = job.cell.id
     let detail = job.cell.detail
     let near = detail > 0
-    let z = n.to_f64()*16.0
-    if job.phase == 0 && near {
+    if job.phase == 0 && near && (!DEVICE_GROVE || planar) {
         wood_grove_range(mut job.wood,m,n,detail,job.patch,0,wood_grove_half(id))
         job.phase = 1
         return false
     }
     if job.phase <= 1 {
-        if near {
+        if DEVICE_GROVE && !planar {
+            let plants: Vec<f32> = []
+            grove_instances(mut plants,m,n,detail,job.patch)
+            job.cell.instances = device_instances(plants)
+            if job.cell.instances.color == 0 && !plants.is_empty() {
+                wood_grove_on(mut job.wood,m,n,detail,job.patch)
+            }
+        } else if near {
             wood_grove_range(mut job.wood,m,n,detail,job.patch,wood_grove_half(id),12)
         } else {
             wood_grove_on(mut job.wood,m,n,detail,job.patch)
@@ -224,14 +232,23 @@ priv fn stream_piece(mut job: TrailWork, m: TrailMap, planar: bool) -> bool need
     }
     let stand: Vec<f32> = []
     let water: Vec<f32> = []
-    native_water_on(mut water,job.patch)
-    native_habitat_on(mut stand,m,n,detail,job.patch)
-    for p in contact_rows(m,z,z+16.0) {
-        native_obstacle_on(mut stand,mut water,m,p,near,job.patch)
-    }
+    stream_scenery(mut stand,mut water,m,n,detail,job.patch)
     job.cell.stand = freeze_mesh(move stand,near && planar)
     job.cell.water = freeze_mesh(move water,false)
     true
+}
+
+// Identical scenery whether a worker prepared this stretch or the
+// local fallback had to catch up after a teleport.
+priv fn stream_scenery(mut stand: Vec<f32>, mut water: Vec<f32>, m: TrailMap,
+                      n: i32, detail: i32, patch: TerrainPatch) {
+    let z = n.to_f64()*16.0
+    native_water_on(mut water,patch)
+    native_habitat_on(mut stand,m,n,detail,patch)
+    compose_section(mut stand,m,n,detail,patch)
+    for p in contact_rows(m,z,z+16.0) {
+        native_obstacle_on(mut stand,mut water,m,p,detail>0,patch)
+    }
 }
 
 priv fn keep_slot(c: Option<TrailCell>, n: i32, level: i32, m: TrailMap) -> bool {
@@ -244,7 +261,21 @@ priv fn keep_slot(c: Option<TrailCell>, n: i32, level: i32, m: TrailMap) -> bool
 /// Ground, tree groups and contacts normally have their own frames.
 /// The old proxy remains intact until every replacement batch is ready.
 priv fn stream_advance(mut cache: NativeStream, m: TrailMap, n: i32, level: i32, finish: bool)
-    -> bool needs { GLDevice } {
+    -> bool needs { GLDevice, ImageHost } {
+    // A worker can finish while this cell is outside the visible range.
+    // Once the deadline passes, fall back locally instead of ever waiting.
+    if DEVICE_GROVE && cache.light_size!=0 && cache.pending.is_none() {
+        let state = device_schedule(m,n,level,finish)
+        if state == 0 && !finish { return false }
+        if state > 0 {
+            if device_collect(m,n,level) is .Some(cell) {
+                if std.mem.replace(mut cache.slots[tile_slot(n)],.Some(move cell)) is .Some(old) {
+                    unlink_cell(old)
+                }
+                return true
+            }
+        }
+    }
     let queued = cache.pending.is_some()
     let job = if std.mem.replace(mut cache.pending,.None) is .Some(prior) {
         if prior.cell.index == n && prior.cell.detail >= level &&
@@ -326,13 +357,24 @@ priv fn stream_select(mut cache: NativeStream, m: TrailMap) needs { GLDevice } {
 
 /// While the upper layer is still drawn the lower ring owns a separate
 /// job. Start at the catch ramp and never replace the first rows twice.
-priv fn stream_landing(mut cache: NativeStream, m: TrailMap, z: f64) needs { GLDevice } {
+priv fn stream_landing(mut cache: NativeStream, m: TrailMap, z: f64) needs { GLDevice, ImageHost } {
     stream_select(mut cache,m)
     let center = (z/16.0).floor().to_i32()
+    if DEVICE_GROVE && cache.light_size!=0 {
+        for j in 0..21 {
+            let n = center+j.to_i32()-2
+            if !keep_slot(cache.slots[tile_slot(n)],n,2,m) {
+                for k in j..std.num.min(j+4,21) {
+                    let _ = device_schedule(m,center+k.to_i32()-2,2,false)
+                }
+                break
+            }
+        }
+    }
     for j in 0..21 {
         let n = center+j.to_i32()-2
         if !keep_slot(cache.slots[tile_slot(n)],n,2,m) {
-            let _ = stream_advance(mut cache,m,n,2,true)
+            let _ = stream_advance(mut cache,m,n,2,j<3 || !DEVICE_GROVE || cache.light_size==0)
             return
         }
     }
@@ -368,7 +410,7 @@ priv fn stream_order(i: i32, first: i32, last: i32, back: i32) -> i32 {
 /// The ring is small enough to scan when demand changes. No job list or
 /// per-frame mesh allocation is needed in a settled view.
 pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
-                   dt: f64, revision: i32, flight: bool) needs { GLDevice } {
+                   dt: f64, revision: i32, flight: bool) needs { GLDevice, ImageHost } {
     let center = (z/16.0).floor().to_i32()
     stream_select(mut cache,m)
     // A long frame must not switch an existing shadow map to a different
@@ -403,6 +445,21 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
     let first = center-2
     let last = center+(if flight { shown+1 } else { near })
     let cold = cache.warming || cache.current+2 < center || cache.current > center+2
+    if DEVICE_GROVE && cache.light_size!=0 {
+        // At speed prime multiple adjacent cells. Camera cuts and the
+        // initial visible ring have an immediate synchronous deadline.
+        let budget: i32 = if speed>24.0 { 5 } else { 3 }
+        for j in 0..(front-back+1).to_u64() {
+            let n = stream_order(j.to_i32(),first,last,back)
+            let delta = n-center
+            if delta>=-2 && delta<=shown+1 || (flight && delta < -2 && delta >= -shown-2) { continue }
+            let level = if delta <= near { 2 } else { 0 }
+            if keep_slot(cache.slots[tile_slot(n)],n,level,m) { continue }
+            if device_schedule(m,n,level,false)<0 { break }
+            budget -= 1
+            if budget==0 { break }
+        }
+    }
     for j in 0..(front-back+1).to_u64() {
         let n = stream_order(j.to_i32(),first,last,back)
         let delta = n-center
@@ -479,6 +536,8 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                      pose_data: [f64], pass: i32, flight: bool) needs { GLDevice, ImageHost } {
     let len = (cache.front-cache.back+1).to_u64()
     let ahead = pose_data[5] >= pose_data[2]
+    let groups: [f32;73] = [0.0;73]
+    let used: u64 = 9
     for j in 0..len {
         let reverse = (pass == 3) == ahead
         let n = if reverse { cache.front-j.to_i32() } else { cache.back+j.to_i32() }
@@ -516,10 +575,25 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                 let weathering = minerals[ROCK_FAMILY[c.id.to_u64()]]
                 stream_color(cache,c.stand,weathering,DEVICE_HAZE)
                 stream_color(cache,c.trees,bark,4)
+                if DEVICE_GROVE && used < 73 && stream_visible(cache,c.instances) {
+                    groups[used] = c.instances.color.to_f32()
+                    used += 1
+                }
                 if garden != 0 { stream_color(cache,c.garden,garden,4) }
             }
             else { stream_color(cache,c.water,water_tile,2) }
         }
+    }
+    if DEVICE_GROVE && used>9 {
+        for i in 0..3 { groups[i] = pose_data[i].to_f32() }
+        groups[3] = 22.0
+        groups[4] = 32.0
+        groups[5] = 72.0
+        groups[6] = 94.0
+        groups[7] = 205.0
+        groups[8] = 250.0
+        gl_draw_state(bark,4)
+        device_grove_view(groups[0..used])
     }
 }
 

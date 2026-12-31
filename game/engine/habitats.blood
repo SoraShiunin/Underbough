@@ -2,7 +2,7 @@
 /// the same route coordinates and pin each root to its own rendered bank.
 namespace underbough
 
-priv const HABITAT_WOOD: [i32; 17] = [6,4,7,3,7,5,2,7,10,2,6,6,2,6,1,1,0]
+priv const HABITAT_WOOD: [i32; 17] = [6,4,7,3,7,5,2,7,10,2,6,6,2,6,1,1,1]
 priv const HABITAT_ROCK: [i32; 17] = [2,3,2,7,2,3,8,4,2,5,4,2,7,5,3,7,4]
 priv const HABITAT_FIELD: [i32; 17] = [30,39,26,20,37,29,12,16,34,32,28,30,18,31,9,10,4]
 
@@ -27,8 +27,7 @@ priv fn habitat_water(patch: TerrainPatch, row: GroundSpan, id: i32, x: f64, p: 
     x>inner-0.44 && x<outer+0.52 && mix(patch.lines[a].rill,patch.lines[b].rill,t)>0.045
 }
 
-/// Two independent position streams avoid planting matched sentries across
-/// the trail. Clearings and taller groves progress gradually along each bank.
+/// Isolate slot seeds so a rejected root never shifts the rest of the grove.
 @overflow(wrap)
 priv fn habitat_spread(x: u32) -> u32 {
     let v = (x^(x>>16))*0x7feb352d
@@ -36,76 +35,40 @@ priv fn habitat_spread(x: u32) -> u32 {
     v^(v>>16)
 }
 
-priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32, near: bool,
-                      patch: TerrainPatch, begin: u64, end: u64) {
-    let count = HABITAT_WOOD[id.to_u64()].to_u64()
-    if count == 0 { return }
-    let stream = habitat_spread(key^0x7d36c102)
-    let heavy = id==0 || id==1 || id==2 || id==4 || id==5 || id==7 || id==8 || id==10 || id==11
-    let conifer = id==0 || id==7
-    let shore = id==9 || id==12
-    let grove = z0*0.044+(m.seed%233).to_f64()*0.13
-    let opening = heavy && grove.sin()+0.63*(grove*1.72).cos() > 0.83
-    let occupied: [f64; 12] = [0.0;12]
-    let stations: [f64; 12] = [0.0;12]
-    let widths: [f64; 12] = [0.0;12]
-    let done: u64 = 0
-    let limit = if opening { count-1 } else { count }
-    for k in 0..std.num.min(limit,end) {
-        let s = habitat_spread(stream^salt(k.to_u32()+1,0x964cc615))
-        let side = if shore || random(mut s)<0.48+0.245*(grove*1.41).cos() { -1.0 } else { 1.0 }
-        let dense = heavy && (grove+side*2.174).cos()>0.0
-        let z = z0+pick(mut s,0.65,15.35)
-        let close = k==0 && !opening || random(mut s)<(if opening { 0.047 } else if dense { 0.34 } else { 0.17 })
-        let t = random(mut s)
-        let scale = if id==0 {
-            (0.57+0.68*t*t+pick(mut s,0.0,0.17))*(if close { 0.94 } else { 1.0 })
-        } else if heavy { 0.69+0.71*t } else { 0.74+0.66*t }
-        let w = scale*(if id==0 { 2.89 } else if id==8 || !heavy { 0.92 } else { 1.79 })
-        // Keep the root and crown of a saguaro on the open apron. Beyond
-        // it, the massive, overhanging sandstone shelves bury the stem.
-        let desert = id==6 || id==15
-        if desert && map_reserved(m,z) { continue }
-        let radius = if desert { pick(mut s,6.42,8.07) }
-            else if map_reserved(m,z) || (id==0 && nurse_reserved(m,z)) { pick(mut s,18.0,33.5) }
-            else if close && id==0 { 5.86+scale*3.58+pick(mut s,0.0,3.54) }
-            else if close { pick(mut s,7.27,11.86) }
-            else if k < 4 { pick(mut s,11.82,21.56) }
-            else { pick(mut s,16.9,35.6) }
-        let x = radius*side
-        let overlap = false
-        for j in 0..done {
-            let dz = stations[j]-z
-            let dx = occupied[j]-x
-            let separation = 0.91*(widths[j]+w)
-            if dx*dx+dz*dz < separation*separation { overlap=true }
-        }
-        if overlap { continue }
-        let row = ground_span(patch,z)
-        let p = ground_pin(patch,row,x)
-        if id!=11 && id!=5 && habitat_water(patch,row,id,x,p) { continue }
-        occupied[done] = x
-        stations[done] = z
-        widths[done] = w
-        done += 1
-        // Earlier plants still reserve room and count against the same
-        // detail budget while a later slice is being generated.
-        if k<begin { continue }
-        let detailed = near && radius<19.2 && done<=5
-        native_tree(mut wood,pt(p.x,p.y-0.18*scale,p.z),id,s,scale,detailed)
-        // A wind-borne seedling collects beside its parent rather than
-        // dropping another perfectly full-grown trunk on the opposite bank.
-        if conifer && k==0 && random(mut s)<0.53 {
-            let dz = flip(mut s)*3.42
-            let sap_z = bound(z+dz,z0+0.25,z0+15.75)
-            let sap_x = x+side*(w+1.37)
-            let sap_row = ground_span(patch,sap_z)
-            let sap = ground_pin(patch,sap_row,sap_x)
-            if !habitat_water(patch,sap_row,id,sap_x,sap) {
-                native_tree(mut wood,sap,id,decor(s),pick(mut s,0.23,0.42),false)
+priv fn grove_emit(mut v: Vec<f32>, p: Point, id: i32, seed: u32, scale: f64, detailed: bool, instances: bool) {
+    if instances { library_plant(mut v,p,id,seed,scale,detailed) }
+    else { native_tree(mut v,p,id,seed,scale,detailed) }
+}
+
+priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, n: i32, near: bool,
+                      patch: TerrainPatch, begin: u64, end: u64, instances: bool) {
+    let z0 = n.to_f64()*16.0
+    let id = map_biome(m,z0+8.0)
+    let key = native_habitat_seed(m.seed,n,id)
+    let cell = eco_cell(m,n,id)
+    let plan = eco_grove(m,z0,id,key,patch,cell)
+    for k in 0..plan.used {
+        let q = plan.roots[k]
+        if q.slot<begin || q.slot>=end { continue }
+        let p = ground_pin(patch,ground_span(patch,q.z),q.x)
+        let fine = near && q.x.abs()<19.2 && k<5
+        let stem = pt(p.x,p.y-0.18*q.scale,p.z)
+        grove_emit(mut wood,stem,id,q.seed,q.scale,fine,instances)
+        let rng = q.seed
+        if (id==0 || id==7) && q.slot==0 && random(mut rng)<0.53 {
+            let z = bound(q.z+flip(mut rng)*3.42,z0+0.25,z0+15.75)
+            let x = q.x+sign(q.x)*(q.width+1.37)
+            let row = ground_span(patch,z)
+            let sap = ground_pin(patch,row,x)
+            if eco_room(plan,x,z,0.92) && !habitat_water(patch,row,id,x,sap) {
+                grove_emit(mut wood,sap,id,decor(rng),pick(mut rng,0.23,0.42),false,instances)
             }
         }
     }
+}
+
+priv fn grove_instances(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32, patch: TerrainPatch) {
+    habitat_grove(mut v,m,index,detail>=1,patch,0,12,true)
 }
 
 /// Draw separately so the bark and leaf atlas never reaches the landmarks.
@@ -124,40 +87,62 @@ priv fn wood_grove_half(id: i32) -> u64 {
 
 priv fn wood_grove_range(mut wood: Vec<f32>, m: TrailMap, index: i32, detail: i32,
                          patch: TerrainPatch, begin: u64, end: u64) {
-    let z = index.to_f64()*16.0
-    let id = map_biome(m,z+8.0)
-    let key = native_habitat_seed(m.seed,index,id)
-    habitat_grove(mut wood,m,z,id,key,detail>=1,patch,begin,end)
+    habitat_grove(mut wood,m,index,detail>=1,patch,begin,end,false)
 }
 
 priv fn habitat_talus(mut stones: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32,
-                     near: bool, patch: TerrainPatch) {
+                     near: bool, patch: TerrainPatch, cell: EcoCell) -> EcoGrove {
     let count = HABITAT_ROCK[id.to_u64()]
     let stream = decor(key^0x8272928a)
     let side0 = flip(mut stream)
     let cliff = id==3 || id==6 || id==12 || id==15
+    let ledges = eco_empty()
     for i in 0..count.to_u64() {
         let s = stream
         stream = decor(decor(s))
         let side = if i%2 == 0 { side0 } else { -side0 }
         let z = z0+pick(mut s,0.45,15.55)
-        let distant = i>2 || map_reserved(m,z)
+        let distant = i>2 || map_reserved(m,z) || (id==0 && nurse_reserved(m,z)) || cell.focus>=0.95
         let radius = if distant { pick(mut s,16.0,44.0) }
             else if cliff { pick(mut s,9.3,15.2) }
             else { pick(mut s,7.1,14.4) }
-        let row = ground_span(patch,z)
-        let p = ground_pin(patch,row,radius*side)
         let scale = if distant && cliff { pick(mut s,1.1,3.8) }
             else if distant { pick(mut s,0.78,1.95) }
             else if id==7 || id==16 || id==9 { pick(mut s,0.18,0.55) }
             else if cliff { pick(mut s,0.5,1.26) }
             else { pick(mut s,0.35,0.96) }
-        if (id==5 || id==11 || id==9) && i>0 && habitat_water(patch,row,id,radius*side,p) { continue }
-        let at = pt(p.x,p.y-0.15*scale,p.z)
+
+        // Secondary outcrops break off the same shelf or reef. Preserve
+        // a view between groups rather than lining both sides with walls.
+        if !distant && i==2 && ledges.used>0 {
+            let parent = ledges.roots[0]
+            side = sign(parent.x)
+            z = bound(parent.z+(if parent.z<z0+8.0 { 1.0 } else { -1.0 })*
+                pick(mut s,2.1,5.1),z0+0.33,z0+15.67)
+            if map_reserved(m,z) || (id==0 && nurse_reserved(m,z)) { continue }
+            radius = parent.x.abs()+pick(mut s,0.67,2.52)
+            scale *= 0.62
+        }
+        let width = scale*(if cliff { 2.36 } else if id==16 { 0.78 } else { 1.55 })
+        radius = std.f64.max(radius,cell.clear+2.35*width)
+        let x = radius*side
+        let row = ground_span(patch,z)
+        let p = ground_pin(patch,row,x)
+        if (id==5 || id==11 || id==9) && i>0 && habitat_water(patch,row,id,x,p) { continue }
+        // Sink the apron into the low side of the slope too. A cluster
+        // rooted to one vertex can otherwise hang over its downhill foot.
+        let toe = ground_pin(patch,row,x-side*width)
+        let drop = bound((p.y-toe.y)*0.43,0.0,0.52*scale)
+        let at = pt(p.x,p.y-0.15*scale-drop,p.z)
         if id==16 && i%2==0 || id==13 && i==0 {
             native_desert(mut stones,at,id,s,scale,near && !distant)
         } else { native_rock(mut stones,at,id,s,scale,near && !distant) }
+        if !distant {
+            ledges.roots[ledges.used] = EcoRoot { x,z,width,scale,seed:s,slot:i }
+            ledges.used += 1
+        }
     }
+    ledges
 }
 
 // Understory material pairs. The lower colour stays in the occluded heart
@@ -409,35 +394,63 @@ priv fn fringe_patch(mut v: Vec<f32>, ground: Point, id: i32, seed: u32,
     }
 }
 
-priv fn habitat_edge(mut v: Vec<f32>, patch: TerrainPatch, z0: f64, id: i32, key: u32) {
+priv fn habitat_edge(mut v: Vec<f32>, patch: TerrainPatch, z0: f64, id: i32, key: u32,
+                    cell: EcoCell, ledges: EcoGrove) {
     let base_count = HABITAT_FIELD[id.to_u64()]
     let rich = id==0 || id==1 || id==4 || id==8 || id==11
     let count = base_count+(if rich { 7 } else { 0 })
-    for j in 0..count.to_u64() {
-        let cluster = j/3
+    let bare = id==3 || id==6 || id==7 || id==12 || id>=14
+    let damp = id==5 || id==11
+    let rock_share: u64 = if bare || id==13 { 2 } else { 4 }
+    for cluster in 0..(count.to_u64()+2)/3 {
         let island = habitat_spread(key^salt(cluster.to_u32()+1,0x4605821b))
-        let z_center = pick(mut island,0.8,15.2)
+        let center = z0+pick(mut island,1.3,14.7)
         let side = flip(mut island)
         let band = random(mut island)
-        let s = habitat_spread(island^salt(j.to_u32()+1,0xabcd2397))
-        let z = z0+bound(z_center+pick(mut s,-1.15,1.15),0.17,15.83)
-        let t = bound(band+pick(mut s,-0.23,0.23),0.0,1.0)
-        let x = side*(5.57+(if rich { 8.82 } else { 5.84 })*t*t)
-        let row = ground_span(patch,z)
-        let p = ground_pin(patch,row,x)
-        if id!=11 && habitat_water(patch,row,id,x,p) { continue }
-        let scale = if rich { (0.73+t*0.79)*pick(mut s,0.79,1.33) }
-                    else { (0.43+t*0.57)*pick(mut s,0.61,1.32) }
-
-        let clear = x.abs()-5.03
-        if id==16 && j%2==1 {
-            fringe_scree(mut v,p,id,s,std.f64.min(clear,scale*1.25))
-        } else if id==16 || (id>=13 && j%3==0) {
-            native_desert(mut v,p,id,s,std.f64.min(clear*0.54,scale*0.67),false)
-        } else if (id==3 || id==6 || id==7 || id==12) && j%3==0 {
-            fringe_scree(mut v,p,id,s,std.f64.min(clear,scale*0.96))
-        } else if id != 14 || j%2==1 {
-            fringe_patch(mut v,p,id,s,scale,clear)
+        let offset = 5.57+(if rich { 8.82 } else { 5.84 })*band*band
+        let sheltered = ledges.used>0 && cluster%rock_share==0
+        if sheltered {
+            let parent = ledges.roots[(cluster/rock_share)%ledges.used]
+            // Fans of scree under cliffs, kelp below reef heads, or pockets
+            // of moisture beneath shaded ledges, all face the lower ground.
+            side = sign(parent.x)
+            offset = parent.x.abs()-parent.width-pick(mut island,0.33,1.32)
+            center = bound(parent.z+pick(mut island,-0.97,1.53),z0+1.3,z0+14.7)
+        } else if damp && cluster%2==0 {
+            let r = ground_span(patch,center)
+            let edge = mix(patch.lines[r.lo].a,patch.lines[r.lo+1].a,r.t)
+            offset = if side>0.0 { edge-0.62 } else { 7.3 }
+        } else if id==9 || id==12 {
+            side = -1.0
+        }
+        let cover = 0.5*cell.density+0.5*trail_habitat(center,side)
+        if !sheltered && random(mut island)>0.57+0.59*cover-0.42*cell.focus { continue }
+        if cell.focus>=0.6 && offset>=7.0 && offset<cell.clear { continue }
+        for k in 0..3 {
+            let j = cluster*3+k
+            if j>=count.to_u64() { break }
+            let s = habitat_spread(island^salt(j.to_u32()+1,0xabcd2397))
+            let z = center+pick(mut s,-1.15,1.15)
+            let radius = std.f64.max(5.58,offset+pick(mut s,-0.43,0.85))
+            if side*ground_split(patch.hole,z,side)>radius-0.68 { continue }
+            let x = side*radius
+            let row = ground_span(patch,z)
+            let p = ground_pin(patch,row,x)
+            if habitat_water(patch,row,id,x,p) { continue }
+            let t = smooth(5.4,12.7,radius)
+            let grow = 0.75+0.27*cover+0.21*eco_wet(patch,row,id,x)
+            let scale = grow*(1.0-0.43*cell.focus)*pick(mut s,0.61,1.29)*
+                (if rich { 0.81+t*0.84 } else { 0.46+t*0.59 })
+            let clear = x.abs()-5.03
+            if id==16 && j%2==1 {
+                fringe_scree(mut v,p,id,s,std.f64.min(clear,scale*1.25))
+            } else if id==16 || (id>=13 && k==0) {
+                native_desert(mut v,p,id,s,std.f64.min(clear*0.54,scale*0.67),false)
+            } else if (id==3 || id==6 || id==7 || id==12) && k==0 {
+                fringe_scree(mut v,p,id,s,std.f64.min(clear,scale*0.96))
+            } else if id!=14 || sheltered {
+                fringe_patch(mut v,p,id,s,scale,clear)
+            }
         }
     }
 }
@@ -461,8 +474,12 @@ priv fn native_habitat_on(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32,
     let key = native_habitat_seed(m.seed,index,id)
     let near = detail >= 1
 
-    habitat_talus(mut v,m,z,id,key,near,patch)
-    if detail==2 { habitat_edge(mut v,patch,z,id,key) }
+    let cell = eco_cell(m,index,id)
+    let ledges = habitat_talus(mut v,m,z,id,key,near,patch,cell)
+    if detail==2 {
+        habitat_edge(mut v,patch,z,id,key,cell,ledges)
+        eco_nurse(mut v,m,z,id,key,patch,cell)
+    }
     habitat_sites(mut v,m,z,near)
 }
 

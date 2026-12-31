@@ -1,0 +1,239 @@
+/// The same grove sockets feed the standing trees, their understory and
+/// the browser instance stream. No decorative decision advances ride RNG.
+namespace underbough
+
+// Cadence in metres per radian. Narrow thickets give way to longer
+// openings on the shore, dunes and salt. The two banks open independently.
+priv const ECO_CADENCE: [f64;17] = [
+    21.3,14.4,18.1,25.3,18.7,13.7,32.4,28.8,11.6,
+    23.8,14.3,16.9,32.6,12.2,38.4,28.1,47.0
+]
+
+priv fn ecology_density(m: TrailMap, n: i32, id: i32) -> f64 {
+    let a = (16.0*n.to_f64()+8.0)/ECO_CADENCE[id.to_u64()]+(m.seed%233).to_f64()*0.13
+    smooth(-0.88,0.87,0.72*a.sin()+0.42*(1.71*a).cos())
+}
+
+@derive(Copy)
+priv struct EcoCell {
+    density: f64
+    focus: f64
+    clear: f64
+}
+
+priv fn eco_cell(m: TrailMap, n: i32, id: i32) -> EcoCell {
+    let focus = composition_focus(m,n)
+    let clear = if focus<0.5 { 6.4 } else { 6.0+10.0*focus }
+    EcoCell { density: ecology_density(m,n,id), focus, clear }
+}
+
+@derive(Copy)
+priv struct EcoRoot {
+    x: f64 = 0.0
+    z: f64 = 0.0
+    width: f64 = 0.0
+    scale: f64 = 0.0
+    seed: u32 = 0
+    slot: u64 = 0
+}
+
+priv struct EcoGrove {
+    roots: [EcoRoot;12]
+    used: u64 = 0
+}
+
+priv fn eco_empty() -> EcoGrove {
+    let zero = EcoRoot {}
+    EcoGrove { roots: [zero;12] }
+}
+
+priv fn eco_room(g: EcoGrove, x: f64, z: f64, radius: f64) -> bool {
+    for k in 0..g.used {
+        let q = g.roots[k]
+        let dx = x-q.x
+        let dz = z-q.z
+        let limit = 0.96*(q.width+radius)
+        if dx*dx+dz*dz < limit*limit { return false }
+    }
+    true
+}
+
+// Find the edge of flowing water from the same two cross sections as
+// the rendered bank. A dry creek is not a permanent source of moisture.
+priv fn eco_wet(patch: TerrainPatch, row: GroundSpan, id: i32, x: f64) -> f64 {
+    if ground_flow(id)==0.0 { return 0.0 }
+    let a = row.lo
+    let b = a+1
+    let t = row.t
+    if x<0.0 {
+        if ground_estuary(id)==0.0 { return 0.0 }
+        let estuary = -8.13-0.66*mix((patch.lines[a].z*0.264).sin(),(patch.lines[b].z*0.264).sin(),t)
+        return 1.0-smooth(0.14,3.8,std.f64.min((x-estuary).abs(),(x+18.66).abs()))
+    }
+    let inner = mix(patch.lines[a].a,patch.lines[b].a,t)
+    let outer = mix(patch.lines[a].b,patch.lines[b].b,t)
+    let coast = ground_coast(id)>0.0
+    let flow = if coast { 1.0 } else { smooth(0.045,0.53,mix(patch.lines[a].rill,patch.lines[b].rill,t)) }
+    let d = if coast { (inner-x).abs() } else { std.f64.min((inner-x).abs(),(outer-x).abs()) }
+    flow*(1.0-smooth(0.45,3.2,d))
+}
+
+// One candidate per species slot. Reserving in slot order means an
+// occluded root cannot return when the second half of a grove is built.
+priv fn eco_grove(m: TrailMap, z0: f64, id: i32, key: u32, patch: TerrainPatch, cell: EcoCell) -> EcoGrove {
+    let g = eco_empty()
+    let stream = habitat_spread(key^0x7d36c102)
+    let heavy = id==0 || id==1 || id==2 || id==4 || id==5 || id==7 || id==8 || id==10 || id==11
+    let coast = id==9 || id==12
+    let dry = id==6 || id==15
+    let tide = id==5 || id==11
+    let opening = cell.density<0.23 || cell.focus>=0.6
+    let count = HABITAT_WOOD[id.to_u64()].to_u64()
+    let limit = if opening && count>=3 { count-1 } else { count }
+    let bias = 0.5+0.29*(z0*0.047+(m.seed%337).to_f64()*0.23).cos()
+    for k in 0..limit {
+        let s = habitat_spread(stream^salt(k.to_u32()+1,0x964cc615))
+        let side: f64 = if coast || random(mut s)<bias { -1.0 } else { 1.0 }
+        let z = z0+pick(mut s,0.65,15.35)
+        let row = ground_span(patch,z)
+        let cluster = id==8 || id==13 || id==10
+        let reserved = map_reserved(m,z) || (id==0 && nurse_reserved(m,z))
+        let close = k==0 && !opening || random(mut s)<0.12+0.28*cell.density
+        let t = random(mut s)
+        let scale = if id==0 {
+            (0.65+0.62*t*t+pick(mut s,0.0,0.13))*(if close { 0.95 } else { 1.0 })
+        } else if id==16 { 0.39+0.23*t }
+        else if heavy { 0.69+0.71*t } else { 0.74+0.66*t }
+        let w = scale*(if id==0 { 2.98 } else if id==8 || !heavy { 0.92 } else { 1.79 })
+        let radius = if dry { pick(mut s,6.81,8.17) }
+            else if id==16 { pick(mut s,20.0,29.3) }
+            else if id==14 { pick(mut s,6.91,8.15) }
+            else if close && id==0 { 5.86+scale*3.58+pick(mut s,0.0,2.4) }
+            else if close { pick(mut s,7.27,11.86) }
+            else if k<4 { pick(mut s,11.82,21.56) }
+            else { pick(mut s,16.9,35.6) }
+        if reserved {
+            if dry || id>=14 { continue }
+            radius = pick(mut s,18.0,33.5)
+        } else if tide && k<3 {
+            // Trace the meanders of live channels with water-tolerant roots.
+            let a = row.lo
+            let shore = mix(patch.lines[a].a,patch.lines[a+1].a,row.t)
+            radius = if side<0.0 { pick(mut s,7.6,9.52) } else { shore+pick(mut s,0.1,1.98) }
+        } else if cluster && g.used>0 && k%3!=0 {
+            // Coral and runners grow from a neighbouring colony, with
+            // gaps between colonies instead of a uniform avenue.
+            let parent = g.roots[g.used-1]
+            side = sign(parent.x)
+            radius = std.f64.max(7.23,parent.x.abs()+flip(mut s)*(parent.width+w+pick(mut s,0.2,1.48)))
+        }
+        if id==14 || id==16 {
+            // Avoid a palm avenue. Young palms colonise the dune toes;
+            // low samphire fringes the perimeter of a salt pan.
+            if t > 0.18+0.66*cell.density { continue }
+        }
+        if dry && cell.focus>=0.5 { continue }
+        radius = std.f64.max(radius,cell.clear+w)
+        let x = radius*side
+        if radius>39.0 || !eco_room(g,x,z,w) { continue }
+        let p = ground_pin(patch,row,x)
+        if !tide && habitat_water(patch,row,id,x,p) { continue }
+        g.roots[g.used] = EcoRoot { x,z,width:w,scale,seed:s,slot:k }
+        g.used += 1
+    }
+    g
+}
+
+// Small cushions follow the actual terrain triangles on the shaded side
+// of a trunk. Their outer rim is buried; roots can emerge from the mound.
+priv fn eco_cushion(mut v: Vec<f32>, patch: TerrainPatch, x: f64, z: f64, size: f64, key: u32) {
+    let seed = key
+    let az = random(mut seed)*TAU
+    let row = ground_span(patch,z)
+    let root = ground_pin(patch,row,x)
+    let hump = plus(root,pt(0.0,0.28*size,0.0))
+    let hue = blend_rgb(0x56722e,0xadc347,random(mut seed))
+    let prev = hump
+    let rim = hump
+    for i in 0..=8 {
+        let a = az+TAU*(i%8).to_f64()/8.0
+        let radius = size*(0.78+0.12*(3.0*a).cos()+0.08*(5.0*a+az).sin())
+        let station = z+a.sin()*radius
+        let edge = ground_pin(patch,ground_span(patch,station),x+a.cos()*radius)
+        let low = minus(edge,pt(0.0,0.083+0.09*size,0.0))
+        let crest = plus(lerp3(root,edge,0.68),pt(0.0,size*(0.16+0.07*(4.0*a).cos()),0.0))
+        if i>0 {
+            tri(mut v,prev,hump,crest,tint(hue,0.87+0.11*a.cos()))
+            quad(mut v,rim,prev,crest,low,tint(hue,0.54+0.15*a.cos()))
+        }
+        prev = crest
+        rim = low
+    }
+}
+
+// One inhabited root skirt per detail cell. Rounded caps grow from
+// the damp pad, never from an arbitrary point in the trail rectangle.
+priv fn eco_nurse(mut v: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: u32,
+                  patch: TerrainPatch, cell: EcoCell) {
+    if cell.focus>=0.6 || (id!=0 && id!=1 && id!=4 && id!=10) { return }
+    let g = eco_grove(m,z0,id,key,patch,cell)
+    for k in 0..g.used {
+        let q = g.roots[k]
+        let side = sign(q.x)
+        let d = q.x.abs()-q.width-0.69
+        if d<6.45 || d>11.8 { continue }
+        let x = side*d
+        let z = bound(q.z,z0+1.05,z0+14.95)
+        let row = ground_span(patch,z)
+        let p = ground_pin(patch,row,x)
+        if habitat_water(patch,row,id,x,p) { continue }
+        let seed = decor(q.seed^0xb961cc1d)
+        let wet = eco_wet(patch,row,id,x)
+        let size = pick(mut seed,0.69,0.90)+0.12*wet
+        eco_cushion(mut v,patch,x,z,size,seed)
+        if random(mut seed)<0.4+0.43*wet || id==10 {
+            let cap = if id==10 { 0xb191df } else if id==4 { 0xbc4922 } else { 0xcb7d37 }
+            for j in 0..3 {
+                let angle = j.to_f64()*2.39996323+random(mut seed)*0.46
+                let xx = x+angle.cos()*size*0.37
+                let zz = z+angle.sin()*size*0.37
+                let stem = ground_pin(patch,ground_span(patch,zz),xx)
+                let height = size*pick(mut seed,0.3,0.56)
+                let crown = plus(stem,pt(0.031*angle.sin(),height,0.0))
+                geo_table(mut v,minus(stem,pt(0.0,0.06,0.0)),crown,0.39*height,cap,angle,false)
+            }
+        }
+        break
+    }
+}
+
+test "ecological sockets respect reserved banks and reproduce the same companions" {
+    let flat = EcoCell { density:0.87, focus:0.0, clear:6.4 }
+    let opening = EcoCell { density:0.87, focus:1.0, clear:16.0 }
+    let hits: u64 = 0
+    for i in 0..17 {
+        let id = i.to_i32()
+        let m = make_map(137,0,3,false,0.0,0.0,ride_course(id))
+        let patch = ground_patch(m,32.0,true)
+        let key = native_habitat_seed(m.seed,2,id)
+        let a = eco_grove(m,32.0,id,key,patch,flat)
+        let b = eco_grove(m,32.0,id,key,patch,opening)
+        let c = eco_grove(m,32.0,id,key,patch,flat)
+        assert a.used==c.used && a.used<=HABITAT_WOOD[i].to_u64()
+        for k in 0..a.used {
+            let q = a.roots[k]
+            assert q.seed==c.roots[k].seed && q.x==c.roots[k].x && q.z==c.roots[k].z
+            assert q.x.abs()>=flat.clear+q.width && q.z>=32.0 && q.z<48.0
+            let row = ground_span(patch,q.z)
+            let p = ground_pin(patch,row,q.x)
+            if id!=5 && id!=11 { assert !habitat_water(patch,row,id,q.x,p) }
+            if id==9 || id==12 { assert q.x<0.0 }
+            hits += 1
+        }
+        for k in 0..b.used {
+            let q = b.roots[k]
+            assert q.x.abs()>=opening.clear+q.width
+        }
+    }
+    assert hits>17
+}

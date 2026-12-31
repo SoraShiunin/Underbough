@@ -1,0 +1,66 @@
+/// Habitat templates use one local mesh and a compact transform per root.
+/// A plant keeps its family, yaw and colour when its terrain tile is promoted.
+namespace underbough
+
+priv const LIBRARY_COUNT: [u32;17] = [20,12,12,8,12,12,8,12,12,8,12,12,8,16,8,8,8]
+priv const ROOT_STRIDE: u64 = 12
+
+priv fn library_plant(mut v: Vec<f32>, p: Point, id: i32, seed: u32, scale: f64, detailed: bool) {
+    let a = habitat_spread(seed ^ 0x429a76d1)
+    let variant = a%LIBRARY_COUNT[id.to_u64()]
+    let angle = pick(mut a,0.0,TAU)
+    let stretch = pick(mut a,0.90,1.12)
+    let hue = pick(mut a,-0.085,0.085)
+    let value = pick(mut a,0.89,1.08)
+    let key = id*32+variant.to_i32()+1
+    v.push(p.x.to_f32())
+    v.push(p.y.to_f32())
+    v.push(p.z.to_f32())
+    v.push(scale.to_f32())
+    v.push(angle.cos().to_f32())
+    v.push(angle.sin().to_f32())
+    v.push(stretch.to_f32())
+    v.push(key.to_f32())
+    v.push((value+hue).to_f32())
+    v.push(value.to_f32())
+    v.push((value-hue*0.84).to_f32())
+    v.push(if detailed { 1.0 } else { 0.0 })
+}
+
+priv fn library_bounds(entries: [f32], handle: u32) -> Batch {
+    let b = empty_batch()
+    for i in 0..entries.len()/ROOT_STRIDE {
+        let j = i*ROOT_STRIDE
+        let redwood = entries[j+7] <= 32.0
+        let scale = entries[j+3].to_f64()
+        let reach = (if redwood { 26.0 } else { 16.0 })*scale
+        let h = (if redwood { 55.0 } else { 32.0 })*scale*entries[j+6].to_f64()
+        let x = entries[j].to_f64()
+        let y = entries[j+1].to_f64()
+        let z = entries[j+2].to_f64()
+        if i==0 { b.lo = pt(x,y,z); b.hi = b.lo }
+        b.lo.x = std.f64.min(b.lo.x,x-reach)
+        b.lo.y = std.f64.min(b.lo.y,y-5.0*scale)
+        b.lo.z = std.f64.min(b.lo.z,z-reach)
+        b.hi.x = std.f64.max(b.hi.x,x+reach)
+        b.hi.y = std.f64.max(b.hi.y,y+h)
+        b.hi.z = std.f64.max(b.hi.z,z+reach)
+    }
+    b.color = handle
+    b
+}
+
+test "grove templates preserve identity through promotion and bound transformed roots" {
+    let v: Vec<f32> = []
+    for i in 0..17 {
+        v.clear()
+        let p = pt(-7.5,53.0,211.0)
+        library_plant(mut v,p,i.to_i32(),57,1.3,false)
+        library_plant(mut v,p,i.to_i32(),57,1.3,true)
+        assert v.len()==24 && v[11]==0.0 && v[23]==1.0
+        for j in 0..11 { assert v[j]==v[j+12] }
+        assert (v[7].to_i32()-1)/32==i.to_i32()
+        let b = library_bounds(v,1)
+        assert b.lo.x<p.x && b.hi.x>p.x && b.lo.y<p.y && b.hi.y>p.y && b.lo.z<p.z && b.hi.z>p.z
+    }
+}

@@ -3,6 +3,14 @@
 namespace underbough
 
 pub extern service ImageHost {
+    fn has(key: i32) -> i32 = "ub_grove_has"
+    fn template(key: i32, words: [u32]) -> i32 = "ub_grove_template"
+    fn register(roots: [f32]) -> u32 = "ub_grove_cell"
+    fn show(view: [f32]) = "ub_grove_view"
+    fn request(key: [f64], urgent: i32) -> i32 = "ub_trail_request"
+    fn emit(slot: i32, data: [u32], bounds: [f64]) = "ub_trail_emit"
+    fn finish(tiles: [i32], roots: [f32]) = "ub_trail_finish"
+    fn receive(mut bounds: [f64], mut roots: [f32]) -> i32 = "ub_trail_receive"
     fn neighbor(handle: u32) = "ub_neighbor"
     fn depth_size(side: i32) -> i32 = "ub_depth_size"
     fn depth_pass(view: [f32], draws: [u32]) = "ub_depth_pass"

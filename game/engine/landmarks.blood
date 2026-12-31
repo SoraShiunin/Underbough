@@ -809,22 +809,29 @@ priv fn lm_scope(mut v: Vec<f32>, near: bool) {
 }
 
 priv fn lm_conifer(mut v: Vec<f32>, p: Point, height: f64, near: bool) {
-    let e = lm_shift(p,0.52,height,0.0)
-    limb(mut v,p,e,0.36,0.047,7,0x6d482b)
-    for i in 0..6 {
-        let t = i.to_f64()/6.0
-        let root = lerp3(p,e,0.28+t*0.64)
-        let r = 2.67-1.94*t
-        let end = lm_shift(root,0.14,r*1.72,0.12)
-        limb(mut v,root,end,r,0.0,lm_lod(near,9,5),blend_rgb(0x224837,0x799147,t))
+    // Exposed cliff pines lean away from the face. The same spiral of
+    // sprays survives at distance, with gaps between the branch tips.
+    let phase = p.x*0.69+p.z*0.28
+    let knee = lm_radial(p,phase,0.11*height,0.53*height)
+    let top = lm_radial(knee,phase+0.9,0.042*height,0.47*height)
+    let radius = height*0.041
+    limb(mut v,lm_shift(p,0.0,-0.73,0.0),knee,radius,radius*0.59,6,0x6a462f)
+    limb(mut v,knee,top,radius*0.60,0.023,5,0x836248)
+    for j in 0..lm_lod(near,37,18) {
+        let t = ((13*j)%37).to_f64()/37.0
+        let a = phase+WOOD_TURN*j.to_f64()
+        let y = 0.26+0.74*t
+        let seat = if y<0.53 { lerp3(p,knee,y/0.53) } else { lerp3(knee,top,(y-0.53)/0.47) }
+        let reach = height*(0.39-0.32*t)*(0.91+0.18*(a*3.1).cos())
+        let dy = reach*(0.55*t-0.12+0.16*(a*1.35).sin())
+        let tone = blend_rgb(0x244c38,0x99ac54,0.12+0.56*t+0.12*a.sin())
         if near {
-            for j in 0..9 {
-                let a = j.to_f64()*0.69+t*3.71
-                let tip = lm_radial(root,a,1.06*r,0.2*r*a.sin())
-                plume(mut v,lm_shift(root,0.0,r,0.0),tip,0.7*r,0.23*r,0x496e41)
-            }
+            limb(mut v,seat,lm_radial(seat,a,reach*0.86,dy*0.86),radius*0.23,0.011,3,0x584433)
         }
+        wood_spray(mut v,seat,a,reach,dy,reach*0.55,0.33*a.sin(),tone,true,false)
+        wood_spray(mut v,seat,a+0.17,reach*0.83,dy+0.14*reach,reach*0.43,-0.31,tint(tone,1.14),true,false)
     }
+    wood_tuft(mut v,top,0.072*height,0.11*height,phase,0x8a9b54,false)
 }
 
 priv fn lm_cable(mut v: Vec<f32>, near: bool) {

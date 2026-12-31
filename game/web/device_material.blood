@@ -125,15 +125,19 @@ priv fn slope_pair(c: u8, d: u8) -> u8 {
     std.num.min(255,std.num.max(0,n)).to_u8()
 }
 
-priv fn slope_map(size: i32, pixels: [u8]) -> Vec<u8> {
+priv fn slope_map(size: i32, pixels: [u8], height_channel: bool) -> Vec<u8> {
     let n = size.to_u64()
     let mask = n-1
-    let lum = Vec.filled<u8>(n*n,0)
-    for i in 0..n*n {
-        let k = i*4
-        // Transparent foliage must not produce an opaque dark outline.
-        let sum = pixels[k].to_u32()+2*pixels[k+1].to_u32()+pixels[k+2].to_u32()
-        lum[i] = if pixels[k+3]<64 { 208 } else { (sum/4).to_u8() }
+    let height = Vec.filled<u8>(n*n,0)
+    if height_channel {
+        for i in 0..n*n { height[i] = pixels[i*4+3] }
+    } else {
+        for i in 0..n*n {
+            let k = i*4
+            // Transparent foliage must not produce an opaque dark outline.
+            let sum = pixels[k].to_u32()+2*pixels[k+1].to_u32()+pixels[k+2].to_u32()
+            height[i] = if pixels[k+3]<64 { 208 } else { (sum/4).to_u8() }
+        }
     }
     let out = Vec.filled<u8>(2*n*n,0)
     for y in 0..n {
@@ -142,8 +146,8 @@ priv fn slope_map(size: i32, pixels: [u8]) -> Vec<u8> {
         let down = ((y+1)&mask)*n
         for x in 0..n {
             let k = (at+x)*2
-            out[k] = slope_pair(lum[at+((x+1)&mask)],lum[at+((x+mask)&mask)])
-            out[k+1] = slope_pair(lum[down+x],lum[up+x])
+            out[k] = slope_pair(height[at+((x+1)&mask)],height[at+((x+mask)&mask)])
+            out[k+1] = slope_pair(height[down+x],height[up+x])
         }
     }
     move out
@@ -152,7 +156,10 @@ priv fn slope_map(size: i32, pixels: [u8]) -> Vec<u8> {
 priv fn device_material(side: i32, pixels: [u8], response: [f32;8]) -> u32 needs { GLDevice, ImageHost } {
     let name = gl_upload(side,side,pixels,true)
     if name != 0 {
-        let grad = if response[0]>0.0 { slope_map(side,pixels) } else { Vec.new<u8>() }
+        // The same descriptor check in the fragment shader restores
+        // opacity. Water, leaves, bark and ceramic retain their own alpha.
+        let packed = response[1]>0.0 && response[6]==0.0
+        let grad = if response[0]>0.0 { slope_map(side,pixels,packed) } else { Vec.new<u8>() }
         ImageHost.surface(name,response,side,grad)
     }
     name
@@ -180,9 +187,9 @@ priv fn garden_atlas(root: str) -> u32 needs { GLDevice, ImageHost } {
     tex
 }
 
-/// Two windows in one depth target. A moving, texel-snapped inner band
-/// covers the rider and the long window follows the speed-based reserve.
-/// The GPU reads the same retained positions and cutouts as the colour pass.
+/// Two windows in one depth target. The moving, texel-snapped inner band
+/// follows the rider. Only retained static casters go into the reusable
+/// long window. The ball and moving cutout foliage stay dynamic.
 priv fn device_light_size(tier: i32) -> i32 needs { ImageHost } {
     let desired: i32 = if tier == 0 { 1536 } else if tier == 1 { 1024 } else { 768 }
     ImageHost.depth_size(desired)
@@ -223,12 +230,27 @@ priv fn depth_item(mut draws: [u32], at: u64, tile: u64, b: Batch, tex: u32,
     at+3
 }
 
+// Use the ground projection of a canopy tip rather than a timer. Low
+// sunlight moves a tree shadow farther for the same change in angle.
+// Express that motion in 0.4-texel units. At the smallest supported
+// atlas size the 1.5% guard outside the fade still covers a 1.2% origin
+// shift plus the half-texel comparison footprint.
+priv fn shadow_reserve(mut params: [f32], sun: Point, radius: f64, side: i32, start: u64) {
+    let budget = 0.4*2.0*radius/side.to_f64()
+    let tip = 36.0/(budget*std.f64.max(0.001,sun.y))
+    params[36] = (tip*sun.x).to_f32()
+    params[37] = (tip*sun.z).to_f32()
+    params[38] = (0.012*radius).to_f32()
+    params[39] = start.to_f32()
+}
+
 priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
                      garden: u32, ball: Point, cast: bool) needs { ImageHost } {
     let side = cache.light_size
     if side == 0 { return }
-    let draws: [u32;1152] = [0;1152]
-    let params: [f32;36] = [0.0;36]
+    // At most four near and three remote packets for each of the 64 slots.
+    let draws: [u32;1344] = [0;1344]
+    let params: [f32;40] = [0.0;40]
     if sky.light <= 0.045 {
         ImageHost.depth_pass(params,draws[0..0])
         return
@@ -252,12 +274,14 @@ priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
         shadow_plane(mut params,base+4,vertical,focus,eye,radius,side)
         shadow_plane(mut params,base+8,times(sun,-1.0),focus,eye,length,side)
         params[27+i*4] = (radius/(length*side.to_f64())).to_f32()
+        if !close { shadow_reserve(mut params,sun,radius,side,at) }
         for j in 0..(cache.front-cache.back+1).to_u64() {
             let n = cache.back+j.to_i32()
             let .Some(c) = cache.slots[tile_slot(n)] else { continue }
             if c.index != n || c.detail == 0 { continue }
             at = depth_item(mut draws,at,i,c.stand,0,params,eye,reach)
             at = depth_item(mut draws,at,i,c.trees,bark,params,eye,reach)
+            at = depth_item(mut draws,at,i,c.instances,bark,params,eye,reach)
             if garden != 0 && close {
                 at = depth_item(mut draws,at,i,c.garden,garden,params,eye,reach)
             }
@@ -276,4 +300,20 @@ priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
         params[35] = RADIUS.to_f32()
     }
     ImageHost.depth_pass(params,draws[0..at])
+}
+
+test "browser shadow reserve protects the atlas seam and tracks low sun drift" {
+    let rows: [f32;40] = [0.0;40]
+    let sizes: [i32;4] = [512,768,1024,1536]
+    for side in sizes {
+        let radius = 221.0
+        shadow_reserve(mut rows,pt(0.0,1.0,0.0),radius,side,207)
+        // Last accepted fragment, full travel, and half of a PCF texel.
+        assert 0.985+rows[38].to_f64()/radius+1.0/side.to_f64() < 1.0
+        assert rows[36] == 0.0 && rows[37] == 0.0 && rows[39] == 207.0
+        shadow_reserve(mut rows,unit3(pt(0.001,1.0,0.0)),radius,side,0)
+        assert rows[36] > 0.0 && rows[36] < 1.0
+        shadow_reserve(mut rows,unit3(pt(0.001,0.08,0.0)),radius,side,0)
+        assert rows[36] > 1.0
+    }
 }

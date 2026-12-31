@@ -1,0 +1,239 @@
+/// Permanent nursery stock. Tree shape is determined before a grove supplies
+/// its world transform. A cut shares the same roots, spine and seed as its
+/// neighbours so a receding specimen keeps its habit and crown colour.
+namespace underbough
+
+// Three planes emerge along the same crown axis at different elevations.
+// The reverse plane fills a profile view. Alder also carries a hanging skirt.
+priv fn distant_crown(mut v: Vec<f32>, p: Point, w: f64, h: f64, az: f64, rgb: u32, hanging: bool) {
+    for j in 0..3 {
+        let a = az + j.to_f64()*WOOD_TURN
+        let lift = if j == 0 { 1.13 } else { -0.22+0.52*a.cos() }
+        wood_spray(mut v,p,a,w*(1.29+0.28*a.sin()),h*lift,w*1.04,0.68*a.cos(),
+                   tint(rgb,if j == 0 { 1.45 } else { 1.16 }),false,false)
+    }
+    if hanging { wood_spray(mut v,p,az,0.65*w,-w*1.58,w,0.12,rgb,true,false) }
+}
+
+priv fn distant_fir(mut v: Vec<f32>, spine: [f64], white: bool, s: f64, az: f64) {
+    let count = wood_level(white,24,16)
+    let spread = 0.92+0.16*(az*3.7).sin()
+    for j in 0..count {
+        let k = j.to_f64()
+        let a = az+WOOD_TURN*k+(if white { 0.16*(3.17*k+az).sin() } else { 0.0 })
+        let t = if white { ((13*j)%41).to_f64()/40.0 } else { ((17*j)%39).to_f64()/39.0 }
+        let seat = wood_seat(spine,if white { 0.285+0.699*t } else { 0.274+0.70*t })
+        let d = if white { 3.32*spread*(1.0-t).pow(0.73)+0.79 }
+            else { (2.66+0.61*a.cos())*(1.0-t).pow(0.65)+0.40 }
+        let length = s*d*(0.97+(if white { 0.124 } else { 0.16 })*(4.3*a).cos())
+        let loaded = 0.53+0.24*(a*1.21).cos()+0.19*(a*3.01).sin()
+        let dy = length*(if white { 0.39*t-0.29-0.12*loaded } else { 0.16 })
+        let green: u32 = if white { 0x4a726a } else { 0x788647 }
+        let ice = blend_rgb(0xa6b8cf,0xfffcf8,loaded*0.74+0.26*t)
+        let bank = 0.34*a.sin()
+        wood_spray(mut v,seat,a,1.14*length,dy,length*0.67,bank,green,true,false)
+        let base = wood_up(seat,if white { 0.046*length } else { 0.0 })
+        wood_spray(mut v,base,a+0.21,0.98*length,dy+0.16*length,length*0.56,-bank,
+                   if white { tint(ice,1.19) } else { 0x84934a },true,false)
+    }
+    let top = wood_point(spine,6)
+    wood_tuft(mut v,top,0.69*s,0.96*s,az,if white { 0xc2d5df } else { 0x788b3f },false)
+}
+
+// Main internodes remain exact at both ends and the branch junctions.
+priv fn distant_cane(mut v: Vec<f32>, spine: [f64], a: f64, age: f64, s: f64, green: u32) {
+    let path: [f64;16] = [0.0;16]
+    let joints: [u64;4] = [0,1,3,6]
+    for i in 0..4 {
+        let k = joints[i]
+        wood_knot(mut path,i,wood_point(spine,k),spine[k*4+3])
+    }
+    wood_skin(mut v,path,3,green,0.037,a,WOOD_CANE)
+    for i in 0..3 {
+        let alpha = a+2.32*i.to_f64()+age
+        let origin = if i==0 { wood_point(path,3) } else if i==1 {
+            lerp3(wood_point(path,2),wood_point(path,3),1.0/3.0)
+        } else { wood_point(path,2) }
+        let reach = s*(1.34+0.46*alpha.sin()+0.42*age)*(if i==0 { 1.27 } else { 0.92 })
+        let end = wood_at(origin,alpha,reach,s*(0.46+0.41*alpha.cos()))
+        limb(mut v,origin,end,s*0.061,0.0,3,green)
+        let len = s*(if i==0 { 2.21 } else { 1.47 })*(0.82+0.37*age)
+        wood_spray(mut v,end,alpha+0.83,len,-0.61*len,len*0.72,0.71,0x93af45,true,false)
+        wood_spray(mut v,end,alpha-0.59,len,0.23*len,len*0.77,-0.57,0xb0cb56,true,false)
+    }
+}
+
+priv fn distant_bell(mut v: Vec<f32>, p: Point, s: f64, az: f64) {
+    let high = pt(p.x-0.57*s,p.y+s*(2.53+0.73*(az*1.72).sin()),p.z+0.32*s*az.cos())
+    let low = wood_up(p,-s*0.68)
+    let rows: [u64;3] = [1,3,6]
+    for i in 0..16 {
+        let a = az+TAU*i.to_f64()/16.0
+        let b = az+TAU*(i+1).to_f64()/16.0
+        let left = wood_lip(p,s,az,a,rows[0],0.0)
+        let right = wood_lip(p,s,az,b,rows[0],0.25)
+        tri(mut v,low,right.p,left.p,0xb093be)
+        for k in 1..3 {
+            let up_l = wood_lip(p,s,az,a,rows[k],0.0)
+            let up_r = wood_lip(p,s,az,b,rows[k],0.25)
+            wood_lamp(mut v,left)
+            wood_lamp(mut v,up_l)
+            wood_lamp(mut v,up_r)
+            wood_lamp(mut v,left)
+            wood_lamp(mut v,up_r)
+            wood_lamp(mut v,right)
+            left = up_l
+            right = up_r
+        }
+        tri(mut v,left.p,high,right.p,0xa48ad9)
+    }
+}
+
+
+// Short broken limbs expose a pale cambium ring around an older, dark core.
+// Cut each segment on a slightly different plane to leave splintered edges.
+priv fn nursery_scar(mut v: Vec<f32>, p: Point, outward: Point, side: Point, r: f64, az: f64) {
+    let root = minus(p,times(outward,1.56*r))
+    let end = wood_up(plus(p,times(outward,2.1*r)),1.08*r)
+    let top = unit3(wood_up(times(outward,-0.39),1.0))
+    let prev = root
+    let edge = end
+    let inner = end
+    for i in 0..=10 {
+        let a = TAU*(i%10).to_f64()/10.0
+        let off = plus(times(top,a.cos()),times(side,a.sin()))
+        let base = plus(root,times(off,1.51*r))
+        let rise = 0.45*(a*3.0+az).sin()+0.24*(a*5.0+az).cos()
+        let tip = plus(end,times(plus(times(off,0.87),times(outward,rise)),r))
+        let core = lerp3(end,tip,0.76)
+        if i>0 {
+            quad(mut v,prev,base,tip,edge,tint(0x814121,0.94+0.29*rise))
+            quad(mut v,edge,tip,core,inner,0xe29a57)
+            tri(mut v,inner,core,end,0x924e27)
+        }
+        prev = base
+        edge = tip
+        inner = core
+    }
+}
+
+// Use the same fluted rings as the trunk. Lift only the folded edge of
+// each strip out of the bark so the ridges break the profile at low angles.
+priv fn nursery_bole(mut v: Vec<f32>, az: f64, near: bool) {
+    let start = v.len()
+    let path: [f64;28] = [0.0;28]
+    wood_redwood_path(mut path,pt(0.0,0.0,0.0),1.0,az)
+    let skin: [f64;1008] = [0.0;1008]
+    let sides = wood_level(near,24,12)
+    if sculpt_tube(path,mut skin,sides.to_u32(),0.147,0.98,az)!=0 { return }
+    for row in 1..wood_level(near,4,3) {
+        for spoke in 0..sides {
+            let j = 6*(row*sides+spoke)
+            let k = j+6*sides
+            let foot = pt(skin[j],skin[j+1],skin[j+2])
+            let head = pt(skin[k],skin[k+1],skin[k+2])
+            let n = unit3(minus(foot,wood_point(path,row)))
+            let side = pt(-n.z,0.0,n.x)
+            let a = TAU*spoke.to_f64()/sides.to_f64()+az
+            let b = a*11.37+row.to_f64()*8.28
+            let t = 0.46+0.19*b.sin()
+            let root = lerp3(foot,head,t)
+            let w = 0.136+0.045*(a*7.0).cos()
+            let low = minus(lerp3(foot,head,t-0.24-0.117*b.cos()),times(n,0.036))
+            let high = minus(lerp3(foot,head,t+0.25+0.113*b.sin()),times(n,0.033))
+            let fold = plus(root,times(n,w))
+            let left = minus(root,times(side,w))
+            let right = wood_up(plus(root,times(side,w)),0.32*b.cos())
+            let moss = if row == 1 { 0.59-0.37*n.z } else { 0.0 }
+            let tone = blend_rgb(0xa6542c,0x6a892f,moss)
+            tri(mut v,low,left,fold,tint(tone,0.68))
+            tri(mut v,fold,left,high,tint(tone,0.83))
+            tri(mut v,low,fold,right,tint(tone,0.94))
+            tri(mut v,fold,high,right,tint(tone,1.19))
+            if !near { continue }
+            if row == 2 && spoke%8 == 3 {
+                nursery_scar(mut v,root,n,side,w*2.39,b)
+            }
+            if row == 1 || (row == 2 && b.cos()>0.51) {
+                for j0 in 0..3 {
+                    let phase = a+WOOD_TURN*j0.to_f64()
+                    let seat = lerp3(low,fold,0.91-0.27*j0.to_f64())
+                    let len = 0.31+0.16*(phase*6.71).sin()
+                    wood_spray(mut v,seat,phase,len,len*0.79*phase.cos(),len*0.57,
+                        0.56*phase.sin(),tint(0x8eaa39,0.89+0.18*phase.sin()),true,true)
+                }
+            }
+        }
+    }
+    wood_tex(mut v,start)
+}
+
+// Bake soft root and crown occlusion in object space. The same envelope
+// at all distances avoids a brightness pulse when a finer crown streams in.
+priv fn nursery_finish(mut v: Vec<f32>, start: u64, id: i32, az: f64) {
+    let height: [f64;17] = [36.5,18.7,14.8,7.3,14.8,10.1,4.8,15.36,13.0,
+                            4.36,9.13,12.08,5.2,3.0,8.84,4.5,0.85]
+    let h = height[id.to_u64()]
+    let sx = 1.0+0.057*(az*4.22).sin()
+    let sy = 1.0+0.082*(az*2.51).cos()
+    let sz = 1.0+0.045*(az*7.48).cos()
+    let bend = 0.024*(az*1.52).cos()
+    let warmth = 0.054*(az*7.91).sin()
+    let age = 1.025+0.047*(az*3.71).cos()
+    for k in start/12..v.len()/12 {
+        let i = k*12
+        let x = v[i+9].to_f64()
+        let y = v[i+10].to_f64()
+        let z = v[i+11].to_f64()
+        let nx = v[i+6].to_f64()/sx
+        let ny = (v[i+7].to_f64()-bend*nx)/sy
+        let nz = v[i+8].to_f64()/sz
+        let corrected = unit3(pt(nx,ny,nz))
+        let root = 1.0-smooth(0.0,h*0.126,y)
+        let inner = 1.0-smooth(0.0,0.11*h*h,x*x+z*z)
+        let cover = inner*(1.0-smooth(h*0.47,h,y))
+        let shade = age*(1.0-0.18*root-0.13*cover-0.09*bound(-corrected.y,0.0,1.0))
+        v[i+2] *= (shade*(1.0+warmth)).to_f32()
+        v[i+3] *= shade.to_f32()
+        v[i+4] *= (shade*(1.0-warmth)).to_f32()
+        v[i+6] = corrected.x.to_f32()
+        v[i+7] = corrected.y.to_f32()
+        v[i+8] = corrected.z.to_f32()
+        v[i+9] = (x*sx+y*bend).to_f32()
+        v[i+10] = (y*sy).to_f32()
+        v[i+11] = (z*sz).to_f32()
+    }
+}
+
+priv fn library_shape(mut v: Vec<f32>, id: i32, variant: i32, lod: i32) {
+    if id<0 || id>=17 || lod<0 || lod>2 { return }
+    let start = v.len()
+    let f = variant.to_f64()*0.38196601125+id.to_f64()*0.423+0.148
+    let az = TAU*(f-f.floor())
+    wood_model(mut v,pt(0.0,0.0,0.0),id,1.0,az,lod)
+    if id == 0 && lod>0 { nursery_bole(mut v,az,lod==2) }
+    nursery_finish(mut v,start,id,az)
+}
+
+test "nursery prototypes are rooted and bounded across all cuts" {
+    let v: Vec<f32> = []
+    let cap: [u64;3] = [160,700,4800]
+    for id in 0..17 {
+        for lod in 0..3 {
+            v.clear()
+            library_shape(mut v,id.to_i32(),(id+1).to_i32(),lod.to_i32())
+            assert v.len()>0 && v.len()%36==0 && v.len()/36<=cap[lod]
+            let low = 1.0
+            let high = -1.0
+            for j in 0..v.len()/12 {
+                let i = j*12
+                assert v[i]>=0.0 && v[i]<=1.0
+                let y = v[i+10].to_f64()
+                assert y.is_finite()
+                low = std.f64.min(low,y)
+                high = std.f64.max(high,y)
+            }
+            assert low<0.0 && high>0.0
+        }
+    }
+}

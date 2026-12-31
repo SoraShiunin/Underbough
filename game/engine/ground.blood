@@ -35,6 +35,14 @@ priv const GROUND_TONES: [u32; 85] = [
     0xe7ded9, 0xe6ddda, 0xe7e1de, 0xad9ea7, 0x95c1d1
 ]
 
+// Sediment and ground cover collect on gentle ledges and sheltered hollows.
+// In biome order: moss, lichen, leaves, mica, damp clay, frost and tide lines.
+priv const GROUND_DEPOSIT: [u32;17] = [
+    0x79872c,0x82a340,0xe6cf72,0x919945,0xd35823,0x88923d,0xe7a963,
+    0x92bbd7,0x8eab46,0x975e80,0xad83cf,0x8a9c45,0x977154,0x42a198,
+    0xffc875,0xe0b874,0xf5edce
+]
+
 @derive(Copy)
 priv struct GroundPigment {
     heart: u32
@@ -42,6 +50,7 @@ priv struct GroundPigment {
     soil: u32
     rock: u32
     stream: u32
+    deposit: u32
     water: f64
     west: f64
     coast: f64
@@ -79,6 +88,7 @@ priv fn ground_pigment(line: TrailLine) -> GroundPigment {
         soil: blend_rgb(GROUND_TONES[i+2], GROUND_TONES[j+2], t),
         rock: blend_rgb(GROUND_TONES[i+3], GROUND_TONES[j+3], t),
         stream: blend_rgb(GROUND_TONES[i+4], GROUND_TONES[j+4], t),
+        deposit: blend_rgb(GROUND_DEPOSIT[a.to_u64()],GROUND_DEPOSIT[b.to_u64()],t),
         water: mix(ground_flow(a), ground_flow(b), t),
         west: mix(ground_estuary(a), ground_estuary(b), t),
         coast: mix(ground_coast(a), ground_coast(b), t),
@@ -170,9 +180,20 @@ priv fn ground_lane(i: u64, side: f64, split_x: f64, a: f64, b: f64) -> f64 {
     side*GROUND_OUTER[i-25]
 }
 
+// Signed elevation of the two lateral horizons. An inclined plane cancels,
+// while a hollow sees less sky. Only use knots in this row, so neighbours
+// at different detail levels bake identical values on their common edge.
+priv fn ground_shelter(left: Point, p: Point, right: Point) -> f64 {
+    let a = minus(left,p)
+    let b = minus(right,p)
+    let west = a.y/std.f64.max(0.001,norm3(a.x,a.y,a.z))
+    let east = b.y/std.f64.max(0.001,norm3(b.x,b.y,b.z))
+    smooth(0.045,0.87,west+east)
+}
+
 priv fn ground_vertex(line: TrailLine, paint: GroundPigment, h: GroundMouth,
                        p: Point, normal: Point, x: f64, edge: f64, width: f64,
-                       grain: f64, down: f64) -> GroundVertex {
+                       grain: f64, down: f64, shelter: f64) -> GroundVertex {
     let d = x.abs()
     let z = line.z
     let coarse = trail_grain(z*0.49, x*0.77)
@@ -180,7 +201,7 @@ priv fn ground_vertex(line: TrailLine, paint: GroundPigment, h: GroundMouth,
     let slope = smooth(0.06,0.44,1.0-normal.y)
     let high = smooth(6.0,23.0,p.y-line.altitude)
     let fleck = 0.24*smooth(0.14,0.75,coarse+wear*0.33)
-    let rock = bound(slope*0.75+high*0.69+fleck,0.0,1.0)
+    let rock = bound(slope*0.91+high*0.71+fleck-0.18*shelter,0.0,1.0)
     let soil = blend_rgb(paint.soil, paint.rock, rock)
     // The exposed crown stays honey-red. Drift the line of leaf mould
     // inward at wet spots, continuing it across the tread / bank split.
@@ -191,19 +212,28 @@ priv fn ground_vertex(line: TrailLine, paint: GroundPigment, h: GroundMouth,
     let border = blend_rgb(paint.edge, soil, outside)
     let color = blend_rgb(paint.heart, border, to_edge)
     let stain = 0.10*coarse + 0.08*wear + 0.036*(x*3.0-z*0.94).sin()
-    let light = 1.04 + stain - 0.08*to_edge - 0.06*slope
+    let light = (1.04 + stain - 0.08*to_edge - 0.06*slope)*(1.0-0.29*shelter)
     let u = (x+grain)/6.0
     let v = down + x*0.013
     if wood > 0.0 {
         let pocket = smooth(-0.15,0.64,wear-0.31*coarse)
         let moss = smooth(0.13,0.75,coarse+0.61*wear)*(1.0-rock)
-        color = blend_rgb(color,0x53551b,wood*to_edge*moss*0.84)
+        // Amber ridges on the burnished crown give way to deep red cuts.
+        // The rough edge catches moss as it turns into the banks.
+        let polish = (1.0-to_edge)*wood*smooth(-0.67,0.67,coarse-0.4*wear)
+        color = blend_rgb(color,0xffac54,0.40*polish)
+        color = blend_rgb(color,0x495620,wood*to_edge*moss*0.79)
         light *= 1.0-wood*to_edge*(0.09+0.24*pocket)
         // Break up the long fibre direction on the soil, using the same
         // samples and coordinates on either side of the bank seam.
         let bank = wood*outside
         u = mix(u,0.153*(x+grain),wood)+bank*(0.37*wear+0.12*coarse)
         v += wood*x*0.006+bank*(0.29*coarse-0.18*wear)
+    }
+    if to_edge > 0.0 {
+        let ledge = (1.0-0.91*slope)*(1.0-0.66*high)
+        let pocket = smooth(-0.05,0.73,0.54*coarse+0.74*wear+0.71*shelter)
+        color = blend_rgb(color,paint.deposit,to_edge*ledge*pocket*(0.51+0.16*wood))
     }
     if h.radius > 0.0 && d <= 6.4 {
         let dx = (x-h.x)/h.radius
@@ -487,7 +517,10 @@ priv fn ground_emit(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
                 }
                 let n = unit3(cross3(along,across))
                 let margin = if x<0.0 { west } else { east }
-                let vertex = ground_vertex(line,paint,hole,p,n,x,margin.edge,margin.width,grain,down)
+                let shelter = if i==0 || i>=23 { 0.0 } else {
+                    ground_shelter(knots[here+k-1].p,p,knots[here+k+1].p)
+                }
+                let vertex = ground_vertex(line,paint,hole,p,n,x,margin.edge,margin.width,grain,down,shelter)
                 vertex.coverage = coverage
                 let before = prev[k]
                 if row_index > 0 && i > 0 {
@@ -613,6 +646,14 @@ priv fn ground_stream(mut surface: Vec<f32>, lines: [TrailLine]) {
         }
         j+=1
     }
+}
+
+test "native ground contact shade distinguishes a hollow from an inclined plane" {
+    let p = pt(0.0,0.0,0.0)
+    let a = pt(-1.0,1.0,0.0)
+    assert ground_shelter(a,p,pt(2.0,-2.0,0.0)) == 0.0
+    assert ground_shelter(a,p,pt(1.0,1.0,0.0)) == 1.0
+    assert ground_shelter(pt(-1.0,-1.0,0.0),p,pt(1.0,-1.0,0.0)) == 0.0
 }
 
 test "native ground shares material weight across the six seam cells of every biome" {

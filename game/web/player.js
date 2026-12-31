@@ -1,5 +1,6 @@
 // Browser startup and event transport. Gameplay and UI run inside Blood.
 import {createGraphics} from './driver.js';
+import {trailWorker} from './trail.js';
 import {createSound} from './web_sound.js';
 import {compilePlayer,resources,loadSounds} from './resources.js';
 
@@ -39,7 +40,8 @@ async function start() {
     const graphics = createGraphics(gl,memory,art.takeBitmap);
     const sound = createSound(memory,loadSounds);
     const [module] = await Promise.all([compilePlayer(),art.prepare()]);
-    const env = {...graphics.imports,...art.imports,...sound.imports};
+    const trail = trailWorker(module,memory,graphics);
+    const env = {...graphics.imports,...art.imports,...sound.imports,...trail.imports};
     instance = await WebAssembly.instantiate(module,{env});
     const wasm = instance.exports;
     wasm.__wasm_call_ctors?.();
@@ -82,6 +84,7 @@ async function start() {
             const dt = last ? (now-last)/1000 : 0;
             last = now;
             if (used) new Float64Array(memory().buffer,ptr,used).set(events.subarray(0,used));
+            trail.pump();
             const page = wasm.ub_frame(handle,canvas.width,canvas.height,flags,dt,ptr,used);
             used = 0;
             if (page < 0) throw new Error('Invalid browser frame');
@@ -170,6 +173,7 @@ async function start() {
         focus(false);
         if (event.persisted || !active) return;
         active = false;
+        trail.dispose();
         wasm.ub_close(handle);
         wasm.blood_free(ptr,events.byteLength);
         sound.dispose();
@@ -179,6 +183,7 @@ async function start() {
         event.preventDefault();
         active = false;
         cancelAnimationFrame(request);
+        trail.dispose();
         sound.suspend();
         fail('The graphics connection was lost. Reload to continue.');
     });
