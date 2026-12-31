@@ -982,7 +982,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             gl.vertexAttribDivisor(i,1);
         }
         gl.bindVertexArray(null);
-        set.levels[lod] = {vertices,stream,vao,count:data.length/8,used:0,data:new Float32Array(12*8)};
+        set.levels[lod] = {order:lod*1024+base,vertices,stream,vao,count:data.length/8,used:0,data:new Float32Array(12*8)};
         set.loaded++;
         return 1;
     }
@@ -1065,7 +1065,11 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             }
         }
     }
+    // Draw the low-detail silhouettes behind the nearer crowns. A new
+    // cell crossing a frustum edge must not reorder partially faded groups.
+    function groveOrder(a,b) { return a.order-b.order; }
     function emitGroves() {
+        drawList.sort(groveOrder);
         for (let i=0;i<drawList.length;i++) {
             const group=drawList[i];
             gl.bindVertexArray(group.vao);

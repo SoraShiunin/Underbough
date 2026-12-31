@@ -38,13 +38,13 @@ priv struct EcoRoot {
 }
 
 priv struct EcoGrove {
-    roots: [EcoRoot;12]
+    roots: [EcoRoot;42]
     used: u64 = 0
 }
 
 priv fn eco_empty() -> EcoGrove {
     let zero = EcoRoot {}
-    EcoGrove { roots: [zero;12] }
+    EcoGrove { roots: [zero;42] }
 }
 
 priv fn eco_room(g: EcoGrove, x: f64, z: f64, radius: f64) -> bool {
@@ -142,6 +142,65 @@ priv fn eco_grove(m: TrailMap, z0: f64, id: i32, key: u32, patch: TerrainPatch, 
         g.used += 1
     }
     g
+}
+
+// A biased scatter looks good in the foreground but may leave a whole
+// bank bare. Reserve separate growing space on each side behind that
+// scatter. Companions keep the original seed and never move a hero tree.
+// Counts are per bank, ordered as in MAP_RECIPE. Exposed shores, dunes,
+// stone and salt keep their horizon. Reefs get low colonies, not a roof.
+priv const BANK_STOCK: [u64;17] = [14,12,14,2,14,9,0,9,15,2,11,10,1,6,0,0,0]
+priv const BANK_TOP: [f64;17] = [1.32,1.42,1.34,0.87,1.39,1.18,1.0,1.06,1.38,0.83,1.47,1.24,0.96,1.15,1.0,1.0,1.0]
+
+priv fn bank_grove(mut g: EcoGrove, m: TrailMap, n: i32, id: i32, key: u32,
+                   patch: TerrainPatch, cell: EcoCell) {
+    let count = BANK_STOCK[id.to_u64()]
+    if count==0 { return }
+    let z0 = n.to_f64()*16.0
+    let coast = id==9 || id==12
+    let tall = count>=9
+    let young = tall && id!=8
+    let opening = map_reserved(m,z0+8.0) || (id==0 && nurse_reserved(m,z0+8.0))
+    let safe = if opening { 19.0 } else { cell.clear }
+    for bank in 0..2 {
+        if coast && bank==1 { continue }
+        let side: f64 = if bank==0 { -1.0 } else { 1.0 }
+        let family = habitat_spread(key^salt(bank.to_u32()+1,0x235fd447))
+        let phase = (z0+8.0)*0.061+side*2.35+(m.seed%233).to_f64()*0.13
+        let strength = bound(0.52*cell.density+0.24+0.24*phase.sin(),0.0,1.0)
+        for i in 0..count {
+            let seed = habitat_spread(family^salt(i.to_u32()+1,0x18ad74bb))
+            // Interleave the verge, middle storey and more distant ranks.
+            // Gaps in the front rank expose other trees on the same bank.
+            let lane = (i*3+1)%5
+            if !tall && random(mut seed)>0.21+0.76*strength { continue }
+            if tall && i>=7 && random(mut seed)>0.67+0.33*strength { continue }
+            let juvenile = lane==0 || i==5 || (id!=0 && lane<=2 && i%2==0)
+            let sapling = young && juvenile && random(mut seed)<0.78
+            let age = if sapling { pick(mut seed,0.19,0.47) }
+                else { pick(mut seed,0.65,1.13)+0.085*lane.to_f64() }
+            let scale = BANK_TOP[id.to_u64()]*age
+            let width = scale*(if id==0 { 2.67 } else if id==8 || !tall { 0.96 } else { 1.74 })
+            let lo = if !tall { 15.0 } else if lane==0 { 8.3 } else if lane==1 { 14.0 }
+                else if lane==2 { 24.0 } else if lane==3 { 34.0 } else { 47.0 }
+            let hi = if !tall { 41.0 } else if lane==0 { 16.8 } else if lane==1 { 26.0 }
+                else if lane==2 { 38.0 } else if lane==3 { 51.0 } else { 68.0 }
+            let inner = std.f64.max(lo,safe+width+0.43)
+            if inner>=hi { continue }
+            for attempt in 0..4 {
+                let x = side*pick(mut seed,inner,hi)
+                let offset = (i.to_f64()*0.618+random(mut seed)*0.26+attempt.to_f64()*0.37)%1.0
+                let z = z0+1.12+13.76*offset
+                if !eco_room(g,x,z,width) { continue }
+                let row = ground_span(patch,z)
+                let root = ground_pin(patch,row,x)
+                if habitat_water(patch,row,id,x,root) { continue }
+                g.roots[g.used] = EcoRoot { x,z,width,scale,seed,slot:12+bank*15+i }
+                g.used += 1
+                break
+            }
+        }
+    }
 }
 
 // Small cushions follow the actual terrain triangles on the shaded side

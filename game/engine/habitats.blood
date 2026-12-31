@@ -47,12 +47,19 @@ priv fn habitat_grove(mut wood: Vec<f32>, m: TrailMap, n: i32, near: bool,
     let key = native_habitat_seed(m.seed,n,id)
     let cell = eco_cell(m,n,id)
     let plan = eco_grove(m,z0,id,key,patch,cell)
+    let primary = plan.used
+    if end==12 { bank_grove(mut plan,m,n,id,key,patch,cell) }
     for k in 0..plan.used {
         let q = plan.roots[k]
-        if q.slot<begin || q.slot>=end { continue }
+        if k<primary && (q.slot<begin || q.slot>=end) { continue }
         let p = ground_pin(patch,ground_span(patch,q.z),q.x)
-        let fine = near && q.x.abs()<19.2 && k<5
+        let fine = near && q.x.abs()<19.2 && k<primary && k<5
         let stem = pt(p.x,p.y-0.18*q.scale,p.z)
+        if k>=primary && !instances {
+            let angle = TAU*(q.seed%1024).to_f64()/1024.0
+            wood_model(mut wood,stem,id,q.scale,angle,0)
+            continue
+        }
         grove_emit(mut wood,stem,id,q.seed,q.scale,fine,instances)
         let rng = q.seed
         if (id==0 || id==7) && q.slot==0 && random(mut rng)<0.53 {
@@ -520,6 +527,40 @@ test "verge plant and scree clumps stay rooted and within ninety triangles" {
                 high = std.f64.max(high,y)
             }
             assert low<0.0 && high>0.0
+        }
+    }
+}
+
+test "bank ranks close both woodland sides and leave deliberate vistas" {
+    let v: Vec<f32> = []
+    for i in 0..17 {
+        let id = i.to_i32()
+        let m = make_map(137,0,3,false,0.0,0.0,ride_course(id))
+        let counts: [u64;2] = [0;2]
+        for j in 0..6 {
+            let n = j.to_i32()+1
+            let z = n.to_f64()*16.0
+            let patch = ground_patch(m,z,true)
+            let key = native_habitat_seed(m.seed,n,id)
+            let cell = eco_cell(m,n,id)
+            let plan = eco_grove(m,z,id,key,patch,cell)
+            let prior = plan.used
+            bank_grove(mut plan,m,n,id,key,patch,cell)
+            if id>=14 || id==6 { assert plan.used==prior }
+            for k in prior..plan.used {
+                let root = plan.roots[k]
+                assert root.x.abs()>=cell.clear+root.width
+                let row = ground_span(patch,root.z)
+                assert !habitat_water(patch,row,id,root.x,ground_pin(patch,row,root.x))
+                if id==9 || id==12 { assert root.x<0.0 }
+                if root.x<0.0 { counts[0]+=1 } else { counts[1]+=1 }
+            }
+            v.clear()
+            grove_instances(mut v,m,n,2,patch)
+            assert v.len()<=576 && v.len()%ROOT_STRIDE==0
+        }
+        if id==0 || id==2 || id==4 || id==8 {
+            assert counts[0]>=30 && counts[1]>=30
         }
     }
 }

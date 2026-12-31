@@ -29,6 +29,10 @@ Start with Redwood Trails (biome 0) when changing a scenic sequence. Keep the en
 
 The browser packer substitutes web/parallel.blood for the native engine/parallel.blood. Both the worker and immediate browser path use the same Blood generators. Keep the request layout and bounds in sync with web/trail.js, and the 12-float instance layout with web/driver.js. The browser owns buffer uploads and instanced draws. Change sun coverage and cache policy in web/device_material.blood and preserve the matching depth transforms in the driver.
 
+Tune woodland depth per bank with `BANK_STOCK` and `BANK_TOP` in ecology.blood. The original foreground plants are placed first. New ranks share the same clearance and water tests. Preserve the 42-root limit and the 48-transform browser packet, which includes room for companions. Keep the two compose_section passes mutually exclusive so tree arches use the bark and leaf atlas once.
+
+In streaming.blood the visible deadline includes the blended visibility radius, camera travel and an overhang margin. Keep the ordered pass through this whole window before deferring work. Only the extra reserve beyond it can wait on an unfinished worker packet.
+
 ## Editing rules
 
 A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. Keep the original contact equations for recorded rides. Use `ground_pin` and `ground_contact` to align visible objects with the triangles between samples.

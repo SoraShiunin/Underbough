@@ -9,7 +9,7 @@ priv fn distant_crown(mut v: Vec<f32>, p: Point, w: f64, h: f64, az: f64, rgb: u
     for j in 0..3 {
         let a = az + j.to_f64()*WOOD_TURN
         let lift = if j == 0 { 1.13 } else { -0.22+0.52*a.cos() }
-        wood_spray(mut v,p,a,w*(1.29+0.28*a.sin()),h*lift,w*1.04,0.68*a.cos(),
+        wood_spray(mut v,p,a,w*(1.43+0.28*a.sin()),h*lift,w*1.17,0.68*a.cos(),
                    tint(rgb,if j == 0 { 1.45 } else { 1.16 }),false,false)
     }
     if hanging { wood_spray(mut v,p,az,0.65*w,-w*1.58,w,0.12,rgb,true,false) }

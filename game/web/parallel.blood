@@ -80,11 +80,12 @@ pub fn bake_trail(key: [f64]) -> i32 {
         bake_batch(1,move banks)
         let roots: Vec<f32> = []
         grove_instances(mut roots,m,n,detail,patch)
-        if roots.len()>288 || !library_ready(roots) { return 0 }
+        if roots.len()>576 || !library_ready(roots) { return 0 }
         let wood: Vec<f32> = []
         let garden: Vec<f32> = []
         if near { garden_grow_on(mut garden,m,n,detail,patch) }
         if id==0 { nurse_log(mut wood,mut garden,m,n,detail) }
+        compose_section(mut wood,m,n,detail,patch,true)
         bake_batch(2,move wood)
         bake_batch(3,move garden)
         let stand: Vec<f32> = []
@@ -109,9 +110,9 @@ priv fn received_mesh(data: [f64], slot: u64) -> Batch {
 
 priv fn device_collect(m: TrailMap, n: i32, detail: i32) -> Option<TrailCell> needs { GLDevice, ImageHost } {
     let data: [f64;44] = [0.0;44]
-    let roots: [f32;288] = [0.0;288]
+    let roots: [f32;576] = [0.0;576]
     let count = ImageHost.receive(mut data,mut roots)
-    if count<0 || count>288 { return .None }
+    if count<0 || count>576 { return .None }
     let z = n.to_f64()*16.0
     let mid = map_base(m,z+8.0)
     let slope = (map_base(m,z+16.0).y-map_base(m,z).y)/16.0

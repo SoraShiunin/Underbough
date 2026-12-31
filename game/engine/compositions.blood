@@ -207,6 +207,7 @@ priv fn scenic_spring(mut v: Vec<f32>, f: ScenicFrame, foot: Point, side: f64) {
 // The lowest limb grows outside the lane. The arching crowns meet high
 // above the chase camera, separated by a shaft of open sky on one side.
 priv fn scenic_bower(mut v: Vec<f32>, f: ScenicFrame, p: Point, side: f64) {
+    let start = v.len()
     let birch = f.id==2
     let maple = f.id==4
     let estuary = f.id==11
@@ -221,8 +222,13 @@ priv fn scenic_bower(mut v: Vec<f32>, f: ScenicFrame, p: Point, side: f64) {
     let crown = std.f64.max(f.roof+phase.cos(),p.y+9.0)
     let fork = scenic_at(f,knee,-side*1.93,(crown-knee.y)*0.46,1.26*phase.cos())
     let sides = lm_lod(f.near,10,6)
-    limb(mut v,root,knee,1.86*r,1.08*r,sides,tint(bark,0.75))
-    limb(mut v,knee,fork,1.12*r,0.81*r,sides,bark)
+    let stem: [f64;20] = [0.0;20]
+    wood_knot(mut stem,0,root,1.91*r)
+    wood_knot(mut stem,1,p,1.36*r)
+    wood_knot(mut stem,2,knee,1.08*r)
+    wood_knot(mut stem,3,lerp3(knee,fork,0.44),0.94*r)
+    wood_knot(mut stem,4,fork,0.81*r)
+    wood_skin(mut v,stem,sides,bark,0.098,phase,if birch { WOOD_PAPER } else { WOOD_BARK })
     let fans: u64 = if birch { 3 } else { 4 }
     for i in 0..fans {
         let a = i.to_f64()*2.39996+phase
@@ -230,38 +236,29 @@ priv fn scenic_bower(mut v: Vec<f32>, f: ScenicFrame, p: Point, side: f64) {
         let x = if i==0 { -side*(if side==f.lead { 7.5 } else { 4.31 }) } else { 4.5*a.cos() }
         let tip = scenic_at(f,fork,x,h-fork.y,4.73*a.sin())
         let junction = scenic_at(f,lerp3(fork,tip,0.49),0.17,0.55,0.54*a.cos())
-        limb(mut v,fork,junction,0.52*r,0.26*r,sides,bark)
-        limb(mut v,junction,tip,0.29*r,0.092*r,6,tint(bark,1.18))
+        wood_branch(mut v,fork,junction,0.52*r,0.26*r,sides,bark)
+        wood_branch(mut v,junction,tip,0.29*r,0.092*r,6,tint(bark,1.18))
         let radius = (2.76+0.48*a.sin())*f.scale
         let tone = blend_rgb(hue,high,0.49+0.41*(a*2.1).cos())
-        lm_bough(mut v,tip,radius,radius*0.54,tone,lm_lod(f.near,12,7),f.near)
-        if marsh || maple {
-            let reach = lm_lod(f.near,5,3)
-            for k in 0..reach {
-                let t = a+k.to_f64()*2.4
-                let base = lm_radial(tip,t,0.66*radius,0.0)
-                let hang = if marsh { 1.4+1.46*t.sin() } else { 0.85 }
-                let end = lm_radial(base,t,0.61,-hang)
-                plume(mut v,base,end,0.78,0.41,tint(tone,0.84+0.21*t.cos()))
-                if marsh && f.near {
-                    plume(mut v,base,lm_shift(end,0.36,-0.46,0.04),0.45,0.16,high)
-                }
-            }
-        }
+        wood_crown(mut v,tip,radius*1.12,radius*0.76,a,tone,marsh,f.near)
+        let sprig = wood_at(junction,a+0.9,1.21,0.54)
+        wood_branch(mut v,junction,sprig,0.077,0.018,4,bark)
+        wood_tuft(mut v,sprig,radius*0.58,radius*0.37,a+1.6,tone,false)
         if marsh {
             let toe = scenic_at(f,root,side*(3.28+0.88*a.sin()),-1.5,4.6*a.cos())
             let heel = scenic_at(f,lerp3(knee,toe,0.52),0.0,1.63,0.31)
-            limb(mut v,knee,heel,0.42,0.25,6,tint(bark,1.1))
-            limb(mut v,heel,toe,0.28,0.59,6,tint(bark,0.84))
+            wood_branch(mut v,knee,heel,0.42,0.25,6,tint(bark,1.1))
+            wood_branch(mut v,heel,toe,0.28,0.59,6,tint(bark,0.84))
         }
     }
     if birch {
         for j in 0..lm_lod(f.near,12,5) {
             let t = j.to_f64()/13.0
             let a = lerp3(knee,fork,t)
-            limb(mut v,a,lerp3(knee,fork,t+0.019),r*(1.15-0.31*t),r*(1.15-0.32*t),sides,0x4c433b)
+            wood_branch(mut v,a,lerp3(knee,fork,t+0.019),r*(1.15-0.31*t),r*(1.15-0.32*t),sides,0x4c433b)
         }
     }
+    wood_tex(mut v,start)
 }
 
 // A stepped sweep of canes across both banks. Set the tall exterior pole
@@ -435,11 +432,14 @@ priv fn scenic_margin(mut v: Vec<f32>, patch: TerrainPatch, z: f64, id: i32,
     }
 }
 
-priv fn compose_section(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch: TerrainPatch) {
+priv fn compose_section(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch: TerrainPatch, bark: bool) {
     let anchor = composition_anchor(m,n)
     if anchor<0 || patch.hole.radius>0.0 { return }
     let z = n.to_f64()*16.0+8.0
     let id = map_biome(m,z)
+    // Give the canopy the same alpha-tested atlas as the surrounding trees.
+    let canopy = n==anchor && (id==2 || id==4 || id==5 || id==11)
+    if canopy!=bark { return }
     let key = decor(native_habitat_seed(m.seed,anchor,id)^0x9b6789ef)
     let near = detail>0
     if n==anchor {
@@ -461,7 +461,8 @@ test "scenic runs anchor every biome before its first station and keep the camer
         for detail in 0..2 {
             v.clear()
             let patch = ground_patch(m,48.0,detail>0)
-            compose_section(mut v,m,3,detail.to_i32(),patch)
+            compose_section(mut v,m,3,detail.to_i32(),patch,false)
+            compose_section(mut v,m,3,detail.to_i32(),patch,true)
             assert v.len()>0 && v.len()%36==0 && v.len()<5000*36
             let p = ground_pin(patch,ground_span(patch,56.0),0.0)
             let centered = patch.lines[patch.lines.len()/2].normal_x

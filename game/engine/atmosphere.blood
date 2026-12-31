@@ -511,7 +511,7 @@ priv fn air_petal(mut v: Vec<f32>, id: i32, center: Point, phase: f64, radius: f
 }
 
 priv fn air_station(samples: [Point], z: f64) -> Point {
-    let p = bound((z-samples[0].z)/8.0,0.0,18.999999)
+    let p = bound((z-samples[0].z)/8.0,0.0,samples.len().to_f64()-1.000001)
     let i = p.floor().to_u64()
     lerp3(samples[i],samples[i+1],p-i.to_f64())
 }
@@ -1038,14 +1038,14 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
     for slot in 0..5 {
         let i = nearest+slot.to_f64()-2.0
         let origin = spacing*i + (if marine { 29.0 } else if bug { 12.0 } else { 34.0 })
-        if origin < 0.0 || (origin-eye.z).abs() > (if bug { 38.0 } else { 79.0 }) { continue }
+        if origin < 0.0 || (origin-eye.z).abs() > (if bug { 45.0 } else { 111.0 }) { continue }
         let side = if i%2.0 == 0.0 { -1.0 } else { 1.0 }
         for j in 0..count {
             let phase = (seed%191).to_f64()+i*1.381+j.to_f64()*1.61
             let t = phase + time*(if marine { 0.24 } else if bug { 1.13 } else { 0.35 })
             let z = origin + (if bug { 2.36 } else { 7.72 }) * (t*0.82).cos()+j.to_f64()*(if bug { 1.40 } else { 2.79 })
             let dz = (z-eye.z).abs()
-            if dz > (if bug { 32.0 } else { 64.0 }) { continue }
+            if dz > (if bug { 39.0 } else { 96.0 }) { continue }
             let x = if bug { side*(3.46+1.49*(t*0.94).sin()) } else { side*(1.68+5.23*t.sin())+j.to_f64()*1.18 }
             let y = if marine { 0.56*(t*0.96).cos() } else if bug { 0.84*(t*0.92).sin()*(t*0.92).sin() }
                 else { 2.86*(t*0.64).cos()+0.82*j.to_f64() }
@@ -1053,7 +1053,7 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
             let center = plus(base,pt(x,height+y,0.0))
             let rel = minus(center,eye)
             let range = norm3(rel.x,rel.y,rel.z)
-            let fade = if bug { 1.0-smooth(18.0,31.0,range) } else { 1.0-smooth(44.0,63.0,range) }
+            let fade = if bug { 1.0-smooth(18.0,38.0,range) } else { 1.0-smooth(44.0,95.0,range) }
             let alpha = air_fade(lens,rel,reach)*fade*factor*(1.0-sky.wet*0.51)
             if alpha < 0.009 { continue }
             let dz_dt = (if bug { -1.94 } else { -6.33 })*(t*0.82).sin()
@@ -1085,13 +1085,14 @@ pub fn native_air_map(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point
 
 priv fn air_along(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
                   sky: SkyLight, m: TrailMap, event: SkyMoment, lens: AirLens) {
-    let samples: [Point;20] = [eye;20]
-    let begin = 8.0*(eye.z/8.0).floor()-72.0
+    // Keep a full station beyond the last visible flyer in both directions.
+    let samples: [Point;28] = [eye;28]
+    let begin = 8.0*(eye.z/8.0).floor()-104.0
     // Sample just the centreline here. Save the full bank and water work
     // for the particles that survive lens and distance culling.
     let field: [f64;3] = [0.0;3]
     let theta = (m.seed%3199).to_f64()*0.0203
-    for i in 0..20 {
+    for i in 0..samples.len() {
         let z = begin+i.to_f64()*8.0
         road_field(m,z,mut field)
         let a = field[0].to_u64()

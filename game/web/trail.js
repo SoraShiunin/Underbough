@@ -93,8 +93,32 @@ export function trailWorker(module,memory,graphics) {
         worker.postMessage({module});
     } catch { dispose(); }
 
-    // Only the main thread owns WebGL. Bound per-frame transfers;
-    // a large buffer may use the whole allowance by itself.
+    // Commit a completed packet even when the final upload consumes the
+    // last byte of this frame's allowance. A camera cut can finish an
+    // already transferred cell without throwing its GPU buffers away.
+    function upload(job,allowance) {
+        const {shapes,meshes,tiles}=job.packet;
+        while (allowance>0 && shapes.length) {
+            const s=shapes.pop();
+            if (!graphics.uploadGrove(s.key,s.data)) { dispose(); return 0; }
+            allowance-=s.data.byteLength;
+        }
+        while (allowance>0 && meshes.length) {
+            const m=meshes.pop();
+            const id=graphics.uploadTerrain(m.data);
+            if (!id) { dispose(); return 0; }
+            job.handles.push(id);
+            job.bounds[m.slot*7]=id;
+            job.bounds.set(m.box,m.slot*7+1);
+            allowance-=m.data.byteLength;
+        }
+        if (!meshes.length && !shapes.length) {
+            job.bounds.set(tiles,42);
+            job.ready=true;
+        }
+        return allowance;
+    }
+
     function pump(){
         if (!worker) return;
         selected=null;
@@ -102,26 +126,7 @@ export function trailWorker(module,memory,graphics) {
         let allowance=512*1024;
         for (const job of jobs.values()) {
             if (frame-job.frame>8) { drop(job); continue; }
-            const packet=job.packet;
-            if (!packet || job.ready) continue;
-            while (packet.shapes.length) {
-                const s=packet.shapes.pop();
-                if (!graphics.uploadGrove(s.key,s.data)) return dispose();
-                allowance-=s.data.byteLength;
-                if (allowance<=0) return;
-            }
-            while (packet.meshes.length) {
-                const m=packet.meshes.pop();
-                const id=graphics.uploadTerrain(m.data);
-                if (!id) return dispose();
-                job.handles.push(id);
-                job.bounds[m.slot*7]=id;
-                job.bounds.set(m.box,m.slot*7+1);
-                allowance-=m.data.byteLength;
-                if (allowance<=0) return;
-            }
-            job.bounds.set(packet.tiles,42);
-            job.ready=true;
+            if (allowance>0 && job.packet && !job.ready) allowance=upload(job,allowance);
         }
     }
 
@@ -132,6 +137,10 @@ export function trailWorker(module,memory,graphics) {
         const prior = jobs.get(id);
         if (prior) {
             prior.frame=frame;
+            if (urgent && prior.packet && !prior.ready) {
+                upload(prior,Infinity);
+                if (!worker) return -1;
+            }
             if (prior.ready) { selected=prior;return 1; }
             if (urgent) { drop(prior); return -1; }
             return 0;

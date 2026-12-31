@@ -222,6 +222,7 @@ priv fn stream_piece(mut job: TrailWork, m: TrailMap, planar: bool) -> bool need
         let garden: Vec<f32> = []
         if near { garden_grow_on(mut garden,m,n,detail,job.patch) }
         if id == 0 { nurse_log(mut job.wood,mut garden,m,n,detail) }
+        compose_section(mut job.wood,m,n,detail,job.patch,true)
         let trees = std.mem.replace(mut job.wood,[])
         job.cell.trees = freeze_mesh(move trees,near && planar)
         if near {
@@ -245,7 +246,7 @@ priv fn stream_scenery(mut stand: Vec<f32>, mut water: Vec<f32>, m: TrailMap,
     let z = n.to_f64()*16.0
     native_water_on(mut water,patch)
     native_habitat_on(mut stand,m,n,detail,patch)
-    compose_section(mut stand,m,n,detail,patch)
+    compose_section(mut stand,m,n,detail,patch,false)
     for p in contact_rows(m,z,z+16.0) {
         native_obstacle_on(mut stand,mut water,m,p,detail>0,patch)
     }
@@ -417,7 +418,10 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
     // distance tier. The render scale has its own adaptive controller.
     let tier = if cache.warming { device_tier() } else { cache.tier }
     let _ = lookahead(mut cache.range,tier,speed,dt,56.0,96.0)
-    let here = stream_cover(map_biome(m,z))
+    // At a biome seam the blended sightline can still be that of the
+    // departing habitat. Match the radial cull, including camera travel.
+    let local = stream_cover(map_biome(m,z))
+    let here = if DEVICE_HAZE != 0 { std.f64.max(local,cache.visible-64.0) } else { local }
     let cover = std.f64.max(here,stream_cover(map_biome(m,z+384.0)))
     let extra = if flight { 40.0 } else { 0.0 }
     let near = stream_near(cache.range,cover,extra)
@@ -441,10 +445,10 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
     cache.front = front
     cache.back = back
     cache.remaining = 0
-    let shown = (here/16.0).ceil().to_i32()
+    let shown = std.num.min(near,((here+extra+24.0)/16.0).ceil().to_i32())
+    let rear = if flight { -shown } else { -2 }
     let first = center-2
-    let last = center+(if flight { shown+1 } else { near })
-    let cold = cache.warming || cache.current+2 < center || cache.current > center+2
+    let last = center+(if flight { shown } else { near })
     if DEVICE_GROVE && cache.light_size!=0 {
         // At speed prime multiple adjacent cells. Camera cuts and the
         // initial visible ring have an immediate synchronous deadline.
@@ -452,7 +456,7 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
         for j in 0..(front-back+1).to_u64() {
             let n = stream_order(j.to_i32(),first,last,back)
             let delta = n-center
-            if delta>=-2 && delta<=shown+1 || (flight && delta < -2 && delta >= -shown-2) { continue }
+            if delta>=rear && delta<=shown { continue }
             let level = if delta <= near { 2 } else { 0 }
             if keep_slot(cache.slots[tile_slot(n)],n,level,m) { continue }
             if device_schedule(m,n,level,false)<0 { break }
@@ -467,12 +471,10 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
         if keep_slot(cache.slots[tile_slot(n)],n,level,m) { continue }
         // Only a teleport, a new route or a missed deadline may force a
         // complete cell. A warmed landing reuses every completed batch.
-        let urgent = delta >= -2 && delta < (if cold { shown } else { 10 })
-        let finish = urgent || (delta >= -2 && delta <= shown+1) ||
-            (flight && delta < -2 && delta >= -shown-2)
-        let _ = stream_advance(mut cache,m,n,level,finish)
+        let urgent = delta>=rear && delta<=shown
+        let complete = stream_advance(mut cache,m,n,level,urgent)
         cache.remaining = 1
-        if !urgent { break }
+        if !urgent && !complete { break }
     }
     if cache.remaining == 0 {
         // A replay, a change of route or braking can cancel a pending

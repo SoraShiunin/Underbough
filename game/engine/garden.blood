@@ -228,6 +228,88 @@ priv fn garden_plant(mut v: Vec<f32>, patch: TerrainPatch,
     }
 }
 
+// Three articulated strips per plant. Each one rises from a common crown,
+// bends out into the light, then turns down at its tip. Varying the span
+// and the bend gives stiff bamboo shoots and spreading sword ferns distinct
+// profiles even when seen from above.
+priv fn garden_frond(mut v: Vec<f32>, p: Point, tile: i32, yaw: f64,
+                     h: f64, spread: f64, hue: u32) {
+    let k = tile.to_u64()*6
+    let left = GARDEN_FRAME[k].to_f64()
+    let right = GARDEN_FRAME[k+2].to_f64()
+    let top = GARDEN_FRAME[k+1].to_f64()
+    let base = GARDEN_FRAME[k+5].to_f64()+0.5
+    let root = (GARDEN_FRAME[k+4].to_f64()+0.5-left)/(right-left)
+    let dx = yaw.cos()
+    let dz = yaw.sin()
+    let a = GardenTip { p, n:pt(dx,0.12,dz), u:left/1280.0, v:base/1920.0, color:tint(hue,0.44) }
+    let b = a
+    b.u = right/1280.0
+    for j in 0..=3 {
+        let t = j.to_f64()/3.0
+        let reach = spread*t*(0.17+0.83*t)
+        let y = h*t*(1.46-0.46*t)-0.58*spread*t*t*t
+        let width = (0.36+0.68*t)*(h*0.82+0.46*spread)
+        let normal = pt(dx*(0.8-1.09*t),0.34+0.63*t,dz*(0.8-1.09*t))
+        let q = pt(p.x+dx*reach,p.y+y,p.z+dz*reach)
+        let tex = mix(base,top,t)/1920.0
+        let color = tint(hue,0.54+0.57*t)
+        let l = GardenTip { p:pt(q.x+dz*root*width,q.y,q.z-dx*root*width),
+            n:normal,u:left/1280.0,v:tex,color,flex:bound(y,0.0,1.8) }
+        let r = GardenTip { p:pt(q.x-dz*(1.0-root)*width,q.y,q.z+dx*(1.0-root)*width),
+            n:normal,u:right/1280.0,v:tex,color,flex:l.flex }
+        if j>0 { garden_face(mut v,l,r,b,a) }
+        a = l
+        b = r
+    }
+}
+
+// Six offset islands at most, with gaps for light, scenic frames and
+// stream banks. The centre shrub and its two followers all have separate
+// triangle contacts. Both garden detail levels use identical crowns.
+priv fn garden_underwood(mut v: Vec<f32>, m: TrailMap, patch: TerrainPatch,
+                         cell: EcoCell, z0: f64, id: i32, key: u32) {
+    let timber = id==0 || id==1 || id==8 || id==10
+    let marsh = id==5 || id==11
+    if m.trial || cell.focus>=0.95 || (!timber && !marsh && id!=2 && id!=4 && id!=7) { return }
+    let count: u64 = if timber { 6 } else if id==7 { 2 } else { 4 }
+    for i in 0..count {
+        let s = habitat_spread(key^salt(i.to_u32()+1,0x36688b79))
+        let side = if i%2==0 { -1.0 } else { 1.0 }
+        let slot = (i/2).to_f64()+pick(mut s,0.21,0.79)
+        let center = z0+slot*32.0/count.to_f64()
+        if map_reserved(m,center) || (id==0 && nurse_reserved(m,center)) { continue }
+        if i>=2 && random(mut s)>0.57+0.38*cell.density-0.48*cell.focus { continue }
+        let distance = if marsh { pick(mut s,6.45,7.36) }
+            else if i<2 { pick(mut s,6.84,9.8) } else { pick(mut s,8.35,14.4) }
+        let strength = 0.79+0.26*trail_habitat(center,side)+0.13*cell.density
+        let height = strength*pick(mut s,1.52,2.77)*GARDEN_VIGOR[id.to_u64()]
+        let tile = garden_kind(id,3,random(mut s))
+        for j in 0..3 {
+            let rng = habitat_spread(s^salt(j.to_u32()+1,0x457893d1))
+            let z = center+(if j==0 { 0.0 } else if j==1 { -1.0 } else { 1.0 })*pick(mut rng,0.71,1.69)
+            if z<z0+0.09 || z>z0+15.91 { continue }
+            let radius = std.f64.max(cell.clear+0.44,distance+pick(mut rng,-0.83,0.72))
+            if side*ground_split(patch.hole,z,side)>radius-1.55 { continue }
+            let row = ground_span(patch,z)
+            let pin = ground_pin(patch,row,side*radius)
+            if habitat_water(patch,row,id,side*radius,pin) { continue }
+            let size = std.f64.min(0.82*(radius-5.12),height*(if j==0 { 1.0 } else { pick(mut rng,0.39,0.72) }))
+            let h = size*(if id==7 { 0.45 } else { 1.0 })
+            let leaf = if j==0 || id==7 { tile } else { garden_kind(id,4,random(mut rng)) }
+            let hue = garden_hue(id,leaf,random(mut rng))
+            let p = pt(pin.x,pin.y-0.064*h-0.034,pin.z)
+            let phase = random(mut rng)*TAU
+            for f in 0..3 {
+                let angle = phase+f.to_f64()*2.0944+pick(mut rng,-0.31,0.31)
+                let rise = h*pick(mut rng,0.74,1.04)
+                let spread = rise*(if id==8 || marsh { 0.39 } else if leaf==4 { 0.93 } else { 0.61 })
+                garden_frond(mut v,p,leaf,angle,rise,spread,tint(hue,pick(mut rng,0.8,1.04)))
+            }
+        }
+    }
+}
+
 /// Place clustered stands rather than a continuous hedge. All decisions
 /// use cell-local seeds. LOD only changes folds and supplementary sprays.
 priv fn garden_grow(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32) {
@@ -250,6 +332,7 @@ priv fn garden_grow_on(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch:
     let phase = (key%16384).to_f64()*TAU/16384.0
     let coast = id==9 || id==12
     let reserved = map_reserved(m,z0+8.0)
+    garden_underwood(mut v,m,patch,cell,z0,id,source)
     for k in 0..count {
         let rng = habitat_spread(key^salt(k.to_u32()+1,0x68d23a3))
         let side: f64 = if coast || k%2==0 { -1.0 } else { 1.0 }
@@ -335,7 +418,8 @@ priv fn garden_grow_on(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch:
 }
 
 test "garden atlas and planted cells stay within the original landscape bands" {
-    let v = Vec.with_capacity<f32>(800*36)
+    // 800 existing triangles + up to 6 islands × 3 crowns × 3 fronds × 6.
+    let v = Vec.with_capacity<f32>((800+324)*36)
     for k in 0..24 {
         let i = k*6
         assert GARDEN_FRAME[i]<GARDEN_FRAME[i+4] && GARDEN_FRAME[i+4]<GARDEN_FRAME[i+2]
@@ -356,7 +440,7 @@ test "garden atlas and planted cells stay within the original landscape bands" {
         let mid_size = v.len()
         v.clear()
         garden_grow(mut v,m,cell,2)
-        assert v.len()%36==0 && v.len()<=800*36 && v.len()>=mid_size
+        assert v.len()%36==0 && v.len()<=(800+324)*36 && v.len()>=mid_size
         if i==14 || i==16 { assert v.is_empty() } else { assert mid_size>0 }
         for j in 0..v.len()/12 {
             let at = j*12
