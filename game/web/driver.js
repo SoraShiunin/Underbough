@@ -144,6 +144,11 @@ vec3 unit(vec3 v) {
 // Build a tangent-free surface gradient from perspective-correct position
 // and filtered height. Roll off the slope on silhouettes and distant mips.
 vec3 relief(vec3 n, float scale, float weight, mat2 uvStep, vec3 dp, vec3 dq) {
+    // Beyond the existing fade the slope contributes exactly zero.
+    // Avoid both slope atlas reads for distant and grazing fragments.
+    float footprint = max(dot(dp,dp),dot(dq,dq));
+    float fade = (1.-smoothstep(13.,72.,-eyePoint.z)) * (1.-smoothstep(.004,.08,footprint));
+    if (fade <= 0.) return n;
     // Mip-filter the stored signed gradient instead of differencing two
     // adjacent screen pixels. Tiny features disappear without a 2x2 grid.
     vec2 duv = (textureGrad(slopes,texcoord,uvStep[0],uvStep[1]).rg - vec2(128./255.)) *
@@ -156,10 +161,6 @@ vec3 relief(vec3 n, float scale, float weight, mat2 uvStep, vec3 dp, vec3 dq) {
     vec3 s = cross(dq,n), t = cross(n,dp);
     float det = dot(dp,s);
     vec3 slope = (dot(duv,uvStep[0])*s+dot(duv,uvStep[1])*t)*(sign(det)/max(1.e-8,abs(det)));
-    // At grazing angles a pixel may span several ridges. Attenuate only
-    // the unresolved part, preserving relief in the foreground at speed.
-    float footprint = max(dot(dp,dp),dot(dq,dq));
-    float fade = (1.-smoothstep(13.,72.,-eyePoint.z)) * (1.-smoothstep(.004,.08,footprint));
     return unit(n - slope * fade * inversesqrt(1. + 4.*dot(slope,slope)));
 }
 
@@ -229,6 +230,7 @@ vec2 fieldOffset(vec3 pos) {
     return beam.z*(local.xz + (local.y+local.z*nextVista.z)*tilt.xy);
 }
 vec3 lightFilter(vec3 dp, vec3 dq) {
+    if (-eyePoint.z >= 116.) return beam.w < 0. ? vec3(.82,.90,.96) : vec3(1.);
     vec2 p = beam.xy + fieldOffset(eyePoint);
     vec2 dx = fieldOffset(dp), dy = fieldOffset(dq);
     vec4 light = textureGrad(irradiance,p,dx,dy);
@@ -1281,10 +1283,10 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         }
         gl.bindVertexArray(null);
     }
-    function emitGroves(visible=false) {
+    function emitGroves() {
         for (let i=0;i<drawList.length;i++) {
             const group=drawList[i];
-            const first=visible ? group.solid : 0;
+            const first=group.solid;
             if (first<group.count) {
                 gl.bindVertexArray(group.vao);
                 if (!first) uploadGroup(group);
@@ -1297,9 +1299,13 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     }
     function flushGroveDepth() {
         if (!drawList.length) return;
+        // Use the same Blood-certified opaque spans as the colour pass.
+        // Stems write depth before sprays, without sampling leaf opacity.
+        // The shader still applies complementary LOD masks to both spans.
+        gl.uniform1i(depthUniforms.mode,0);
+        solidCanopy();
         applyTexture(groveTexture);
         gl.uniform1i(depthUniforms.mode,1);
-        drawList.sort(groveOrder);
         emitGroves();
     }
     // Blood has already culled and grouped these opaque or cutout batches.
@@ -1551,7 +1557,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             if (!drawList.length) return;
             flush();
             prepare();
-            emitGroves(true);
+            emitGroves();
         },
         ub_depth_size:setupDepth,
         ub_depth_pass:depthPass,

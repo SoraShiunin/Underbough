@@ -93,81 +93,200 @@ priv struct ScenicRib {
     pigment: u32
 }
 
-priv fn scenic_rib(mut v: Vec<f32>, r: ScenicRib, u: f64, w: f64) {
-    vert(mut v,r.p,r.normal,r.pigment,1.0,512.0+u,w)
+// The four spans share a mesh budget and attachment stations. Their
+// centre lines follow different forces: grain, bedding, ice and currents.
+priv fn scenic_spine(f: ScenicFrame, t: f64) -> Point {
+    let a = t*TAU*0.5
+    let s = a.sin()
+    let c = a.cos()
+    let phase = f.phase+4.0*a
+    let u = 0.5-0.5*c
+    let lift = s
+    let cross = 0.0
+    let drift = 0.0
+    let rise = 0.0
+    if f.id==0 {
+        // A heavy root rises almost vertically on the windward side,
+        // kinks over the trail and sags on the broken side.
+        lift = s*(1.16-0.16*s)
+        cross = 0.92*phase.cos()-0.67*f.lead
+        rise = 0.69*phase.sin()+f.lead*(1.27-2.31*t)
+        drift = 1.15*(phase*0.72).sin()
+    } else if f.id==6 {
+        // Recessed shoulders below an eroded, gently dipping lintel.
+        u -= 0.162*c*s*s
+        lift = s*(1.83-0.83*s)
+        cross = 0.36*phase.sin()
+        rise = 0.96*c*f.lead+0.19*(phase*2.7).sin()
+        drift = 0.56*phase.cos()
+    } else if f.id==7 {
+        // A convex drift spills over the colder edge of a hanging slab.
+        lift = s*(1.39-0.39*s)
+        rise = 0.62*(f.phase+2.0*a).cos()+0.48*c
+        drift = f.lead*(1.24+0.63*phase.sin())
+    } else {
+        // Two limestone heads grow together on the sheltered side.
+        u += 0.085*f.lead*s*s
+        lift = s*(1.12-0.12*s)
+        rise = 0.82*phase.cos()+0.48*(phase*1.78).sin()-0.48
+        drift = 1.48*(f.phase+3.0*a).sin()
+    }
+    let foot = lerp3(f.left,f.right,u)
+    let y = mix(foot.y-2.0,f.roof,lift)+s*rise
+    scenic_at(f,foot,s*cross,y-foot.y,s*drift)
 }
 
-// The same swept section can follow old tree fibres, the rib of a reef,
-// a thawing snow bridge or a wind-carved sandstone span. A rolled frame
-// follows the crown. Vertex colours bake in shelter on the underside.
+// Minerals project in local metres per face, including the underside.
+// Bark follows the travelled length and restarts only at atlas seams.
+priv fn scenic_panel_vertex(mut v: Vec<f32>, f: ScenicFrame, r: ScenicRib,
+                            face: Point, plane: i32, u: f64, length: f64) {
+    if f.id==0 {
+        vert(mut v,r.p,r.normal,r.pigment,1.0,BARK_START+u*BARK_SPAN-2.0,length*0.34)
+        return
+    }
+    let d = minus(r.p,f.left)
+    let x = d.x*f.cross.x+d.z*f.cross.z
+    let z = d.x*f.along.x+d.z*f.along.z
+    let scale = if f.id==13 { 0.68 } else if f.id==7 { 0.39 } else { 0.47 }
+    let tx = if plane==0 { z } else { x }
+    let ty = if plane==1 { z } else { d.y }
+    let normal = unit3(lerp3(r.normal,face,if f.id==6 { 0.71 } else if f.id==7 { 0.48 } else { 0.27 }))
+    vert(mut v,r.p,normal,r.pigment,1.0,512.0+scale*tx,scale*ty)
+}
+
+priv fn scenic_panel(mut v: Vec<f32>, f: ScenicFrame, a: ScenicRib, b: ScenicRib,
+                     c: ScenicRib, d: ScenicRib, u: f64, w: f64, start: f64, end: f64) {
+    let face = unit3(cross3(minus(c.p,a.p),minus(d.p,b.p)))
+    let x = (face.x*f.cross.x+face.z*f.cross.z).abs()
+    let z = (face.x*f.along.x+face.z*f.along.z).abs()
+    let plane: i32 = if face.y.abs()>std.f64.max(x,z) { 1 } else if x>z { 0 } else { 2 }
+    scenic_panel_vertex(mut v,f,a,face,plane,u,start)
+    scenic_panel_vertex(mut v,f,b,face,plane,w,start)
+    scenic_panel_vertex(mut v,f,c,face,plane,w,end)
+    scenic_panel_vertex(mut v,f,a,face,plane,u,start)
+    scenic_panel_vertex(mut v,f,c,face,plane,w,end)
+    scenic_panel_vertex(mut v,f,d,face,plane,u,end)
+}
+
 priv fn scenic_span(mut v: Vec<f32>, f: ScenicFrame) {
     let wood = f.id==0
     let reef = f.id==13
     let ice = f.id==7
-    let base = if wood { 0x7d3920 } else if reef { 0x687d72 } else if ice { 0x85a4ba } else { 0xaf562c }
-    let cap = if wood { 0x78a03a } else if reef { 0x89b680 } else if ice { 0xf6fdff } else { 0xffba70 }
-    let width = f.scale*(if wood { 1.48 } else if reef { 1.79 } else { 2.21 })
+    let base = if wood { 0xbb6137 } else if reef { 0x627772 } else if ice { 0x75a5c4 } else { 0xae572f }
+    let cap = if wood { 0x9cc747 } else if reef { 0xa2bd7e } else if ice { 0xf6fdff } else { 0xffc284 }
     let rings = lm_lod(f.near,20,10)
     let sides = lm_lod(f.near,12,6)
+    let group = sides/6
     let empty = ScenicRib { p:f.left,normal:pt(0.0,1.0,0.0),pigment:base }
     let lower: [ScenicRib;12] = [empty;12]
     let upper: [ScenicRib;12] = [empty;12]
+    let start = v.len()
+    let length = 0.0
+    let last = scenic_spine(f,0.0)
     for i in 0..=rings {
         let t = i.to_f64()/rings.to_f64()
         let a = t*TAU*0.5
         let lift = a.sin()
         let phase = f.phase+4.0*a
-        let foot = lerp3(f.left,f.right,0.5-0.5*a.cos())
-        let y = mix(foot.y-2.0,f.roof,lift*(1.16-0.16*lift))
-        let curl = lift*(0.6*phase.sin()+f.lead*(0.96-1.6*t))
-        let spine = scenic_at(f,foot,0.6*lift*phase.cos(),y-foot.y+curl,0.63*lift*phase.sin())
-        let out = plus(times(f.cross,-a.cos()),pt(0.0,lift,0.0))
-        let girth = width*(1.0+0.53*(1.0-lift)+0.14*phase.cos()+0.093*(17.0*a).sin())
+        let spine = scenic_spine(f,t)
+        // The same finite difference is used by both cuts, so the common
+        // stations have the same section angles as well as positions.
+        let tangent = unit3(minus(scenic_spine(f,t+0.025),scenic_spine(f,t-0.025)))
+        let out = unit3(cross3(f.along,tangent))
+        let depth = unit3(cross3(tangent,out))
+        let prev = length
+        if wood {
+            // Integrate the same twenty segments in both cuts. Otherwise
+            // shorter chords in the coarse cut shift the grain at promotion.
+            if !f.near && i>0 {
+                let mid = scenic_spine(f,t-0.05)
+                let half = minus(mid,last)
+                length += norm3(half.x,half.y,half.z)
+                last = mid
+            }
+            let delta = minus(spine,last)
+            length += norm3(delta.x,delta.y,delta.z)
+            last = spine
+        }
+        let foot = 1.0-lift
         for j in 0..sides {
             let b = j.to_f64()*TAU/sides.to_f64()
-            let angle = b+0.16*phase.sin()
-            let ray = plus(times(out,angle.cos()),times(f.along,angle.sin()))
+            let angle = b+(if wood { 0.21*phase.sin() } else if reef { 0.19*phase.cos() } else { 0.0 })
+            let x = angle.cos()
+            let z = angle.sin()
             let furrow = (5.0*b+f.phase+0.4*phase.sin()).sin()
-            let radius = girth*(1.0+0.115*furrow+0.093*(phase+3.0*b).cos())
-            let p = plus(spine,times(ray,radius))
-            let light = 0.84+0.14*furrow+0.14*ray.y+0.08*phase.cos()
-            let moss = smooth(0.12,0.69,ray.y+0.31*(phase+2.0*b).sin())
-            upper[j] = ScenicRib { p,normal:ray,pigment:tint(blend_rgb(base,cap,moss),light) }
+            let bias = (phase+3.0*b).cos()
+            let height = 1.0
+            let breadth = 1.0
+            if wood {
+                let taper = 1.37+1.06*foot+0.24*f.lead*a.cos()
+                height = taper*(1.0+0.11*furrow+0.068*bias)
+                breadth = height*(1.04+0.17*phase.sin())
+            } else if reef {
+                let shelf = 1.66+0.56*foot+0.28*(phase*1.61).sin()
+                height = shelf*(1.0+0.17*furrow+0.13*bias)
+                breadth = shelf*(1.18+0.23*bias+0.22*(phase+b).sin())
+            } else {
+                // Bevel the corners of a slab. Ice overhangs its throat;
+                // sandstone widens into two ragged, undercut abutments.
+                let bevel = 1.0/std.f64.max(0.77,std.f64.max(x.abs(),z.abs()))
+                if ice {
+                    height = bevel*(1.52+0.92*foot+0.21*bias+0.24*x)
+                    breadth = bevel*(2.61+0.47*x+0.31*phase.sin()+0.23*furrow)
+                } else {
+                    height = bevel*(1.36+1.42*foot+0.24*phase.cos()+0.14*bias)
+                    breadth = bevel*(2.08+0.84*foot+0.22*furrow+0.27*(phase*2.0).sin())
+                }
+            }
+            let offset = plus(times(out,x*height),times(depth,z*breadth))
+            let p = plus(spine,times(offset,f.scale))
+            let ray = unit3(plus(times(out,x/height),times(depth,z/breadth)))
+            let light = 0.86+0.11*furrow+0.14*ray.y+0.056*phase.cos()
+            let coat = smooth(0.12,0.69,ray.y+0.31*(phase+2.0*b).sin())
+            if ice {
+                coat = smooth(-0.2,0.46,ray.y+0.11*furrow)
+                light = 0.93+0.093*ray.y+0.049*bias
+            } else if f.id==6 {
+                let bed = (p.y-f.roof)*1.84+0.15*(phase+b).cos()
+                coat = bound(0.18+0.24*bed.sin()+0.51*ray.y,0.0,0.94)
+                light *= 0.96+0.086*(2.3*bed).sin()
+            }
+            upper[j] = ScenicRib { p,normal:ray,pigment:tint(blend_rgb(base,cap,coat),light) }
         }
         if i>0 {
-            let w = t*(if wood { 5.3 } else { 12.0 })
-            let prev = w-w/i.to_f64()
             for j in 0..sides {
                 let k = (j+1)%sides
-                let repeats = if wood { 7.0 } else { 4.0 }
-                let u = j.to_f64()*repeats/sides.to_f64()
-                let next = u+repeats/sides.to_f64()
-                scenic_rib(mut v,lower[j],u,prev)
-                scenic_rib(mut v,lower[k],next,prev)
-                scenic_rib(mut v,upper[k],next,w)
-                scenic_rib(mut v,lower[j],u,prev)
-                scenic_rib(mut v,upper[k],next,w)
-                scenic_rib(mut v,upper[j],u,w)
+                let u = (j%group).to_f64()/group.to_f64()
+                scenic_panel(mut v,f,lower[j],lower[k],upper[k],upper[j],u,u+1.0/group.to_f64(),prev,length)
             }
         }
         if i%2==0 && t>=0.18 && t<=0.82 {
-            let tip = lerp3(upper[0].p,upper[sides-1].p,0.72)
+            // All far sockets are exact vertices in the near mesh too.
+            let station = i*20/rings
+            let spoke = if (station+2)%6==0 { 0 } else { 5*group }
+            let tip = lerp3(upper[spoke].p,spine,0.055)
             if wood {
                 scenic_fern(mut v,f,tip,phase)
             } else if reef {
-                lm_coral(mut v,tip,1.31+0.58*phase.cos(),false)
+                if station%6==0 {
+                    lm_capstone(mut v,tip,1.31,0.23,1.08+0.37*phase.sin(),0x963c42,0xff9880,false)
+                } else { lm_coral(mut v,tip,1.27+0.66*phase.cos(),false) }
             } else if ice {
-                let socket = upper[sides/2].p
                 for j in 0..3 {
-                    let end = scenic_at(f,socket,0.20*lm_side(j),-1.02-0.71*(phase+j.to_f64()*2.0).sin(),-0.32*j.to_f64())
-                    limb(mut v,socket,end,0.18,0.0,lm_lod(f.near,7,4),0xc0e2f6)
+                    let socket = lerp3(upper[(2+j)*group].p,spine,0.07)
+                    let drop = 1.06+0.67*(phase+j.to_f64()*2.0).sin()
+                    let end = scenic_at(f,socket,0.12*lm_side(j),-drop,-0.13*drop)
+                    limb(mut v,socket,end,0.21*drop,0.0,lm_lod(f.near,7,4),0xc0e2f6)
                 }
             } else {
-                lm_capstone(mut v,tip,1.1+0.32*lift,0.48,1.15,0xb66230,cap,false)
+                let shelf = lerp3(upper[0].p,spine,0.12)
+                lm_capstone(mut v,shelf,1.38+0.42*phase.sin(),0.45+0.21*phase.cos(),
+                            1.52+0.45*phase.cos(),0xb66230,cap,false)
             }
         }
         lower = upper
     }
+    if wood { wood_tex(mut v,start) }
 }
 
 // A spring feeds two broken ledges and divides around the outer rock
@@ -358,7 +477,7 @@ priv fn scenic_shelf(mut v: Vec<f32>, f: ScenicFrame, p: Point, side: f64) {
 // Use an occasional broken span to alternate between enclosure and a
 // long view. The shape decision is independent of the mesh resolution.
 priv fn scenic_center(mut v: Vec<f32>, f: ScenicFrame, patch: TerrainPatch, z: f64, broken: bool) {
-    let span = f.id==0 || f.id==6 || f.id==7 || f.id==13
+    let span = f.id==6 || f.id==7 || f.id==13
     if span && !broken { scenic_span(mut v,f) }
     for k in 0..2 {
         let side = lm_side(k)
@@ -439,12 +558,16 @@ priv fn compose_section(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch
     let id = map_biome(m,z)
     // Give the canopy the same alpha-tested atlas as the surrounding trees.
     let canopy = n==anchor && (id==2 || id==4 || id==5 || id==11)
-    if canopy!=bark { return }
+    let log = n==anchor && id==0 && bark
+    if canopy!=bark && !log { return }
     let key = decor(native_habitat_seed(m.seed,anchor,id)^0x9b6789ef)
     let near = detail>0
     if n==anchor {
         let f = scenic_frame(patch,z,id,key,near)
-        scenic_center(mut v,f,patch,z,z>SECTION && key%3==0)
+        let broken = z>SECTION && key%3==0
+        if log {
+            if !broken { scenic_span(mut v,f) }
+        } else { scenic_center(mut v,f,patch,z,broken) }
     } else if (n-anchor).to_f64().abs()==1.0 && !map_reserved(m,z) && !nurse_reserved(m,z) {
         let side = if id==9 || id==12 { -1.0 } else if key%2==0 { 1.0 } else { -1.0 }
         let turn = if n<anchor || id==9 || id==12 { side } else { -side }

@@ -34,7 +34,7 @@ priv fn horizon_shape(i: u64, angle: f64, phase: f64) -> f64 {
         1 => 0.025+0.155*mass*mass+0.028*knob+0.021*smooth(0.54,0.63,ridge),
         2 => 0.029+0.095*mass+0.022*knob+0.008*cut,
         // Granite Shelf. Fluted buttresses above a glacial shoulder.
-        3 => 0.044+0.097*mass+0.081*ledge*ledge+0.043*smooth(0.50,0.67,ridge),
+        3 => 0.036+0.131*mass+0.029*ledge+0.047*smooth(0.33,0.84,ridge),
         // Maple Vale, Alder Marsh. Domed hillside crowns and low islands.
         4 => 0.021+0.094*ridge+0.034*knob.sqrt()+0.013*fold,
         5 => 0.020+0.047*mass+0.032*smooth(0.57,0.72,ridge)+0.009*knob,
@@ -50,16 +50,18 @@ priv fn horizon_shape(i: u64, angle: f64, phase: f64) -> f64 {
         10 => 0.028+0.079*mass+(0.052+0.052*ledge)*smooth(0.29,0.48,knob),
         // Estuary Tangle. Scalloped tidal islets.
         11 => 0.016+0.046*smooth(0.39,0.68,mass)+0.021*knob+0.011*ledge,
-        // Basalt Breakers. Staggered organ-pipe columns on a broken shelf.
-        12 => 0.026+0.052*mass+0.038*smooth(0.44,0.53,ridge)+0.082*smooth(0.67,0.79,knob),
+        // The wooded headland rolls behind the individual basalt stacks.
+        // A wide skylight between the two keeps the columns legible.
+        12 => 0.026+0.084*mass+0.042*smooth(0.29,0.78,ridge)+
+            0.027*smooth(0.09,0.91,0.5+0.5*(angle*9.0-0.8*fold+phase).cos()),
         // Limestone bench, fans and turrets under water.
         13 => 0.033+0.065*mass+0.070*smooth(0.48,0.81,ridge+0.13*cut)+
             0.026*smooth(0.10,0.75,(angle*37.0+1.6*cut).sin()),
         // Erg Dunes. A steep slip face opposite each long windward slope.
         14 => 0.042+0.041*mass+0.027*(angle*6.0+1.13*gulf+phase+0.66*fold).sin(),
         // Painted Badlands. Erosion steps below isolated hoodoos.
-        15 => 0.026+0.054*mass+0.035*smooth(0.37,0.48,ridge)+
-            0.049*smooth(0.63,0.69,ridge)+0.048*ledge*ledge,
+        15 => 0.024+0.066*mass+0.037*smooth(0.28,0.53,ridge)+
+            0.048*smooth(0.56,0.83,ridge)+0.022*ledge,
         // Salt Playa. Negative space on the flats below distant ranges.
         _ => 0.014+0.039*mass+0.039*smooth(0.53,0.78,ridge)+0.004*cut,
     }

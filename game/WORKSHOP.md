@@ -47,6 +47,12 @@ For a new trail prop prefer an existing sheet (bark and leaves, garden or the ma
 
 A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. Keep the original contact equations for recorded rides. Use `ground_pin` and `ground_contact` to align visible objects with the triangles between samples.
 
+### Landmark materials and frame pacing
+
+Use `lm_timber` in `landmarks.blood` to choose between the tree atlas and the stone batch for a whole station. Both `streaming.blood` and `web/parallel.blood` must route it once. The Lantern uses direct panel UVs and masked ferns. Other timber landmarks tag branch and rind coordinates before `wood_tex`. Run the landmark tests on both cuts when editing the openings or adding variants. Use `compositions.blood` for the smaller spans between stations, `geology.blood` for weathered cap profiles and `horizon.blood` for the distant ridge.
+
+In the browser, keep the opaque prefix from `nursery_partition` identical for sun depth and colour. Draw the remaining leaf span with its opacity mask. Keep fence polling nonblocking in `web/player.js`. Measure elapsed time from submission for backpressure and keep the original animation timestamp for input and simulation. When diagnosing a slow grove, record CPU time, GPU time and actual presentation intervals separately.
+
 ### Streaming and descents
 
 `stream_advance` builds ground, groves, undergrowth and obstacles in phases. Only replace an old cell with a complete one. Use the independent caster range in `corridor.blood` even if an object is outside the camera. Browser uploads validate handle and size without a blocking GPU error query per batch.

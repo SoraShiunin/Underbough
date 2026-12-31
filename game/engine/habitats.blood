@@ -143,7 +143,13 @@ priv fn habitat_talus(mut stones: Vec<f32>, m: TrailMap, z0: f64, id: i32, key: 
         let at = pt(p.x,p.y-0.15*scale-drop,p.z)
         if id==16 && i%2==0 || id==13 && i==0 {
             native_desert(mut stones,at,id,s,scale,near && !distant)
-        } else { native_rock(mut stones,at,id,s,scale,near && !distant) }
+        } else {
+            // A tall bluff can occupy more of the view than a stone on the
+            // verge. Use minimum lateral distance so the outline stays put
+            // when the player crosses a streaming boundary.
+            let broad = distant && width>0.116*radius
+            geo_outcrop(mut stones,at,id,s,scale,near && !distant,broad)
+        }
         if !distant {
             ledges.roots[ledges.used] = EcoRoot { x,z,width,scale,seed:s,slot:i }
             ledges.used += 1
@@ -342,29 +348,43 @@ priv fn fringe_scree(mut v: Vec<f32>, foot: Point, id: i32, seed: u32, scale: f6
     let top: u32 = if frost { 0xfffaff } else if id==6 || id>=14 { 0xffc577 }
         else if id==12 { 0x8c9a7a } else { 0xa9a983 }
     let angle = random(mut rng)*TAU
-    let sides: u64 = if id==16 { 4 } else { 5 }
     for j in 0..3 {
+        let sides: u64 = if id==16 || j==2 { 4 } else if j==0 { 6 } else { 5 }
         let a = angle+FRINGE_TURN*j.to_f64()
         let radius = scale*pick(mut rng,0.36,0.48)/(1.0+0.36*j.to_f64())
         let height = radius*pick(mut rng,0.47,1.10)
         let offset = if j==0 { 0.0 } else { radius*1.41 }
         let center = fringe_at(foot,pt(a.cos(),0.0,a.sin()),offset,0.0)
-        let peak = pt(center.x,center.y+height,center.z)
-        let previous = center
-        let shoulder = center
-        let crown = center
+        let lean = pt(a.cos(),0.0,a.sin())
+        let peak = fringe_at(center,lean,radius*0.17,height)
+        let empty = GeoCorner { pos:center,normal:lean,pigment:base,u:0.0,v:0.0 }
+        let previous = empty
+        let shoulder = empty
+        let crown = empty
+        let aspect = 0.79+0.12*(a*1.93).cos()
+        let split = if id==16 { 0.81 } else if id==12 { 0.58 } else { 0.32 }
         for k in 0..=sides {
             let t = a+TAU*(k%sides).to_f64()/sides.to_f64()
-            let face = pt(t.cos(),0.0,t.sin()*0.79)
-            let d = radius*(1.0+0.09*(t*2.0).sin())
-            let low = fringe_at(center,face,d,-0.17*scale-0.075)
-            let ledge = fringe_at(center,face,d*0.89,height*(0.41+0.092*face.z))
-            let cap = fringe_at(center,face,d*0.61,height*(0.89+0.09*face.x))
+            let face = pt(t.cos(),0.0,-t.sin()*aspect)
+            let notch = smooth(0.28,0.96,(2.0*t+a).cos())
+            let d = radius*(1.0+0.09*(t*2.0).sin()-0.12*notch)
+            let toe = fringe_at(center,face,d,-0.17*scale-0.075)
+            let rim = fringe_at(center,face,d*(0.92-0.14*notch),height*(0.49+0.14*face.z))
+            let lip = fringe_at(center,face,d*(0.65-0.24*notch),height*(0.86+0.11*face.x-0.09*notch))
+            // A whole mineral tile wraps the rim. Use the same dominant
+            // grain as the parent bed and a planar cut on the broken top.
+            let u = (512.0+angle+k.to_f64()/sides.to_f64()).to_f32()
+            let n = pt(face.x,0.0,face.z/(aspect*aspect))
+            let hue = blend_rgb(base,top,0.31+0.11*face.x)
+            let low = GeoCorner { pos:toe,normal:unit3(n),pigment:tint(base,0.62),u,v:0.0 }
+            let ledge = GeoCorner { pos:rim,normal:unit3(wood_up(n,0.28)),
+                pigment:tint(hue,0.93-0.16*notch),u,v:(0.25+0.04*face.z).to_f32() }
+            let cap = GeoCorner { pos:lip,normal:unit3(wood_up(n,0.86)),
+                pigment:blend_rgb(hue,top,if frost { 0.89 } else { 0.31 }),u,v:(0.48-0.04*notch).to_f32() }
             if k>0 {
-                let hue = blend_rgb(base,top,0.36+0.11*face.x)
-                quad(mut v,previous,shoulder,ledge,low,tint(base,0.81))
-                quad(mut v,shoulder,crown,cap,ledge,hue)
-                tri(mut v,crown,peak,cap,blend_rgb(hue,top,if frost { 0.89 } else { 0.31 }))
+                geo_wall(mut v,previous,low,ledge,shoulder,split,0.0)
+                geo_wall(mut v,shoulder,ledge,cap,crown,split,0.0)
+                geo_cap(mut v,crown,cap,peak,blend_rgb(hue,top,0.57),true,0.72)
             }
             previous = low
             shoulder = ledge
@@ -463,16 +483,18 @@ priv fn habitat_edge(mut v: Vec<f32>, patch: TerrainPatch, z0: f64, id: i32, key
 }
 
 /// Keep unique landmarks out of the repeating habitat scatter.
-priv fn habitat_sites(mut v: Vec<f32>, m: TrailMap, z0: f64, near: bool) {
+priv fn habitat_sites(mut v: Vec<f32>, m: TrailMap, z0: f64, near: bool, wood: bool) {
     if m.trial || z0 < 0.0 { return }
     let q = map_sites(m,z0+8.0)
     if q.flags & 8 == 0 || q.z < z0 || q.z >= z0+16.0 { return }
+    if wood != lm_timber(q.id,q.variant) { return }
     native_site_on_trail(mut v,m,q.z,q.id,q.variant,q.seed,near)
 }
 
 pub fn native_habitat(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32) {
     let patch = ground_patch(m,index.to_f64()*16.0,detail>=1)
     native_habitat_on(mut v,m,index,detail,patch)
+    habitat_sites(mut v,m,index.to_f64()*16.0,detail>=1,true)
 }
 
 priv fn native_habitat_on(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32, patch: TerrainPatch) {
@@ -487,7 +509,7 @@ priv fn native_habitat_on(mut v: Vec<f32>, m: TrailMap, index: i32, detail: i32,
         habitat_edge(mut v,patch,z,id,key,cell,ledges)
         eco_nurse(mut v,m,z,id,key,patch,cell)
     }
-    habitat_sites(mut v,m,z,near)
+    habitat_sites(mut v,m,z,near,false)
 }
 
 test "grove work slices keep whole-cell positions and silhouettes" {

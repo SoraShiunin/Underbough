@@ -829,32 +829,42 @@ priv struct JellyVertex {
 }
 
 priv fn wood_lip(p: Point, s: f64, az: f64, a: f64, row: u64, phase: f64) -> JellyVertex {
-    let heights: [f64;9] = [-0.48,-0.23,-0.086,0.0,0.107,0.32,0.65,0.90,1.0]
-    let width: [f64;9] = [0.081,0.69,0.955,1.0,0.969,0.85,0.61,0.34,0.098]
-    let slope: [f64;9] = [-0.93,-0.94,-0.81,-0.04,0.27,0.54,0.72,0.89,0.98]
-    let cool: [u32;9] = [0x996caa,0xe29fd7,0xb572d6,0xffcfef,0xaa7ad5,0x854fbb,0x7249aa,0xa777d1,0xc390df]
-    let warm: [u32;9] = [0x9f87d2,0xdfc9ff,0xa099ed,0xbcfaff,0x9c9de6,0x726acb,0x5d56b8,0x9092e5,0xb1b7ed]
+    // Keep rows 1, 3 and 6 on the distant silhouette. Bend the whole
+    // pileus off axis, tapering the smaller scallops into a smooth crown.
+    let heights: [f64;9] = [-0.42,-0.22,-0.094,0.0,0.148,0.443,0.742,0.937,1.0]
+    let width: [f64;9] = [0.0,0.641,0.947,1.0,0.982,0.866,0.642,0.334,0.0]
+    let slope: [f64;9] = [-1.0,-0.96,-0.78,-0.12,0.271,0.646,0.86,0.966,1.0]
+    let cool: [u32;9] = [0x966ba5,0xad6ca3,0xe595c5,0xffdbec,0xbe85db,0x8744ab,0xab63be,0xd990cb,0xdfb2ef]
+    let warm: [u32;9] = [0x8061a1,0x8562b2,0xad92ec,0xafffff,0x97aff4,0x6559bb,0x726dd5,0x95acef,0xb5d0fc]
     let w = width[row]
     let variety = 0.50+0.47*(az*2.13).cos()
-    let r = s*w*(0.94+0.14*(az*1.61).sin())*(1.0+0.075*(5.0*a+az).sin()+0.034*(a*9.0).cos())
-    let fluting = 0.36*(3.0*a-az).sin()+0.143*(9.0*a).sin()+0.071*(a*14.0).cos()-0.47*(a+0.7).sin()
-    let h = heights[row]*(2.48+0.73*(az*1.72).sin())
-    let pos = pt(p.x+5.06*r*a.cos()-0.57*s*heights[row],
-                 p.y+s*(h+w*fluting),p.z+4.49*r*a.sin()+0.32*s*heights[row]*az.cos())
+    let oval = (2.0*a+az).sin()
+    let ripple = (5.0*a+az).sin()
+    let r = s*w*(0.94+0.14*(az*1.61).sin())*(1.0+0.055*oval+0.024*w*ripple)
+    let tilt = -0.46*(a+az*0.56).sin()
+    let fluting = tilt+w*(0.17*(3.0*a-az).sin()+0.056*ripple)
+    let h = heights[row]*(2.53+0.73*(az*1.72).sin())
+    let lean = std.f64.max(0.0,heights[row])
+    let pos = pt(p.x+5.06*r*a.cos()-0.57*s*lean,
+                 p.y+s*(h+w*fluting),p.z+4.49*r*a.sin()+0.32*s*lean*az.cos())
     let y = slope[row]
     let side = (1.0-y*y).sqrt()
-    let roll = a+0.071*(a*5.0+az).cos()
-    let n = unit3(pt(side*roll.cos(),y-0.18*fluting*w,side*roll.sin()))
-    let vein = 0.50+0.25*(a*11.0+az).sin()+0.25*(a*17.0-az+h).cos()
+    let roll = a-0.104*(2.0*a+az).cos()-0.086*w*(a*5.0+az).cos()
+    let n = unit3(pt(side*roll.cos(),y-0.17*fluting*w,side*roll.sin()))
+    let vein = 0.50+0.29*(a*7.0+az).sin()+0.21*(a*11.0-az+h).cos()
     let colour = blend_rgb(cool[row],warm[row],variety)
-    if row==3 || row==1 {
-        colour = blend_rgb(colour,0xcdffff,vein*0.68)
+    if row==3 || row==2 {
+        colour = blend_rgb(colour,0xcdffff,vein*0.78)
+    } else if row>=4 && row<=7 {
+        // Small pools of iridescent pigment run out along the fibres.
+        let fleck = smooth(0.64,0.93,vein+0.11*oval)
+        colour = blend_rgb(colour,0xd2fbff,fleck*0.73)
     }
-    let tone = if row==3 { 1.32 } else { 1.06+0.17*(vein-0.5)+0.089*(a*5.0+h).sin() }
+    let tone = if row==3 { 1.32 } else { 1.09+w*(0.24*(vein-0.5)+0.09*(a*4.0+h).sin()) }
     // Radial filaments use only the soft, fibrous part of the wax strip.
     // The loaded atlas never needs a second texture or a blend pass.
     let u = CANE_START+RIND_SPAN*(0.04+phase*0.92)-2.0
-    let t = 0.09+0.78*row.to_f64()/8.0+0.022*vein
+    let t = 0.09+0.76*row.to_f64()/8.0+0.033*w*vein
     JellyVertex { p: pos, n: n, colour: tint(colour,tone), u: u, t: t }
 }
 
@@ -862,80 +872,88 @@ priv fn wood_lamp(mut v: Vec<f32>, a: JellyVertex) {
     vert(mut v,a.p,a.n,a.colour,1.0,a.u,a.t)
 }
 
-priv fn wood_cap(mut v: Vec<f32>, p: Point, s: f64, az: f64, near: bool) {
-    let n = wood_level(near,48,20)
-    let apex = pt(p.x-0.57*s,p.y+s*(2.53+0.73*(az*1.72).sin()),p.z+0.32*s*az.cos())
-    let throat = wood_up(p,-s*0.68)
+priv fn jelly_face(mut v: Vec<f32>, a: JellyVertex, b: JellyVertex, c: JellyVertex) {
+    wood_lamp(mut v,a)
+    wood_lamp(mut v,b)
+    wood_lamp(mut v,c)
+}
+
+priv fn wood_cap(mut v: Vec<f32>, p: Point, s: f64, az: f64, n: u64) {
+    let near = n == 48
+    let apex = wood_lip(p,s,az,az,8,0.5)
+    let throat = wood_lip(p,s,az,az,0,0.5)
     for j in 0..n {
         let a = az+TAU*j.to_f64()/n.to_f64()
         let b = az+TAU*(j+1).to_f64()/n.to_f64()
         let u = (j%4).to_f64()*0.25
-        let left = wood_lip(p,s,az,a,0,u)
-        let right = wood_lip(p,s,az,b,0,u+0.25)
-        let hub = left.p
-        tri(mut v,throat,right.p,left.p,0xb093be)
-        for k in 1..9 {
+        // A pleat is part of the underside itself. Each alternating
+        // light ridge tapers to the throat and the rolled outer lip.
+        let l = wood_lip(p,s,az,a,1,u)
+        let r = wood_lip(p,s,az,b,1,u+0.25)
+        let fold = wood_lip(p,s,az,(a+b)*0.5,1,u+0.125)
+        let light = blend_rgb(0xffc7ea,0xb3ffff,0.52+0.45*(az+a*5.0).cos())
+        let high = wood_up(fold.p,-s*(0.228+0.085*(a*7.0).sin()))
+        let rib = JellyVertex { p:high, n:fold.n, colour:light, u:fold.u, t:fold.t }
+        let left = wood_lip(p,s,az,a,2,u)
+        let right = wood_lip(p,s,az,b,2,u+0.25)
+        jelly_face(mut v,throat,l,rib)
+        jelly_face(mut v,throat,rib,r)
+        jelly_face(mut v,l,left,rib)
+        jelly_face(mut v,rib,left,right)
+        jelly_face(mut v,rib,right,r)
+        for k in 3..8 {
             let up_l = wood_lip(p,s,az,a,k,u)
             let up_r = wood_lip(p,s,az,b,k,u+0.25)
-            wood_lamp(mut v,left)
-            wood_lamp(mut v,up_l)
-            wood_lamp(mut v,up_r)
-            wood_lamp(mut v,left)
-            wood_lamp(mut v,up_r)
-            wood_lamp(mut v,right)
+            jelly_face(mut v,left,up_l,up_r)
+            jelly_face(mut v,left,up_r,right)
             left = up_l
             right = up_r
         }
-        tri(mut v,left.p,apex,right.p,0xcbb2ed)
-        if j%2 == 0 {
-            let rib = wood_lip(p,s,az,a,1,u).p
-            let lip = wood_lip(p,s,az,a,2,u).p
-            let fold = wood_up(rib,-s*(0.18+0.094*(a*7.0).sin()))
-            let light = blend_rgb(0x9b83cd,0xb3ffff,0.52+0.45*(az+a*5.0).cos())
-            // The pleat is welded to a real radial seam on both sides.
-            let high = wood_at(fold,a+1.57,s*0.072,0.0)
-            let low = wood_at(fold,a-1.57,s*0.072,0.0)
-            tri(mut v,hub,high,rib,0x9560a7)
-            tri(mut v,hub,rib,low,light)
-            tri(mut v,high,lip,rib,0xb084cc)
-            tri(mut v,low,rib,lip,light)
-            if near && j%6 == 0 {
-                let neck = wood_at(high,a,0.079*s,-s*0.41)
-                let dew = wood_at(neck,a+0.84,0.12*s,-s*(0.77+0.56*(a*7.0).sin()))
-                limb(mut v,high,neck,s*0.041,s*0.026,3,light)
-                limb(mut v,neck,dew,s*0.029,s*0.016,3,0xffc7ea)
-                globe(mut v,dew,pt(s*0.094,s*0.19,s*0.094),5,3,0xa1ffff)
-            }
+        jelly_face(mut v,left,apex,right)
+        if near && j%6 == 0 {
+            let neck = wood_at(high,a,0.079*s,-s*0.41)
+            let dew = wood_at(neck,a+0.84,0.12*s,-s*(0.77+0.56*(a*7.0).sin()))
+            limb(mut v,high,neck,s*0.041,s*0.026,3,light)
+            limb(mut v,neck,dew,s*0.029,s*0.016,3,0xffc7ea)
+            globe(mut v,dew,pt(s*0.094,s*0.19,s*0.094),5,3,0xa1ffff)
         }
         if near && j%2==1 {
             let row: u64 = if j%3==0 { 4 } else if j%3==1 { 5 } else { 6 }
             let q = wood_lip(p,s,az,a,row,u).p
             let w = s*(0.127+0.08*(a*7.17).cos())
             let spot = blend_rgb(0xffcfec,0xb1ffff,0.53+0.46*(a*3.0).sin())
-            globe(mut v,q,pt(w,0.84*w,w),5,2,spot)
+            globe(mut v,q,pt(w,0.77*w,w),5,3,spot)
         }
     }
 }
 
 priv fn wood_jelly(mut v: Vec<f32>, p: Point, s: f64, az: f64, lod: i32) {
     let near = lod == 2
-    let spine: [f64;20] = [0.0;20]
+    // Keep the same foot and cap sockets. A lateral bow brings the
+    // narrow waist back under the crown before opening into the gills.
+    let spine: [f64;32] = [0.0;32]
+    let curl = s*(0.39+0.19*(az*3.1).cos())
+    let side = az+1.57
     wood_knot(mut spine,0,wood_up(p,-1.34*s),1.34*s)
-    wood_knot(mut spine,1,wood_at(p,az,-0.39*s,1.18*s),0.72*s)
-    wood_knot(mut spine,2,wood_at(p,az,0.23*s,4.83*s),0.38*s)
-    wood_knot(mut spine,3,wood_at(p,az,0.87*s,7.44*s),0.83*s)
+    wood_knot(mut spine,1,wood_at(p,az,-0.23*s,0.28*s),0.99*s)
+    wood_knot(mut spine,2,wood_at(p,az,-0.39*s,1.18*s),0.71*s)
+    wood_knot(mut spine,3,wood_at(wood_at(p,az,-0.31*s,2.95*s),side,curl*0.68,0.0),0.48*s)
+    wood_knot(mut spine,4,wood_at(wood_at(p,az,0.23*s,4.83*s),side,curl,0.0),0.41*s)
+    wood_knot(mut spine,5,wood_at(wood_at(p,az,0.69*s,6.51*s),side,curl*0.45,0.0),0.56*s)
+    wood_knot(mut spine,6,wood_at(p,az,0.87*s,7.44*s),0.84*s)
     let top = wood_at(p,az,0.91*s,9.13*s)
-    wood_knot(mut spine,4,top,1.18*s)
+    wood_knot(mut spine,7,top,1.18*s)
+    let skin = blend_rgb(0xb78dbe,0x939be0,0.50+0.47*(az*2.13).cos())
+    let sides: u64 = if lod==0 { 4 } else { wood_level(near,16,7) }
+    wood_skin(mut v,spine,sides,skin,0.078,az,WOOD_WAX)
     if lod == 0 {
-        wood_skin(mut v,spine,4,0x997bb6,0.16,az,WOOD_WAX)
         distant_bell(mut v,top,s,az)
         return
     }
-    wood_skin(mut v,spine,wood_level(near,15,7),0x997bb6,0.16,az,WOOD_WAX)
-    wood_cap(mut v,top,s,az,near)
+    wood_cap(mut v,top,s,az,wood_level(near,48,24))
     if near {
         for j in 0..4 {
-            let t = 0.27+0.094*j.to_f64()
+            let t = 0.31+0.094*j.to_f64()
             let origin = wood_seat(spine,t)
             let a = az+WOOD_TURN*j.to_f64()
             let tip = wood_at(origin,a,s*(1.11+0.18*a.sin()),0.41*s)
@@ -943,7 +961,7 @@ priv fn wood_jelly(mut v: Vec<f32>, p: Point, s: f64, az: f64, lod: i32) {
             let seat = wood_up(tip,-w*0.68)
             limb(mut v,origin,seat,s*0.179,s*0.12,5,0x936ca9)
             limb(mut v,seat,tip,s*0.128,s*0.083,4,0xc297d7)
-            wood_cap(mut v,tip,w,a,false)
+            wood_cap(mut v,tip,w,a,16)
         }
     }
 }

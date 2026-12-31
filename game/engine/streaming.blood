@@ -223,6 +223,7 @@ priv fn stream_piece(mut job: TrailWork, m: TrailMap, planar: bool) -> bool need
         if near { garden_grow_on(mut garden,m,n,detail,job.patch) }
         if id == 0 { nurse_log(mut job.wood,mut garden,m,n,detail) }
         compose_section(mut job.wood,m,n,detail,job.patch,true)
+        habitat_sites(mut job.wood,m,n.to_f64()*16.0,near,true)
         let trees = std.mem.replace(mut job.wood,[])
         job.cell.trees = freeze_mesh(move trees,near && planar)
         if near {

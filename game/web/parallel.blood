@@ -96,6 +96,7 @@ pub fn bake_trail(key: [f64]) -> i32 {
         if near { garden_grow_on(mut garden,m,n,detail,patch) }
         if id==0 { nurse_log(mut wood,mut garden,m,n,detail) }
         compose_section(mut wood,m,n,detail,patch,true)
+        habitat_sites(mut wood,m,z,near,true)
         bake_batch(2,move wood)
         bake_batch(3,move garden)
         let stand: Vec<f32> = []
