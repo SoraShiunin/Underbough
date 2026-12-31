@@ -39,6 +39,7 @@ priv struct Stage {
     priv cam_mode: i32 = 0
     priv reel_now: bool = false
     priv display_rot: f64 = 0.0
+    priv pace: ViewPace = ViewPace {}
     priv station_z: f64 = 0.0
     priv cross_track: f64 = 0.0
     priv dive_id: u32 = 0
@@ -153,14 +154,75 @@ priv fn stage_load_surface(mut s: Stage, id: i32, rows: u64) needs { GLDevice, I
     }
 }
 
+// Browser callbacks sometimes arrive long-short even when the GPU
+// completes frames evenly. Interpolate only the displayed forward pose.
+// Hold at most 22 ms (and less than one diameter) of the last real step.
+// Never forecast a hit, postpone steering, or feed a filtered clock to play.
+priv struct ViewPace {
+    priv period: f64 = 0.0
+    priv held: f64 = 0.0
+    priv z: f64 = 0.0
+    priv roll: f64 = 0.0
+}
+
+priv fn pace_forward(mut p: ViewPace, mut pose: [f64], dt: f64) -> f64 {
+    let dz = pose[Z]-p.z
+    let angle = (pose[ROLL]-p.roll+TAU)%TAU
+    p.z = pose[Z]
+    p.roll = pose[ROLL]
+    if dt<=0.0 || dt>=0.095 || dz<=0.0 || dz>4.0 || p.period<=0.0 {
+        p.period = if dt>0.0 && dt<0.095 { dt } else { 0.0 }
+        p.held = 0.0
+        return dt
+    }
+    p.period += (dt-p.period)*0.20
+    let available = dt+p.held
+    let cap = std.f64.min(0.022,dt*std.f64.min(1.0,0.65/dz))
+    p.held = bound(0.78*(available-p.period),0.0,cap)
+    let weight = p.held/dt
+    pose[Z] -= dz*weight
+    pose[ROLL] -= angle*weight
+    available-p.held
+}
+
+test "presentation smooths late callbacks and releases the whole step" {
+    let pace = ViewPace {}
+    let pose: [f64;24] = [0.0;24]
+    let last: f64 = 0.0
+    let time: f64 = 0.0
+    let shown: f64 = 0.0
+    for i in 0..48 {
+        let dt: f64 = if i==4 { 0.067 } else if i==5 { 0.016 } else { 0.033 }
+        time += dt
+        pose[Z] = time*30.0
+        pose[ROLL] = (time*30.0/0.52)%TAU
+        shown += pace_forward(mut pace,mut pose,dt)
+        assert pose[Z]>=last && time*30.0-pose[Z]<=0.650001
+        assert (shown*30.0-pose[Z]).abs()<0.00001
+        if i==4 { assert pose[Z]-last<1.6 }
+        if i==5 { assert pose[Z]-last>0.85 }
+        last = pose[Z]
+    }
+    assert (time-shown).abs()<0.00001
+    pose[Z] = 0.0
+    let _ = pace_forward(mut pace,mut pose,0.0)
+    assert pace.held==0.0 && pose[Z]==0.0
+}
+
 /// Select a camera without changing rider coordinates or advancing physics.
 priv fn stage_camera(mut s: Stage, r: Ride, u: Menu, w: Window, dt: f64) {
     let aspect = w.width.to_f64()/w.height.to_f64()
     s.lens.pixels = std.num.min(w.width,w.height).to_f64()
     s.lens.reduced = u.reduced
-    s.station_z = r.rider[Z]
-    s.cross_track = r.rider[X]
-    s.display_rot = r.rider[ROLL]
+    let pose = r.rider
+    let presentation = dt
+    if DEVICE_GROVE && u.page==1 && !r.falling && !s.reel_now && !s.transit &&
+       r.signal_id==0 && s.lens.valid && s.lens.seed==r.map.seed && s.lens.depth==r.map.depth {
+        presentation = pace_forward(mut s.pace,mut pose,dt)
+    } else { s.pace = ViewPace {} }
+    s.station_z = pose[Z]
+    s.cross_track = pose[X]
+    s.display_rot = pose[ROLL]
     s.visible = true
     if s.reel_now {
         if replay_play(mut s.reel,mut s.view,r.map,dt,aspect) {
@@ -199,7 +261,7 @@ priv fn stage_camera(mut s: Stage, r: Ride, u: Menu, w: Window, dt: f64) {
             if drag { w.dx } else { 0.0 },if drag { w.dy } else { 0.0 },key_down(w,16))
     } else {
         let mode = if r.kind==HOME_RIDE || u.page==7 { 3 } else { s.cam_mode }
-        follow_view(mut s.lens,mut s.view,r.map,r.rider,aspect,dt,mode,u.reduced)
+        follow_view(mut s.lens,mut s.view,r.map,pose,aspect,presentation,mode,u.reduced)
         if s.departing {
             let time = r.clock[1]
             if u.page != 1 || time >= 0.62 || u.reduced || s.lens.hide_ball {
@@ -209,7 +271,7 @@ priv fn stage_camera(mut s: Stage, r: Ride, u: Menu, w: Window, dt: f64) {
                 // changes, keeping the trail and the time of day continuous.
                 let shoulder: [f64;11] = [0.0;11]
                 s.launch.pixels = s.lens.pixels
-                follow_view(mut s.launch,mut shoulder,r.map,r.rider,aspect,dt,3,false)
+                follow_view(mut s.launch,mut shoulder,r.map,pose,aspect,presentation,3,false)
                 let ease = smooth(0.0,0.62,time)
                 for k in 0..6 { s.view[k] = mix(shoulder[k],s.view[k],ease) }
                 s.view[9] = mix(shoulder[9],s.view[9],ease)
@@ -352,7 +414,8 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
     s.cache.visible = mix(device_sight(field[0].to_i32(),fog),device_sight(field[1].to_i32(),fog),field[2])
     let unrestricted = fly_mode || s.reel_now || r.falling
     if !r.falling || lower {
-        stream_tick(mut s.cache,route,z,speed,dt,r.stamp_id,fly_mode || s.reel_now)
+        let stream_z = if lower || s.reel_now { z } else { r.rider[Z] }
+        stream_tick(mut s.cache,route,stream_z,speed,dt,r.stamp_id,fly_mode || s.reel_now)
         stage_load_surface(mut s,id,512)
         let next = map_biome(route,z+672.0)
         if next != id { stage_load_surface(mut s,next,8) }
@@ -365,6 +428,9 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
     let v = s.view
     gl_frame(w.width,w.height,eye.x,eye.y,eye.z,v[3],v[4],v[5],v[9],v[10],
         fog,sky.sky,sky.horizon,sky.sun.x,sky.sun.y,sky.sun.z,sky.light)
+    let crests: [f32;96] = [0.0;96]
+    crest_view(mut s.crest,mut crests,s.cache,route,eye,s.view,unrestricted)
+    if DEVICE_GROVE { stream_canopy(s.cache,s.bark,s.view,crests) }
     s.sky.clear()
     native_dome(mut s.sky,id,r.seed,elapsed,eye,sky)
     if event.kind >= 1 && event.kind <= 3 {
@@ -375,14 +441,12 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
     // A depth-tested curtain can slice an arch in half. With per-pixel
     // coverage, lay down the entire vista first and recede into it.
     if DEVICE_HAZE != 0 { panorama_front(mut s.vista,id,eye,s.minerals[2]) }
-    let crests: [f32;96] = [0.0;96]
     stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,0,unrestricted,crests)
     if DEVICE_HAZE == 0 { panorama_front(mut s.vista,id,eye,s.minerals[2]) }
     if s.cache.light_size == 0 {
         if cast { stage_foot(route,z,if lower { r.shaft[25] } else { s.cross_track },ball,sky) }
         stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,1,unrestricted,crests)
     }
-    crest_view(mut s.crest,mut crests,s.cache,route,eye,s.view,unrestricted)
     stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,2,unrestricted,crests)
     if lower {
         gl_push(-r.shaft[14],-r.shaft[15],-r.shaft[16],0.0,0.0,0.0,1.0)

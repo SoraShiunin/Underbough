@@ -27,7 +27,7 @@ async function start() {
     }
     const coarse = matchMedia('(pointer:coarse)');
     const gl = canvas.getContext('webgl2',{
-        alpha:false, depth:true, stencil:true, antialias:true,
+        alpha:true, depth:true, stencil:true, antialias:true,
         powerPreference:'high-performance', preserveDrawingBuffer:false
     });
     if (!gl) {
@@ -77,11 +77,26 @@ async function start() {
         events[used++] = value;
         events[used++] = stamp;
     }
+    // On a backed-up GPU, Chrome can offer two callbacks in quick
+    // succession after a missed refresh. Leave input and elapsed time
+    // queued for the next callback instead of extending the GPU queue.
+    let pending = null, congested = 0;
     function present(now) {
         if (!active) return;
         try {
             const flags = (focused ? 1 : 0) | (document.hidden ? 2 : 0) | (coarse.matches ? 4 : 0) | (inputScale<<8);
             const dt = last ? (now-last)/1000 : 0;
+            if (pending) {
+                const busy = focused && !document.hidden && dt>0 && dt<0.025 &&
+                    gl.clientWaitSync(pending,0,0)===gl.TIMEOUT_EXPIRED;
+                gl.deleteSync(pending);
+                pending = null;
+                // At most one deferral. No waits on the main thread.
+                if (busy) {
+                    request = requestAnimationFrame(present);
+                    return;
+                }
+            }
             last = now;
             if (used) new Float64Array(memory().buffer,ptr,used).set(events.subarray(0,used));
             trail.pump(dt);
@@ -89,6 +104,13 @@ async function start() {
             used = 0;
             if (page < 0) throw new Error('Invalid browser frame');
             graphics.flush();
+            if (page!==1 || !focused || document.hidden) congested = 0;
+            else if (dt>0.041) congested = 12;
+            else if (congested) congested--;
+            if (congested) {
+                pending = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+                gl.flush();
+            }
             if (!started && focused && !document.hidden) {
                 started = true;
                 const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : wasm.ub_arrival_ms(handle);

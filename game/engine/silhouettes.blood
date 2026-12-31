@@ -420,6 +420,61 @@ priv fn library_shape(mut v: Vec<f32>, id: i32, variant: i32, lod: i32) {
     nursery_finish(mut v,start,id,az)
 }
 
+// The left half of bark_pixels is solid wood. Keep any mixed triangle,
+// leaf spray or transparent vertex in the later colour pass. Partition
+// once per prototype and preserve the original order within both spans.
+priv fn nursery_solid(v: [f32], i: u64) -> bool {
+    for k in 0..3 {
+        let j = i+12*k
+        if v[j]<0.0 || v[j]>=0.5 || v[j+5]<1.0 { return false }
+    }
+    true
+}
+
+priv fn nursery_partition(mut v: Vec<f32>) -> i32 {
+    let n = v.len()/36
+    let count: u64 = 0
+    for i in 0..n {
+        if nursery_solid(v,i*36) { count += 1 }
+    }
+    if count>0 && count<n {
+        let out = Vec.filled<f32>(v.len(),0.0)
+        let trunk: u64 = 0
+        let crown = count*36
+        for i in 0..n {
+            let at = i*36
+            let solid = nursery_solid(v,at)
+            let dest = if solid { trunk } else { crown }
+            for j in 0..36 { out[dest+j] = v[at+j] }
+            if solid { trunk+=36 } else { crown+=36 }
+        }
+        v = move out
+    }
+    (count*3).to_i32()
+}
+
+test "nursery colour spans retain every triangle across all habitats" {
+    for id in 0..17 {
+        for lod in 1..3 {
+            let v: Vec<f32> = []
+            library_shape(mut v,id.to_i32(),3,lod.to_i32())
+            let original = v.clone()
+            let split = nursery_partition(mut v).to_u64()
+            assert v.len()==original.len() && split%3==0 && split*12<=v.len()
+            let trunk: u64 = 0
+            let crown = split*12
+            for i in 0..v.len()/36 {
+                let at = i*36
+                let solid = nursery_solid(original,at)
+                let dst = if solid { trunk } else { crown }
+                for j in 0..36 { assert v[dst+j].to_bits()==original[at+j].to_bits() }
+                if solid { trunk+=36 } else { crown+=36 }
+            }
+            assert trunk==split*12 && crown==v.len()
+        }
+    }
+}
+
 test "nursery prototypes are rooted and bounded across all cuts" {
     let v: Vec<f32> = []
     let cap: [u64;3] = [160,700,4800]

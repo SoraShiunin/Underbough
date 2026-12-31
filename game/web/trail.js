@@ -12,8 +12,8 @@ if (typeof document === 'undefined') {
             packet.roots = copy(Float32Array,r,m);
         },
         ub_grove_has(key) { return +resident.has(key); },
-        ub_grove_template(key,p,n) {
-            packet.shapes.push({key,data:copy(Uint32Array,p,n)});
+        ub_grove_template(key,solid,p,n) {
+            packet.shapes.push({key,solid,data:copy(Uint32Array,p,n)});
             if (key%4===3) resident.add(Math.floor(key/4));
             return 1;
         }
@@ -107,7 +107,7 @@ export function trailWorker(module,memory,graphics) {
         const {shapes,meshes,tiles}=job.packet;
         while (allowance>0 && shapes.length) {
             const s=shapes.pop();
-            if (!graphics.uploadGrove(s.key,s.data)) { dispose(); return 0; }
+            if (!graphics.uploadGrove(s.key,s.solid,s.data)) { dispose(); return 0; }
             allowance-=s.data.byteLength;
             if (performance.now()>=until) allowance=0;
         }

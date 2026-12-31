@@ -608,6 +608,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     }));
     const black = new Float32Array(3);
     const material = new Float32Array(4), tint = new Float32Array([1,1,1,1]);
+    let rgbOnly = false;
     let fog = false, lighting = false, alphaTest = false, textured = false;
     let density = 1, threshold = 0, stateDirty = true, materialDirty = true;
     function updateLight(light) {
@@ -654,6 +655,10 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         if (on) capabilities.add(cap);
         else capabilities.delete(cap);
         switch (cap) {
+            case gl.BLEND:
+                if (rgbOnly) gl.colorMask(true,true,true,on);
+                if (on) gl.enable(cap); else gl.disable(cap);
+                return;
             case LIGHTING: lighting = on; break;
             case FOG: fog = on; break;
             case ALPHA_TEST: alphaTest = on; break;
@@ -969,12 +974,12 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         }
         return 1;
     }
-    function groveTemplate(key,ptr,n) {
+    function groveTemplate(key,solid,ptr,n) {
         views();
         n = Number(n);
         const first = ptr>>>2;
         if ((ptr&3) || first+n > words.length) return 0;
-        return uploadGrove(key,words.subarray(first,first+n));
+        return uploadGrove(key,solid,words.subarray(first,first+n));
     }
     // One static mesh, independent instance streams for colour and each
     // shadow tile. A far tile can stay untouched while the camera moves.
@@ -1037,14 +1042,15 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             gl.vertexAttribDivisor(i,1);
         }
         gl.bindVertexArray(null);
-        return {order:shape.order,count:shape.count,indexed:!!shape.indices,stream,vao,used:0,capacity:0,
+        return {solid:shape.solid,order:shape.order,count:shape.count,indexed:!!shape.indices,stream,vao,used:0,capacity:0,
             data:new Float32Array(12*8),dirtyEnd:0};
     }
     // Both worker transfer buffers and main-instance spans share this path.
     // No view into either backing store survives the synchronous upload.
-    function uploadGrove(key,data) {
+    function uploadGrove(key,solid,data) {
         if (disposed || !Number.isInteger(key) || key<0 || !(data instanceof Uint32Array) ||
-            data.length<24 || data.length%24) return 0;
+            data.length<24 || data.length%24 || !Number.isInteger(solid) ||
+            solid<0 || solid%3 || solid>data.length/8) return 0;
         const base = Math.floor(key/4), lod = key%4;
         let set = groves.get(base);
         if (set?.levels[lod]) return 1;
@@ -1059,7 +1065,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             const indexed=indexGrove(data);
             gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
             gl.bufferData(gl.ARRAY_BUFFER,indexed ? indexed.data : data,gl.STATIC_DRAW);
-            shape = {order:lod===3 ? cluster : (lod+1)*1024+base,vertices,indices:indexed?.buffer,count:data.length/8,lanes:[null,null,null]};
+            shape = {solid,order:lod===3 ? cluster : (lod+1)*1024+base,vertices,indices:indexed?.buffer,count:data.length/8,lanes:[null,null,null]};
             shape.lanes[0] = groveLane(shape);
             if (!shape.lanes[0]) {
                 if (shape.indices) gl.deleteBuffer(shape.indices);
@@ -1246,23 +1252,45 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     // Draw the low-detail silhouettes behind the nearer crowns. A new
     // cell crossing a frustum edge must not reorder partially faded groups.
     function groveOrder(a,b) { return a.order-b.order; }
-    function emitGroves() {
+    function drawGroup(group,first,count) {
+        if (group.indexed) gl.drawElementsInstanced(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,first*2,group.used/12);
+        else gl.drawArraysInstanced(gl.TRIANGLES,first,count,group.used/12);
+    }
+    function uploadGroup(group) {
+        if (group.capacity < group.used || group.dirtyEnd) {
+            // Retain unchanged GPU storage. For a changed batch let the
+            // driver retire its old store asynchronously: overwriting
+            // in-flight instance bytes can stall WebGL on tiled GPUs.
+            gl.bindBuffer(gl.ARRAY_BUFFER,group.stream);
+            gl.bufferData(gl.ARRAY_BUFFER,group.data,gl.STREAM_DRAW,0,group.used);
+            group.capacity=group.used;
+        }
+        group.dirtyEnd=0;
+    }
+    // Blood supplies two disjoint triangle spans. Front-load solid trunks
+    // and stems in the near cuts. Filtered sprays still composite against
+    // full colour. Neither the geometry nor the transform upload is doubled.
+    function solidCanopy() {
         drawList.sort(groveOrder);
+        for (let i=drawList.length-1;i>=0;i--) {
+            const group=drawList[i];
+            if (!group.solid) continue;
+            gl.bindVertexArray(group.vao);
+            uploadGroup(group);
+            drawGroup(group,0,group.solid);
+        }
+        gl.bindVertexArray(null);
+    }
+    function emitGroves(visible=false) {
         for (let i=0;i<drawList.length;i++) {
             const group=drawList[i];
-            gl.bindVertexArray(group.vao);
-            if (group.capacity < group.used || group.dirtyEnd) {
-                // Retain unchanged GPU storage. For a changed batch let the
-                // driver retire its old store asynchronously: overwriting
-                // in-flight instance bytes can stall WebGL on tiled GPUs.
-                gl.bindBuffer(gl.ARRAY_BUFFER,group.stream);
-                gl.bufferData(gl.ARRAY_BUFFER,group.data,gl.STREAM_DRAW,0,group.used);
-                group.capacity=group.used;
+            const first=visible ? group.solid : 0;
+            if (first<group.count) {
+                gl.bindVertexArray(group.vao);
+                if (!first) uploadGroup(group);
+                drawGroup(group,first,group.count-first);
             }
-            if (group.indexed) gl.drawElementsInstanced(gl.TRIANGLES,group.count,gl.UNSIGNED_SHORT,0,group.used/12);
-            else gl.drawArraysInstanced(gl.TRIANGLES,0,group.count,group.used/12);
             group.used=0;
-            group.dirtyEnd=0;
         }
         drawList.length=0;
         gl.bindVertexArray(null);
@@ -1271,6 +1299,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         if (!drawList.length) return;
         applyTexture(groveTexture);
         gl.uniform1i(depthUniforms.mode,1);
+        drawList.sort(groveOrder);
         emitGroves();
     }
     // Blood has already culled and grouped these opaque or cutout batches.
@@ -1316,7 +1345,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             const mesh=buffers.get(floats[i]);
             if (mesh?.instances) drawGrove(mesh,false,0,first);
         }
-        emitGroves();
+        solidCanopy();
     }
 
     // One depth atlas serves a pair of views. Blood supplies the light
@@ -1518,6 +1547,12 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         ub_grove_cell:groveCell,
         ub_draw_sheet:drawSheet,
         ub_grove_view:groveView,
+        ub_grove_paint() {
+            if (!drawList.length) return;
+            flush();
+            prepare();
+            emitGroves(true);
+        },
         ub_depth_size:setupDepth,
         ub_depth_pass:depthPass,
         // A Blood atlas is laid out in source pixels. Upload decoded tiles
@@ -1628,7 +1663,14 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         },
         glViewport(x,y,w,h) { flush(); sceneHeight=h; gl.viewport(x,y,w,h); },
         glClearColor(r,g,b,a) { gl.clearColor(r,g,b,a); },
-        glColorMask(r,g,b,a) { flush(); gl.colorMask(!!r,!!g,!!b,!!a); },
+        // A native RGBA target avoids emulated RGB on integrated GPUs.
+        // Preserve the opaque clear alpha through blending. Unblended
+        // draws still honour Blood's original RGB-only channel mask.
+        glColorMask(r,g,b,a) {
+            flush();
+            rgbOnly = !!(r && g && b && !a);
+            gl.colorMask(!!r,!!g,!!b,!!a || (rgbOnly && capabilities.has(gl.BLEND)));
+        },
         glClear(bits) { flush(); gl.clear(bits); },
         glEnable(cap) { toggle(cap,true); },
         glDisable(cap) { toggle(cap,false); },
@@ -1644,7 +1686,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         glStencilFunc(func,ref,bits) { flush(); gl.stencilFunc(func,ref,bits); },
         glStencilOp(fail,zfail,pass) { flush(); gl.stencilOp(fail,zfail,pass); },
         glPolygonOffset(factor,units) { flush(); gl.polygonOffset(factor,units); },
-        glBlendFunc(src,dst) { flush(); gl.blendFunc(src,dst); },
+        glBlendFunc(src,dst) { flush(); gl.blendFuncSeparate(src,dst,gl.ZERO,gl.ONE); },
         glAlphaFunc(func,value) {
             if (func !== gl.GREATER) return invalid();
             if (threshold !== value) {

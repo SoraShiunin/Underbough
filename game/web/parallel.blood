@@ -18,8 +18,9 @@ priv fn library_ready(data: [f32]) -> bool needs { ImageHost } {
             if lod==3 { library_silhouette(mut mesh,id,variant%4) }
             else { library_shape(mut mesh,id,variant,lod.to_i32()) }
             if mesh.is_empty() || mesh.len()%36!=0 { return false }
+            let solid = if lod==1 || lod==2 { nursery_partition(mut mesh) } else { 0 }
             let packed = gl_pack_static(mesh)
-            if ImageHost.template(key*4+lod.to_i32(),packed)==0 { return false }
+            if ImageHost.template(key*4+lod.to_i32(),solid,packed)==0 { return false }
         }
     }
     true
@@ -34,6 +35,8 @@ priv fn device_instances(data: [f32]) -> Batch needs { ImageHost } {
 priv fn device_sheet(handles: [u32]) needs { ImageHost } {
     ImageHost.sheet(handles)
 }
+
+priv fn device_grove_paint() needs { ImageHost } { ImageHost.paint_grove() }
 
 priv fn device_grove_view(data: [f32]) needs { ImageHost } {
     ImageHost.show(data)

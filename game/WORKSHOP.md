@@ -35,6 +35,10 @@ In streaming.blood the visible deadline includes the blended visibility radius, 
 
 Keep the three matching plant cuts plus the shared far silhouette in silhouettes.blood. Each worker prototype key is four times the plant key plus its cut (0–3). Cut 3 shares four silhouette variants per biome. Keep the key and variant math synchronized in web/parallel.blood, web/trail.js and web/driver.js. The color and two shadow passes each retain their own transform buffers. Only exact packed vertex matches may share indices.
 
+In stage.blood, pace_forward interpolates the displayed forward coordinate and roll over uneven browser callbacks. Keep the unfiltered rider for steering, collisions, streaming, records and race timing. Reset the presentation state on cuts, impacts and focus changes.
+
+For the browser, nursery_partition separates solid atlas triangles from cutouts once per near and middle prototype. Pass the split as a vertex count through both template upload paths. Keep the two spans disjoint. stream_canopy draws the solid portion before the vista and device_grove_paint finishes the remaining span after timber. Both shadow windows and distant silhouettes consume the full mesh once. Run the nursery colour spans test after changing the atlas or prototype layout.
+
 For terrain occlusion, occlusion.blood projects shared bank edges into 24 slope intervals. Empty intervals preserve visibility. The browser packet contains the camera and cut distances, 64 zero-padded group handles, then 96 floats for the intervals. Test with the streamed trail crest cases when changing the ground profile. Never use an eye occlusion decision to remove a light caster.
 
 For a new trail prop prefer an existing sheet (bark and leaves, garden or the matching mineral family). Keep mixed ground seams and transparent water in their original order. The browser's ub_draw_sheet consumes only packed, lit meshes with 32 bytes per vertex. Split a run before changing material, shader flags or adjacent terrain textures.

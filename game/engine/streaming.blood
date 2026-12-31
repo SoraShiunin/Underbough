@@ -556,11 +556,39 @@ priv fn sheet_draw(handles: [u32], count: u64, texture: u32, flags: i32) needs {
     device_sheet(handles[0..count])
 }
 
+// Gather once, in the same cell order as the colour pass. Seed depth
+// before the panorama and banks, then paint the retained instances at
+// their original position in the alpha-tested sequence.
+priv fn stream_canopy(cache: NativeStream, bark: u32, pose_data: [f64], crests: [f32]) needs { GLDevice, ImageHost } {
+    let groups: [f32;169] = [0.0;169]
+    let used: u64 = 9
+    let ahead = pose_data[5] >= pose_data[2]
+    for j in 0..(cache.front-cache.back+1).to_u64() {
+        let n = if ahead { cache.back+j.to_i32() } else { cache.front-j.to_i32() }
+        let .Some(c) = cache.slots[tile_slot(n)] else { continue }
+        if c.index==n && used<73 && stream_visible(cache,c.instances) {
+            groups[used] = c.instances.color.to_f32()
+            used += 1
+        }
+    }
+    if used>9 {
+        for i in 0..3 { groups[i] = pose_data[i].to_f32() }
+        groups[3] = 22.0
+        groups[4] = 32.0
+        groups[5] = 72.0
+        groups[6] = 94.0
+        groups[7] = 205.0
+        groups[8] = 250.0
+        gl_draw_state(bark,4)
+        for i in 0..96 { groups[73+i] = crests[i] }
+        device_grove_view(groups)
+    }
+}
+
 priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32, minerals: [u32], water_tile: u32, garden: u32,
                      pose_data: [f64], pass: i32, flight: bool, crests: [f32]) needs { GLDevice, ImageHost } {
     let len = (cache.front-cache.back+1).to_u64()
     let ahead = pose_data[5] >= pose_data[2]
-    let groups: [f32;169] = [0.0;169]
     let solid: [u32;128] = [0;128]
     let green: [u32;64] = [0;64]
     let timber: [u32;64] = [0;64]
@@ -568,8 +596,9 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
     let leaves: u64 = 0
     let branches: u64 = 0
     let sheet: u32 = 0
+    // Only the fallback projected shadows read receiver stencil.
+    let terrain_flags = if cache.light_size == 0 { 64 | DEVICE_HAZE } else { DEVICE_HAZE }
     let eye = pt(pose_data[0],pose_data[1],pose_data[2])
-    let used: u64 = 9
     for j in 0..len {
         let reverse = (pass == 3) == ahead
         let n = if reverse { cache.front-j.to_i32() } else { cache.back+j.to_i32() }
@@ -586,7 +615,7 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                 if DEVICE_GROVE {
                     let retain = !mix_tiles && t!=0 && (!ground || c.ground.color!=0) && (!banks || c.banks.color!=0)
                     if !retain || sheet!=t {
-                        sheet_draw(solid,surfaces,sheet,64 | DEVICE_HAZE)
+                        sheet_draw(solid,surfaces,sheet,terrain_flags)
                         surfaces = 0
                     }
                     if retain {
@@ -608,8 +637,8 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                         device_neighbor(0)
                     }
                 }
-                if ground { batch_draw(c.ground,t,64 | DEVICE_HAZE) }
-                if banks { batch_draw(c.banks,t,64 | DEVICE_HAZE) }
+                if ground { batch_draw(c.ground,t,terrain_flags) }
+                if banks { batch_draw(c.banks,t,terrain_flags) }
                 if mix_tiles { device_neighbor(std.u32.MAX) }
             } else if pass == 1 {
                 if c.detail > 0 && dz.abs() < cache.range[7] && sky.light > 0.045 {
@@ -635,10 +664,6 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                         branches+=1
                     } else { batch_draw(c.trees,bark,4) }
                 }
-                if DEVICE_GROVE && used < 73 && stream_visible(cache,c.instances) {
-                    groups[used] = c.instances.color.to_f32()
-                    used += 1
-                }
                 if garden!=0 && stream_visible(cache,c.garden) && !crest_hidden(crests,eye,c.garden) {
                     if DEVICE_GROVE && c.garden.color!=0 {
                         green[leaves]=c.garden.color
@@ -650,21 +675,13 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
         }
     }
     if DEVICE_GROVE {
-        sheet_draw(solid,surfaces,sheet,if pass==0 { 64 | DEVICE_HAZE } else { DEVICE_HAZE })
+        sheet_draw(solid,surfaces,sheet,if pass==0 { terrain_flags } else { DEVICE_HAZE })
         sheet_draw(green,leaves,garden,4)
         sheet_draw(timber,branches,bark,4)
     }
-    if DEVICE_GROVE && used>9 {
-        for i in 0..3 { groups[i] = pose_data[i].to_f32() }
-        groups[3] = 22.0
-        groups[4] = 32.0
-        groups[5] = 72.0
-        groups[6] = 94.0
-        groups[7] = 205.0
-        groups[8] = 250.0
+    if DEVICE_GROVE && pass==2 {
         gl_draw_state(bark,4)
-        for i in 0..96 { groups[73+i] = crests[i] }
-        device_grove_view(groups)
+        device_grove_paint()
     }
 }
 
