@@ -412,6 +412,7 @@ priv fn game_frame(mut g: Game, mut w: Window) -> bool
         }
     }
     let weather = stage_paint_world(mut g.art,g.ride,g.menu,g.log,g.room,w,dt)
+    device_resolve_scene()
     if !g.art.reel_now {
         gl_overlay(w.width,w.height)
         menu_draw(g.menu,w.width,w.height)

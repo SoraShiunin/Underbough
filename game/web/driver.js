@@ -502,6 +502,39 @@ function link(gl,vert=VERTEX,frag=FRAGMENT) {
     }
 }
 
+// A single filtered pass reconstructs the ride at display size. Sharpen
+// low-contrast detail within the neighbourhood range, soften only across
+// high-contrast stair steps along the local edge, never across the HUD.
+const RESOLVE_VERTEX = `#version 300 es
+precision highp float;
+out vec2 uv;
+void main(){
+    uv = vec2(float((gl_VertexID << 1) & 2),float(gl_VertexID & 2));
+    gl_Position = vec4(uv*2.-1.,0.,1.);
+}`;
+const RESOLVE_FRAGMENT = `#version 300 es
+precision highp float;
+uniform highp sampler2D scene;
+in vec2 uv;
+out vec4 result;
+void main(){
+    vec2 px = 1./vec2(textureSize(scene,0));
+    vec3 c = texture(scene,uv).rgb;
+    vec3 l = texture(scene,uv-vec2(px.x,0.)).rgb;
+    vec3 r = texture(scene,uv+vec2(px.x,0.)).rgb;
+    vec3 t = texture(scene,uv+vec2(0.,px.y)).rgb;
+    vec3 b = texture(scene,uv-vec2(0.,px.y)).rgb;
+    vec3 lo = min(c,min(min(l,r),min(t,b)));
+    vec3 hi = max(c,max(max(l,r),max(t,b)));
+    const vec3 lum = vec3(.25,.625,.125);
+    float edge = smoothstep(.10,.42,dot(hi-lo,lum));
+    vec3 detail = clamp(c+.16*(4.*c-l-r-t-b),lo,hi);
+    vec2 along = vec2(dot(t-b,lum),dot(l-r,lum));
+    along *= .56*px/max(.06,max(abs(along.x),abs(along.y)));
+    vec3 line = texture(scene,uv+along).rgb+texture(scene,uv-along).rgb;
+    result = vec4(mix(detail,.50*c+.25*line,edge),1.);
+}`;
+
 const MODELVIEW = 0x1700, PROJECTION = 0x1701;
 const LIGHTING = 0x0b50, LIGHT0 = 0x4000, LIGHT1 = 0x4001, POSITION = 0x1203;
 const DIFFUSE = 0x1201, SPECULAR = 0x1202, SHININESS = 0x1601, AMBIENT = 0x0b53;
@@ -1022,6 +1055,19 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,null);
         return {buffer,data:packed.subarray(0,unique*8)};
     }
+    // Fit each triangle span before indexing. A crown can be several metres
+    // above the lens even while its trunk crosses the centre of the frame.
+    function groveSpan(coords,first,end) {
+        let lx=Infinity, ly=Infinity, lz=Infinity, hx=-Infinity, hy=-Infinity, hz=-Infinity;
+        for (let k=first*8;k<end*8;k+=8) {
+            const x=coords[k], y=coords[k+1], z=coords[k+2];
+            lx=Math.min(lx,x); hx=Math.max(hx,x);
+            ly=Math.min(ly,y); hy=Math.max(hy,y);
+            lz=Math.min(lz,z); hz=Math.max(hz,z);
+        }
+        return {x:(lx+hx)*.5,y:(ly+hy)*.5,z:(lz+hz)*.5,
+                rx:(hx-lx)*.5,ry:(hy-ly)*.5,rz:(hz-lz)*.5};
+    }
     function groveLane(shape) {
         const stream = gl.createBuffer(), vao = gl.createVertexArray();
         if (!stream || !vao) {
@@ -1045,7 +1091,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         }
         gl.bindVertexArray(null);
         return {solid:shape.solid,order:shape.order,count:shape.count,indexed:!!shape.indices,stream,vao,used:0,capacity:0,
-            data:new Float32Array(12*8),dirtyEnd:0};
+            data:new Float32Array(12*8),dirtyEnd:0,visibleSpans:0};
     }
     // Both worker transfer buffers and main-instance spans share this path.
     // No view into either backing store survives the synchronous upload.
@@ -1068,6 +1114,11 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
             gl.bufferData(gl.ARRAY_BUFFER,indexed ? indexed.data : data,gl.STATIC_DRAW);
             shape = {solid,order:lod===3 ? cluster : (lod+1)*1024+base,vertices,indices:indexed?.buffer,count:data.length/8,lanes:[null,null,null]};
+            if (solid && solid<shape.count) {
+                const xyz = new Float32Array(data.buffer,data.byteOffset,data.length);
+                shape.stems = groveSpan(xyz,0,solid);
+                shape.sprays = groveSpan(xyz,solid,shape.count);
+            }
             shape.lanes[0] = groveLane(shape);
             if (!shape.lanes[0]) {
                 if (shape.indices) gl.deleteBuffer(shape.indices);
@@ -1137,6 +1188,20 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         }
         trimGroves();
     }
+    // Position relative to the camera for the current colour instance.
+    // Test the oriented box against the same four planes as the broad
+    // cylinder, with the same horizontal and vertical wind margins.
+    let plantX=0, plantY=0, plantZ=0;
+    function spanInView(box,c,s,h) {
+        const x=plantX+c*box.x+s*box.z, y=plantY+h*box.y, z=plantZ+c*box.z-s*box.x;
+        for (let k=0;k<20;k+=5) {
+            const nx=treePlanes[k], ny=treePlanes[k+1], nz=treePlanes[k+2];
+            const reach=Math.abs(nx*c-nz*s)*box.rx+Math.abs(nx*s+nz*c)*box.rz+
+                treePlanes[k+4]*h*box.ry+.25*(treePlanes[k+3]+treePlanes[k+4]);
+            if (x*nx+y*ny+z*nz+reach<-.02) return false;
+        }
+        return true;
+    }
     function queuePlant(shape,src,i,fade,lane=0) {
         let group = shape.lanes[lane];
         if (!group) {
@@ -1145,6 +1210,18 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             // pressure the colour stream can safely serve that pass too.
             if (!group) group = shape.lanes[0];
         }
+        // Keep one upload and the authored instance order. Skip a whole
+        // draw only when no instance in this batch needs that span. The
+        // sun lanes always keep both spans, including off-camera casters.
+        if (!lane && shape.stems) {
+            if (group.visibleSpans!==3) {
+                const scale=src[i+3], c=src[i+4]*scale, s=src[i+5]*scale, h=src[i+6]*scale;
+                let mask=spanInView(shape.stems,c,s,h) ? 1 : 0;
+                if (spanInView(shape.sprays,c,s,h)) mask|=2;
+                if (!mask) return;
+                group.visibleSpans|=mask;
+            }
+        } else group.visibleSpans=3;
         if (!group.used) drawList.push(group);
         const at = group.used;
         if (at === group.data.length) {
@@ -1239,6 +1316,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             }
             if (outsideView(dx,cy,dz,r,h)) continue;
             if (ridge && behindRidge(dx,cy,dz,r,h)) continue;
+            plantX=dx; plantY=dy; plantZ=dz;
             const footprint = projectionScale*bounds[k+3];
             const viewDistance = d/Math.sqrt(Math.min(1.15,Math.max(.43,footprint)));
             if (d>ranges[4]) crossFade(levels[3],null,inst,i,d,ranges[4],ranges[5],0);
@@ -1276,7 +1354,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         drawList.sort(groveOrder);
         for (let i=drawList.length-1;i>=0;i--) {
             const group=drawList[i];
-            if (!group.solid) continue;
+            if (!group.solid || !(group.visibleSpans&1)) continue;
             gl.bindVertexArray(group.vao);
             uploadGroup(group);
             drawGroup(group,0,group.solid);
@@ -1287,11 +1365,12 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         for (let i=0;i<drawList.length;i++) {
             const group=drawList[i];
             const first=group.solid;
-            if (first<group.count) {
+            if (first<group.count && (group.visibleSpans&2)) {
                 gl.bindVertexArray(group.vao);
-                if (!first) uploadGroup(group);
+                if (!first || !(group.visibleSpans&1)) uploadGroup(group);
                 drawGroup(group,first,group.count-first);
             }
+            group.visibleSpans=0;
             group.used=0;
         }
         drawList.length=0;
@@ -1442,6 +1521,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         return false;
     }
     function depthPass(p,n,list,size) {
+        startSample();
         if (n !== 40 || size % 3 || !shadowSize) return invalid(gl.INVALID_VALUE);
         flush();
         views();
@@ -1518,10 +1598,111 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         gl.useProgram(program);
     }
 
+    // Reading a GPU query synchronously can stall the renderer. Keep just
+    // one outstanding sample and use frame intervals when timers are absent.
+    const clock = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const watch = clock && gl.createQuery();
+    let running=false, waiting=false, sampleLevel=0, tick=0, level=0;
+    function frameCost() {
+        if (!waiting || !gl.getQueryParameter(watch,gl.QUERY_RESULT_AVAILABLE)) return 0;
+        waiting=false;
+        if (gl.getParameter(clock.GPU_DISJOINT_EXT) || sampleLevel!==level) return 0;
+        return gl.getQueryParameter(watch,gl.QUERY_RESULT)*.000001;
+    }
+    function startSample() {
+        if (!level || !watch || running || waiting || (++tick%3)!==0) return;
+        sampleLevel=level;
+        gl.beginQuery(clock.TIME_ELAPSED_EXT,watch);
+        running=true;
+    }
+    let resolve=null, target=null, scaled=false, unavailable=false;
+    function dropTarget() {
+        if (!target) return;
+        gl.deleteFramebuffer(target.fbo);
+        gl.deleteRenderbuffer(target.depth);
+        gl.deleteTexture(target.color);
+        target=null;
+    }
+    function fitTarget(w,h) {
+        if (target && target.w===w && target.h===h) return true;
+        dropTarget();
+        const fbo=gl.createFramebuffer(), depth=gl.createRenderbuffer(), color=gl.createTexture();
+        target={w,h,fbo,depth,color};
+        if (!fbo || !depth || !color) return false;
+        gl.bindTexture(gl.TEXTURE_2D,color);
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,w,h);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D,currentTexture);
+        gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH24_STENCIL8,w,h);
+        gl.bindRenderbuffer(gl.RENDERBUFFER,null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,color,0);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.RENDERBUFFER,depth);
+        const ok=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+        return ok;
+    }
+    function worldViewport(x,y,w,h) {
+        flush();
+        startSample();
+        // Keep the projection footprint and all mesh transitions in display
+        // pixels, including during a change of raster resolution.
+        sceneHeight=h;
+        scaled=false;
+        if (level && level<16 && !unavailable) {
+            const sw=Math.max(1,Math.round(w*level/16)), sh=Math.max(1,Math.round(h*level/16));
+            if (fitTarget(sw,sh)) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER,target.fbo);
+                gl.viewport(0,0,sw,sh);
+                scaled=true;
+                return;
+            }
+            dropTarget();
+            unavailable=true;
+        }
+        gl.viewport(x,y,w,h);
+    }
+    const discardDepth=[gl.DEPTH_ATTACHMENT,gl.STENCIL_ATTACHMENT];
+    const sceneCaps=[gl.DEPTH_TEST,gl.STENCIL_TEST,gl.BLEND,gl.POLYGON_OFFSET_FILL,gl.CULL_FACE];
+    function resolveScene() {
+        if (scaled) {
+            flush();
+            gl.invalidateFramebuffer(gl.FRAMEBUFFER,discardDepth);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+            gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);
+            for (const cap of sceneCaps) if (capabilities.has(cap)) gl.disable(cap);
+            gl.colorMask(true,true,true,true);
+            gl.bindVertexArray(null);
+            gl.useProgram(resolve);
+            gl.bindTexture(gl.TEXTURE_2D,target.color);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            gl.bindTexture(gl.TEXTURE_2D,currentTexture);
+            gl.useProgram(program);
+            for (const cap of sceneCaps) if (capabilities.has(cap)) gl.enable(cap);
+            if (rgbOnly && !capabilities.has(gl.BLEND)) gl.colorMask(true,true,true,false);
+            scaled=false;
+        }
+        if (running) {
+            gl.endQuery(clock.TIME_ELAPSED_EXT);
+            running=false;
+            waiting=true;
+        }
+    }
+    // Link while the cover is still visible, with a direct-render fallback.
+    try { resolve=link(gl,RESOLVE_VERTEX,RESOLVE_FRAGMENT); }
+    catch { unavailable=true; }
+
     let disposed = false;
     function dispose() {
         if (disposed) return;
         disposed = true;
+        dropTarget();
+        if (resolve) gl.deleteProgram(resolve);
+        if (watch) gl.deleteQuery(watch);
         queued = 0;
         gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER,null);
@@ -1548,6 +1729,12 @@ export function createGraphics(gl, getMemory, takeBitmap) {
 
     let depthWrite = true;
     const imports = {
+        ub_frame_cost:frameCost,
+        ub_scene_scale(value) {
+            level=value;
+            if (!level) dropTarget();
+        },
+        ub_resolve_scene:resolveScene,
         ub_grove_has:groveHas,
         ub_grove_template:groveTemplate,
         ub_grove_cell:groveCell,
@@ -1667,7 +1854,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
                 words[ptr>>>2] = gl.getParameter(key);
             }
         },
-        glViewport(x,y,w,h) { flush(); sceneHeight=h; gl.viewport(x,y,w,h); },
+        glViewport:worldViewport,
         glClearColor(r,g,b,a) { gl.clearColor(r,g,b,a); },
         // A native RGBA target avoids emulated RGB on integrated GPUs.
         // Preserve the opaque clear alpha through blending. Unblended
@@ -1847,5 +2034,6 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         for (const [key,set] of groves) if (set.loaded === 4) keys.push(key);
         return keys;
     }
-    return {imports,flush,dispose,uploadTerrain,cancelTerrain,uploadGrove,resident};
+    function renderPercent() { return unavailable || !level ? 100 : Math.round(level*100/16); }
+    return {imports,flush,dispose,uploadTerrain,cancelTerrain,uploadGrove,resident,renderPercent};
 }

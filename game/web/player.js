@@ -41,7 +41,21 @@ async function start() {
     const sound = createSound(memory,loadSounds);
     const [module] = await Promise.all([compilePlayer(),art.prepare()]);
     const trail = trailWorker(module,memory,graphics);
-    const env = {...graphics.imports,...art.imports,...sound.imports,...trail.imports};
+    // Only the explicit diagnostic URL adds a DOM readout.
+    const meter = new URLSearchParams(location.search).get('fps')==='1' ? document.createElement('span') : null;
+    if (meter) {
+        meter.hidden=true;
+        meter.style.cssText='position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 10px);transform:translateX(-50%);pointer-events:none;white-space:nowrap;color:#fff;font:600 12px/1.5 ui-monospace,monospace;text-shadow:0 1px 3px #000,0 0 5px #000';
+        document.body.append(meter);
+    }
+    const env = {...graphics.imports,...art.imports,...sound.imports,...trail.imports,
+        ub_meter(fps,worst) {
+            if (meter && fps) {
+                meter.textContent = fps+' FPS  ·  '+worst+' ms peak  ·  '+graphics.renderPercent()+'% 3D';
+                meter.hidden=false;
+            }
+        }
+    };
     instance = await WebAssembly.instantiate(module,{env});
     const wasm = instance.exports;
     wasm.__wasm_call_ctors?.();
@@ -77,34 +91,13 @@ async function start() {
         events[used++] = value;
         events[used++] = stamp;
     }
-    // On a backed-up GPU, Chrome can offer two callbacks in quick
-    // succession after a missed refresh. Leave input and elapsed time
-    // queued for the next callback instead of extending the GPU queue.
-    let pending = null, issued = 0, congested = 0, recentMiss = 0, deferred = false;
+    // Blood budgets the 3D pass against measured cost. Offer every
+    // refresh to the game, including input and the original timestamp.
     function present(now) {
         if (!active) return;
         try {
-            const flags = (focused ? 1 : 0) | (document.hidden ? 2 : 0) | (coarse.matches ? 4 : 0) | (inputScale<<8);
+            const flags = (focused ? 1 : 0) | (document.hidden ? 2 : 0) | (coarse.matches ? 4 : 0) | (meter ? 8 : 0) | (inputScale<<8);
             const dt = last ? (now-last)/1000 : 0;
-            if (pending) {
-                // Callback timestamps follow display refresh, even if delivery
-                // was late. Give a busy GPU one short interval from submission,
-                // without adding a delay after a genuinely long frame.
-                const busy = focused && !document.hidden && dt>0 &&
-                    gl.clientWaitSync(pending,0,0)===gl.TIMEOUT_EXPIRED;
-                if (busy && !deferred && dt<0.041 && performance.now()-issued<28) {
-                    deferred = true;
-                    request = requestAnimationFrame(present);
-                    return;
-                }
-                // Never defer twice. If the same fence is still outstanding,
-                // keep pacing dense stretches instead of periodically flooding
-                // the queue. Completed frames can run immediately.
-                if (busy && dt>=0.028) congested = 24;
-                gl.deleteSync(pending);
-                pending = null;
-                deferred = false;
-            }
             last = now;
             if (used) new Float64Array(memory().buffer,ptr,used).set(events.subarray(0,used));
             trail.pump(dt);
@@ -112,24 +105,7 @@ async function start() {
             used = 0;
             if (page < 0) throw new Error('Invalid browser frame');
             graphics.flush();
-            // An isolated late callback (including the first trail upload)
-            // says little about throughput. Require two in eight frames.
-            // Let the guard expire as soon as the backlog clears.
-            if (page!==1 || !focused || document.hidden) {
-                congested = recentMiss = 0;
-            } else if (congested) {
-                congested--;
-            } else if (dt>0.041) {
-                if (recentMiss) {
-                    congested = 24;
-                    recentMiss = 0;
-                } else recentMiss = 7;
-            } else if (recentMiss) recentMiss--;
-            if (congested) {
-                issued = performance.now();
-                pending = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
-                gl.flush();
-            }
+            if (meter && (page!==1 || !focused || document.hidden)) meter.hidden=true;
             if (!started && focused && !document.hidden) {
                 started = true;
                 const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : wasm.ub_arrival_ms(handle);

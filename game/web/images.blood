@@ -3,6 +3,10 @@
 namespace underbough
 
 pub extern service ImageHost {
+    fn meter(fps: i32, worst: i32) = "ub_meter"
+    fn frame_cost() -> f64 = "ub_frame_cost"
+    fn scene_scale(level: i32) = "ub_scene_scale"
+    fn resolve_scene() = "ub_resolve_scene"
     fn has(key: i32) -> i32 = "ub_grove_has"
     fn template(key: i32, solid: i32, words: [u32]) -> i32 = "ub_grove_template"
     fn register(roots: [f32]) -> u32 = "ub_grove_cell"

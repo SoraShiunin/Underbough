@@ -51,7 +51,13 @@ A trail cell spans 16 metres. Keep placement seeds independent of mesh detail an
 
 Use `lm_timber` in `landmarks.blood` to choose between the tree atlas and the stone batch for a whole station. Both `streaming.blood` and `web/parallel.blood` must route it once. The Lantern uses direct panel UVs and masked ferns. Other timber landmarks tag branch and rind coordinates before `wood_tex`. Run the landmark tests on both cuts when editing the openings or adding variants. Use `compositions.blood` for the smaller spans between stations, `geology.blood` for weathered cap profiles and `horizon.blood` for the distant ridge.
 
-In the browser, keep the opaque prefix from `nursery_partition` identical for sun depth and colour. Draw the remaining leaf span with its opacity mask. Keep fence polling nonblocking in `web/player.js`. Measure elapsed time from submission for backpressure and keep the original animation timestamp for input and simulation. When diagnosing a slow grove, record CPU time, GPU time and actual presentation intervals separately.
+In the browser, keep the opaque prefix from `nursery_partition` identical for sun depth and colour. Test stem and crown bounds separately in camera space. Keep the masked leaves in their original blend order. Use the current receiver planes only for the near shadow pass so that turning never reveals missing shadows in a cached distant tile.
+
+### Browser frame budget
+
+Use `?fps=1` for the optional ride meter. It displays the rate of submitted frames, longest animation interval over the last sample and current 3D resolution as a percentage per axis. The meter does not observe physical display presentation. A 60 Hz frame has 16.67 ms available.
+
+Tune `web_scene_level` in `web/web.blood`. Keep the animation clock independent of GPU measurements. Use nonblocking GPU samples where supported, fall back to sustained frame intervals and recover resolution gradually. The scene uses the original direct path at full resolution and a filtered render target only under sustained pressure. Keep `device_resolve_scene` between world drawing and the native-resolution overlay. Never feed the reduced raster size to the camera, placement, mesh selection, shadow atlas, UI or pointer coordinates.
 
 ### Streaming and descents
 

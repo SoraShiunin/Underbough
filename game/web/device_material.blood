@@ -62,6 +62,7 @@ priv fn probe_fog_start(i: u64) -> f64 {
     if i==13 { 0.92 } else if i==9 || i==12 { 0.64 } else { 0.44 }
 }
 
+priv fn device_resolve_scene() needs { ImageHost } { ImageHost.resolve_scene() }
 priv fn device_neighbor(handle: u32) needs { ImageHost } { ImageHost.neighbor(handle) }
 
 priv fn device_probe(tex: u32, field: u32, blend: [f64], eye: Point,
@@ -212,7 +213,7 @@ priv fn shadow_plane(mut rows: [f32], at: u64, axis: Point, focus: Point, eye: P
 // A caster behind the camera may still shade a surface in front. Account
 // for leaf sway and two filtered texels at the edge of the atlas.
 priv fn depth_item(mut draws: [u32], at: u64, tile: u64, b: Batch, tex: u32,
-                   rows: [f32], eye: Point, reach: f64) -> u64 {
+                   rows: [f32], eye: Point, reach: f64, receiver: [f64]) -> u64 {
     if b.color == 0 || at+3>draws.len() { return at }
     let center = minus(times(plus(b.lo,b.hi),0.5),eye)
     let extent = times(minus(b.hi,b.lo),0.5)
@@ -224,6 +225,12 @@ priv fn depth_item(mut draws: [u32], at: u64, tile: u64, b: Batch, tex: u32,
         let spread = extent.x*v.x.abs()+extent.y*v.y.abs()+extent.z*v.z.abs()
         if dist>1.009+spread { return at }
     }
+    // Intersect the whole swept box with the four receiver planes. An
+    // off-screen crown can still cast into view along the negative sun ray.
+    // A metre covers flex, comparison filtering and slope bias even on the
+    // 512-pixel tile. The retained far tile must survive later camera turns.
+    if tile==0 && receiver[18]>0.0 && !sun_reaches(receiver,center.x,center.y,center.z,
+        extent.x+1.0,extent.y+1.0,extent.z+1.0,false) { return at }
     draws[at] = tile.to_u32()
     draws[at+1] = b.color
     draws[at+2] = tex
@@ -256,6 +263,14 @@ priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
         return
     }
     let sun = sky.sun
+    // stream_camera already installed this frame's view before device_depth.
+    // Its colour-only projection uses a placeholder sun. Use a local copy
+    // with the actual light direction for the shared optics ray test.
+    let receiver: [f64;69] = [0.0;69]
+    for k in 18..33 { receiver[k] = cache.frustum[k] }
+    receiver[12] = sun.x
+    receiver[13] = sun.y
+    receiver[14] = sun.z
     // Continuous orthonormal basis over the whole upper hemisphere.
     // Switching the up vector near noon used to rotate both grids at once.
     let a = 1.0/(1.0+sun.y)
@@ -284,12 +299,12 @@ priv fn device_depth(cache: NativeStream, eye: Point, sky: SkyLight, bark: u32,
                 let .Some(c) = cache.slots[tile_slot(n)] else { continue }
                 if c.index != n || c.detail == 0 { continue }
                 if group==0 {
-                    at = depth_item(mut draws,at,i,c.stand,0,params,eye,reach)
+                    at = depth_item(mut draws,at,i,c.stand,0,params,eye,reach,receiver)
                 } else if group==1 {
-                    at = depth_item(mut draws,at,i,c.garden,garden,params,eye,reach)
+                    at = depth_item(mut draws,at,i,c.garden,garden,params,eye,reach,receiver)
                 } else {
-                    at = depth_item(mut draws,at,i,c.trees,bark,params,eye,reach)
-                    at = depth_item(mut draws,at,i,c.instances,bark,params,eye,reach)
+                    at = depth_item(mut draws,at,i,c.trees,bark,params,eye,reach,receiver)
+                    at = depth_item(mut draws,at,i,c.instances,bark,params,eye,reach,receiver)
                 }
             }
         }

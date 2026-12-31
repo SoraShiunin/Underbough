@@ -7,7 +7,94 @@ pub bundle SaveStore = { BrowserStore }
 priv const HAS_LOCAL_ROOMS: bool = false
 priv const CAN_CLOSE_WINDOW: bool = false
 
+// Time the world separately from display refresh. The browser reports only
+// completed samples. No timing decision changes the ride clock or LOD radii.
+priv struct SceneBudget {
+    priv level: i32 = 16
+    priv samples: i32 = 0
+    priv sum: f64 = 0.0
+    priv count: i32 = 0
+    priv window_ms: f64 = 0.0
+    priv spare: i32 = 0
+    priv settle: i32 = 0
+}
+
+priv fn web_scene_level(mut b: SceneBudget, dt: f64, gpu: f64, width: i32, height: i32) -> i32 {
+    // Preserve a legible minimum on small viewports. On a large monitor
+    // use at least 9/16 per axis even under sustained thermal pressure.
+    let side = if width<height { width } else { height }
+    let floor: i32 = 9
+    while floor<16 && side*floor<320*16 { floor += 1 }
+    if b.level<floor { b.level = floor }
+    if dt<=0.0 || dt>0.15 || b.settle>0 {
+        if b.settle>0 { b.settle -= 1 }
+        b.count = 0
+        b.samples = 0
+        b.sum = 0.0
+        b.window_ms = 0.0
+        return b.level
+    }
+    let elapsed = std.f64.min(50.0,dt*1000.0)
+    b.window_ms += elapsed
+    b.count += 1
+    if gpu>0.0 && gpu.is_finite() {
+        b.sum += std.f64.min(60.0,gpu)
+        b.samples += 1
+    }
+    // Average several refreshes so a single long upload cannot bounce
+    // resolution up and down. Timers may be unavailable on mobile.
+    if b.count<12 || b.window_ms<185.0 { return b.level }
+    let measured = b.samples>=2
+    let frame = b.window_ms/b.count.to_f64()
+    let cost = if measured { b.sum/b.samples.to_f64() } else { frame }
+    b.count = 0
+    b.samples = 0
+    b.sum = 0.0
+    b.window_ms = 0.0
+    let before = b.level
+    let late = if measured { cost>15.5 && frame>17.15 } else { frame>18.35 }
+    if late {
+        let step = if cost>25.0 { 3 } else if cost>19.5 { 2 } else { 1 }
+        b.level = if b.level-step<floor { floor } else { b.level-step }
+        b.spare = 0
+    } else if b.level<16 && frame<17.3 && (!measured || cost<12.5) {
+        b.spare += 1
+        if b.spare >= (if measured { 5 } else { 14 }) {
+            b.level += 1
+            b.spare = 0
+        }
+    } else {
+        b.spare = 0
+    }
+    if before!=b.level { b.settle = 4 }
+    b.level
+}
+
+// The optional browser readout uses submitted ride frames and their
+// uncapped animation timestamps, including slow frames. Never save it.
+priv struct FrameMeter {
+    priv frames: i32 = 0
+    priv elapsed: f64 = 0.0
+    priv worst: f64 = 0.0
+}
+
+priv fn web_meter(mut m: FrameMeter, dt: f64, riding: bool) needs { ImageHost } {
+    if !riding || dt<=0.0 {
+        m = FrameMeter {}
+        return
+    }
+    m.frames += 1
+    m.elapsed += dt
+    m.worst = std.f64.max(m.worst,dt)
+    if m.elapsed>=1.0 {
+        ImageHost.meter((m.frames.to_f64()/m.elapsed+0.5).to_i32(),(1000.0*m.worst+0.5).to_i32())
+        m = FrameMeter {}
+    }
+}
+
 priv struct WebPlayer {
+    priv meter: FrameMeter
+    priv budget: SceneBudget
     priv window: Window
     priv game: Game
 }
@@ -19,7 +106,7 @@ pub fn web_new(width: i32, height: i32) -> u64 {
         let window = web_window(width,height)
         let profile = profile_load()
         let game = game_init(window,profile,"assets",false)
-        std.hot.box_new(WebPlayer { window: move window, game: move game })
+        std.hot.box_new(WebPlayer { meter: FrameMeter {}, budget: SceneBudget {}, window: move window, game: move game })
     }
 }
 
@@ -42,8 +129,18 @@ pub fn web_frame(handle: u64, width: i32, height: i32, flags: i32, dt: f64, even
         let .Some(player) = std.hot.try_box_take<WebPlayer>(handle) else { return -1 }
         player.window.ride_controls = player.game.menu.page == 1
         web_input(mut player.window,width,height,flags,dt,events)
+        let riding = player.window.ride_controls && player.window.focus && !player.window.minimized
+        let gpu = ImageHost.frame_cost()
+        let level = if riding {
+            web_scene_level(mut player.budget,dt,gpu,width,height)
+        } else {
+            player.budget = SceneBudget {}
+            0
+        }
+        ImageHost.scene_scale(level)
         let alive = game_frame(mut player.game,mut player.window)
         let result = if alive { player.game.menu.page } else { -1 }
+        if flags & 8 != 0 { web_meter(mut player.meter,dt,riding && result==1) }
         std.hot.box_put(handle,move player)
         result
     }

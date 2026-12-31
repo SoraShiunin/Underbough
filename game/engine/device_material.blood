@@ -16,6 +16,7 @@ priv fn device_light_size(_tier: i32) -> i32 { 0 }
 priv fn device_depth(_cache: NativeStream, _eye: Point, _sky: SkyLight, _bark: u32,
                      _garden: u32, _ball: Point, _cast: bool) {}
 
+priv fn device_resolve_scene() {}
 priv fn device_neighbor(_handle: u32) {}
 priv fn device_probe(_tex: u32, _field: u32, _blend: [f64], _eye: Point,
                      _sky: SkyLight, _time: f64, _grade: f64) {}
