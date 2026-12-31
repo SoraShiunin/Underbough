@@ -178,21 +178,23 @@ priv struct GeoCorner {
     priv v: f32
 }
 
-priv fn geo_emit(mut v: Vec<f32>, a: GeoCorner, face: Point, facet: f64, offset: f64) {
-    let n = unit3(lerp3(a.normal,face,facet))
-    vert(mut v,a.pos,n,a.pigment,1.0,a.u.to_f64()+offset,a.v.to_f64())
+priv fn geo_emit(mut v: Vec<f32>, a: GeoCorner, n: Point, offset: f64) {
+    mesh_emit(mut v,a.pos,n,a.pigment,1.0,a.u.to_f64()+offset,a.v.to_f64())
 }
 
 priv fn geo_wall(mut v: Vec<f32>, a: GeoCorner, b: GeoCorner, c: GeoCorner, d: GeoCorner,
                  facet: f64, seam: f64) {
     // Smoothed normals along a bed, crisp planes across a fracture.
     let face = unit3(cross3(minus(c.pos,a.pos),minus(d.pos,b.pos)))
-    geo_emit(mut v,a,face,facet,0.0)
-    geo_emit(mut v,b,face,facet,seam)
-    geo_emit(mut v,c,face,facet,seam)
-    geo_emit(mut v,a,face,facet,0.0)
-    geo_emit(mut v,c,face,facet,seam)
-    geo_emit(mut v,d,face,facet,0.0)
+    // Both triangles share the diagonal. Normalize its endpoints once.
+    let na = unit3(lerp3(a.normal,face,facet))
+    let nc = unit3(lerp3(c.normal,face,facet))
+    geo_emit(mut v,a,na,0.0)
+    geo_emit(mut v,b,unit3(lerp3(b.normal,face,facet)),seam)
+    geo_emit(mut v,c,nc,seam)
+    geo_emit(mut v,a,na,0.0)
+    geo_emit(mut v,c,nc,seam)
+    geo_emit(mut v,d,unit3(lerp3(d.normal,face,facet)),0.0)
 }
 
 priv fn geo_cap(mut v: Vec<f32>, a: GeoCorner, b: GeoCorner, center: Point, c: u32,
@@ -248,6 +250,11 @@ priv fn geo_fracture(mut q: [f64], rows: [f64], sides: u64, extent: Point,
         } else { 1.0 }
         let sweep = form == GEO_SWEEP
         let split = smooth(0.52,0.96,axis)
+        // A fracture crosses the beds obliquely. Derive the cut from the
+        // same local strike and fractional height in either mesh.
+        let depth_cut = if joint { 0.021 } else if brittle { 0.117 }
+            else if sweep { 0.044 } else { 0.086 }
+        let lee = 0.5-0.38*axis+0.22*cross
         for k in 0..count {
             let j = (k*sides+i)*6
             let h = rows[3*k]
@@ -258,7 +265,9 @@ priv fn geo_fracture(mut q: [f64], rows: [f64], sides: u64, extent: Point,
             let overhang = if form == GEO_HOODOO { 0.09*(1.0-bank)*smooth(0.69,0.94,t) }
                 else if sweep { 0.14*(1.0-bank)*smooth(0.17,0.42,t) } else { 0.0 }
             let spall = scar*(if sediment { 0.13 } else { 0.18 })*smooth(0.51,0.94,t)
-            let radial = widening*planar*(1.0-cut+overhang-spall)
+            let fault = bound(1.0-3.15*(cross-0.44*side*(t-lip)).abs(),0.0,1.0)
+            let groove = fault*fault*smooth(0.03,0.32,t)*(0.58+0.42*bank)
+            let radial = widening*planar*(1.0-cut+overhang-spall)*(1.0-depth_cut*groove)
             let center = extent.x*lean*h
             q[j] = center+(q[j]-center)*radial
             q[j+2] *= radial
@@ -285,7 +294,11 @@ priv fn geo_fracture(mut q: [f64], rows: [f64], sides: u64, extent: Point,
             let displaced = mix(h*extent.y,q[j+1],source)+extent.y*(shift-0.058*scar*tip)
             q[j+1] = if relief < 1.0 { mix(h*extent.y,displaced,relief) } else { displaced }
             if k == 0 { q[j+1] -= 0.46*extent.x }
-            q[j+3] *= (1.0-0.31*cleft-0.43*spall)*(0.91+0.11*strike+0.054*cross)
+            q[j+3] *= (1.0-0.31*cleft-0.43*spall)*(0.91+0.11*strike+0.054*cross-0.19*groove)
+            // geo_column projects the final UVs after deformation. Reuse
+            // the two scratch UV channels for runoff and wind shelter.
+            q[j+4] = std.f64.max(groove,0.69*cleft)
+            q[j+5] = lee
         }
     }
 }
@@ -350,10 +363,35 @@ priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f
             let below = if k > 0 { geo_position(q,j-sides) } else { x }
             let normal = unit3(cross3(minus(next,last),minus(above,below)))
             let color = colors[k]
-            let stain = (4.11*x.x+1.79*x.z+yaw).sin() + 0.72*(2.08*x.z+0.43*x.y+1.1*yaw).cos()
+            let seep = q[j*6+4]
+            let lee = q[j*6+5]
+            let h = rows[k*3]
+            let stain = (4.11*x.x+1.79*x.z+0.54*x.y+yaw).sin()+1.24*(lee-0.50)
+            let shelf = std.f64.max(0.0,normal.y)
             if bed.grain == 0 {
-                let growth = smooth(0.48,0.95,rows[k*3]+0.24*stain+0.17*normal.y)
-                color = blend_rgb(color,colors[n-1],growth)
+                // Moss follows a damp seam down the face. Dry shoulders
+                // expose bare rock, even just under the crown. Reef heads
+                // instead collect a warm layer of detritus on their shelves.
+                let growth = if id==13 { smooth(0.56,1.02,0.56*h+0.61*shelf+0.14*stain) }
+                    else { smooth(0.48,0.94,0.66*h+0.33*shelf+0.28*stain+0.52*seep) }
+                if h>0.20 { color = blend_rgb(bed.colors[3],bed.colors[10],growth) }
+            } else if id==7 {
+                let drift = smooth(0.56,1.03,0.51*h+0.59*shelf+0.33*lee+0.12*stain-0.33*seep)
+                color = blend_rgb(color,0xf6fbff,drift)
+            } else if id==3 {
+                let seam = smooth(0.41,0.87,seep+0.13*stain)
+                color = blend_rgb(color,0xe3dbc7,0.62*seam)
+            } else if id==9 {
+                let turf = smooth(0.71,1.08,0.66*h+0.57*shelf+0.19*stain-0.26*seep)
+                color = blend_rgb(color,0x829344,0.79*turf)
+            } else if id==16 {
+                let frost = smooth(0.41,0.88,0.54*h+0.44*shelf+0.31*seep+0.16*stain)
+                color = blend_rgb(color,0xfffcf1,0.77*frost)
+            } else if bed.grain==1 {
+                // Windblown sand lodges in recesses, away from exposed
+                // vertical faces. Keep the iron bands under the dust.
+                let grit = smooth(0.39,0.91,0.62*shelf+0.31*lee+0.28*seep+0.11*stain)
+                color = blend_rgb(color,if id==15 { 0xf5c1a2 } else { 0xefbd7f },0.48*grit)
             }
             let tone = q[j*6+3]*gain*(1.0+0.07*stain)
             // The habitat material reserves +512 U for mineral surfaces.
@@ -374,6 +412,11 @@ priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f
             let slope = (rows[3*k+1]-rows[3*k-2]).abs()/rise
             face *= mix(if near { 0.71 } else { 0.47 },1.0,smooth(1.42,2.77,slope))
         }
+        let cap = k==0 || k+1==n
+        let cap_hue = if cap { tint(colors[k],gain*rows[k*3+2]) } else { colors[k] }
+        let shade = if k>0 && bed.grain==1 {
+            0.98-bound((rows[3*k+1]-rows[3*k-2])*2.3,0.0,0.31)
+        } else { 1.0 }
         for i in 0..sides {
             let j = (i+1)%sides
             let a = ring[current+i]
@@ -384,16 +427,12 @@ priv fn geo_column(mut v: Vec<f32>, p: Point, bed: GeoBed, extent: Point, yaw: f
                 // Discontinuous pigment at strata boundaries, continuous
                 // vertex positions. The undercut gets its own shadow lip.
                 if bed.grain == 1 {
-                    let lip = rows[3*k+1]-rows[3*k-2]
-                    let shade = 0.98-bound(lip*2.3,0.0,0.31)
                     lo.pigment = tint(blend_rgb(lo.pigment,a.pigment,0.76),shade)
                     hi.pigment = tint(blend_rgb(hi.pigment,b.pigment,0.76),shade)
                 }
                 geo_wall(mut v,lo,hi,b,a,face,if j == 0 { repeats } else { 0.0 })
             }
-            if k == 0 || k+1 == n {
-                geo_cap(mut v,a,b,center,tint(colors[k],gain*rows[k*3+2]),k > 0,density)
-            }
+            if cap { geo_cap(mut v,a,b,center,cap_hue,k > 0,density) }
         }
     }
 }
@@ -502,9 +541,11 @@ priv fn geo_prism(mut v: Vec<f32>, foot: Point, top: Point, r: f64, yaw: f64,
             let lift = if level == 10 { 0.54 } else if level == 2 { -0.31 } else { 0.13*scar }
             let normal = unit3(pt(dx,lift,dz))
             let stain = (theta*3.27+phase+2.7*t).sin()
-            let salt = smooth(0.34,1.18,t+0.23*stain+0.13*rain)
+            // The sea strips the outer face. Lichen survives behind the
+            // cooling joints and along the sheltered crown.
+            let salt = smooth(0.39,1.15,t+0.18*stain+0.20*rain-0.28*exposed+0.12*scar)
             let vein = if slit { 0.51 } else { 1.0+0.11*stain }
-            let color = blend_rgb(hues[level],patina,0.61*salt*salt)
+            let color = blend_rgb(hues[level],patina,0.81*salt*salt)
             let light = gain*vein*(1.0-0.21*wave+0.058*cant)
             let tx = 512.0+u*tiles+0.21*cant+0.085*local.z+0.06*t
             let ty = (pos.y-foot.y)*(0.46+0.11*rain)+0.22*local.x+0.24*cant

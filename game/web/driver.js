@@ -444,7 +444,20 @@ void main() {
                 +.16*smoothstep(8.,40.,reach)+.13*(1.-clamp(up,0.,1.)),.24,.99) : .70;
             float gloss = pow(clamp(dot(n,halfVector),0.,1.),mix(58.,13.,roughness*roughness));
             float fresnel = pow(1.-ndv,4.);
-            if (strata) luster *= (1.-.72*cavity)*(1.26-.54*roughness);
+            if (strata) {
+                luster *= (1.-.72*cavity)*(1.26-.54*roughness);
+                // Low blue ice reflects the sky. Snow trapped in the higher
+                // parts of the same height map diffuses the existing glint.
+                if (mapping.w == .5 || (across > 0. && otherMapping.w == .5)) {
+                    float frost = smoothstep(.44,.62,texel.a);
+                    float ice = (mapping.w == .5 ? 1.-weight : 0.) +
+                                (otherMapping.w == .5 ? weight : 0.);
+                    float polish = ice*(1.-frost)*smoothstep(.61,.96,up);
+                    vec3 sky = mix(fogColor,weather.rgb,clamp(2.*up*ndv,0.,1.));
+                    pixel.rgb = mix(pixel.rgb,sky,polish*(.085+.54*fresnel));
+                    luster *= 1.+.33*polish-.66*ice*frost;
+                }
+            }
             pixel.rgb += mask*luster*(direct*specular0*gloss*a + .37*fresnel*fogColor);
         }
         if (mapping.z < 0.) {
@@ -457,11 +470,13 @@ void main() {
             float bowl = textureGrad(irradiance,texcoord*.5,uvStep[0]*.5,uvStep[1]*.5).b;
             float wet = weather.a*(1.-salt)*smoothstep(.29,.69,bowl+.17*cavity-.08*abrasion)
                        *smoothstep(.54,.955,up);
-            pixel.rgb = film(pixel.rgb*(1.-.24*wet),n,v,wet,false);
+            // Existing pore heights break the rain film around raised grain.
+            wet *= clamp(1.25-.62*texel.a+.35*cavity,.46,1.);
+            if (wet>.003) pixel.rgb = film(pixel.rgb*(1.-.29*wet),n,v,wet,false);
         }
         if (salt > 0.) {
             float brine = salt*smoothstep(.032,.26,texel.b-texel.r);
-            pixel.rgb = film(pixel.rgb,n,v,brine,true);
+            if (brine>.003) pixel.rgb = film(pixel.rgb,n,v,brine,true);
         } else if (mapping.w == 1.) {
             vec3 coat = coated(pixel.rgb,n,v,up,ndv,a,halfVector);
             pixel.rgb += (coat-pixel.rgb) * mix(vec3(1.),direct,.65);

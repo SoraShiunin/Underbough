@@ -215,16 +215,16 @@ priv fn gl_sky_edge(mut lines: [f32], offset: u64, c: [f64], x: f64, y: f64,
     lines[offset+5] = 1.0
 }
 
-priv fn gl_lights(c: [f64], horizon: u32, sunlight: f64) needs { GLDevice } {
+priv fn gl_lights(c: [f64], horizon: u32, sunlight: f64, indirect: Point) needs { GLDevice } {
     let day = bound(sunlight,0.0,1.0)
     let low = 1.0-smooth(0.06,0.52,c[13])
     let sky_r = gl_r(horizon)
     let sky_g = gl_g(horizon)
     let sky_b = gl_b(horizon)
     let ambient: [f32;4] = [
-        (0.18+day*0.14+sky_r*0.115).to_f32(),
-        (0.21+day*0.13+sky_g*0.115).to_f32(),
-        (0.28+day*0.075+sky_b*0.130).to_f32(),1.0]
+        ((0.18+day*0.14+sky_r*0.115)*indirect.x).to_f32(),
+        ((0.21+day*0.13+sky_g*0.115)*indirect.y).to_f32(),
+        ((0.28+day*0.075+sky_b*0.130)*indirect.z).to_f32(),1.0]
     let direct: [f32;4] = [
         (0.145+day*(0.515+0.07*low)).to_f32(),
         (0.180+day*(0.428-0.085*low)).to_f32(),
@@ -235,8 +235,8 @@ priv fn gl_lights(c: [f64], horizon: u32, sunlight: f64) needs { GLDevice } {
     let dir: [f32;4] = [c[12].to_f32(),c[13].to_f32(),c[14].to_f32(),0.0]
     let fill: [f32;4] = [(-c[12]).to_f32(),0.65,(-c[14]).to_f32(),0.0]
     let bounce: [f32;4] = [
-        (0.064+sky_r*0.075).to_f32(),(0.073+sky_g*0.076).to_f32(),
-        (0.087+sky_b*0.09).to_f32(),1.0]
+        ((0.064+sky_r*0.075)*indirect.x).to_f32(),((0.073+sky_g*0.076)*indirect.y).to_f32(),
+        ((0.087+sky_b*0.09)*indirect.z).to_f32(),1.0]
     GLDevice.model_v(GL_LIGHT_MODEL_AMBIENT,ambient)
     GLDevice.light(GL_LIGHT0,GL_POSITION,dir)
     GLDevice.light(GL_LIGHT0,GL_DIFFUSE,direct)
@@ -254,7 +254,7 @@ priv fn gl_lights(c: [f64], horizon: u32, sunlight: f64) needs { GLDevice } {
 /// the atmosphere separately from the space reserved for the sky dome.
 pub fn gl_frame(w: i32, h: i32, ex: f64, ey: f64, ez: f64, tx: f64, ty: f64, tz: f64,
                 vfov: f64, bank: f64, distance: f64, sky: u32, horizon: u32,
-                sx: f64, sy: f64, sz: f64, sunlight: f64) needs { GLDevice } {
+                sx: f64, sy: f64, sz: f64, sunlight: f64, indirect: Point) needs { GLDevice } {
     if w <= 0 || h <= 0 { return }
     let c: [f64;69] = [0.0;69]
     gl_camera(mut c,w,h,ex,ey,ez,tx,ty,tz,vfov,bank,distance,sx,sy,sz)
@@ -305,7 +305,7 @@ pub fn gl_frame(w: i32, h: i32, ex: f64, ey: f64, ez: f64, tx: f64, ty: f64, tz:
     GLDevice.fog_value(GL_FOG_MODE,GL_EXP2.to_f32())
     GLDevice.fog_color(GL_FOG_COLOR,mist)
     GLDevice.fog_value(GL_FOG_DENSITY,(1.93/std.f64.max(8.0,distance)).to_f32())
-    gl_lights(c,horizon,sunlight)
+    gl_lights(c,horizon,sunlight,indirect)
 }
 
 /// Angles are in radians. A model rolls about +Z, then pitches about +X

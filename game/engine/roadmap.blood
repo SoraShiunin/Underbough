@@ -561,12 +561,41 @@ priv fn road_distant(z: f64, x: f64, seed: u32, id: i32) -> f64 {
     }
 }
 
+// Four hand-shaped valley sections, sampled every 30 m. The left bank
+// leads the right through a saddle, a narrow pass, a bowl or a succession
+// of spurs. All eight curves meet with zero height and zero derivative.
+// The same shape sets the edge of the grove before its trees are placed.
+priv const VALLEY_CURVES: [f64;56] = [
+    0.0, 0.64, 0.24,-0.83,-0.49, 0.26,0.0,
+    0.0, 0.22, 0.72,-0.41,-0.82,-0.12,0.0,
+    0.0, 0.84, 0.95, 0.21,-0.62, 0.12,0.0,
+    0.0, 0.17, 0.74, 0.98, 0.41,-0.39,0.0,
+    0.0,-0.57,-0.91,-0.52, 0.23, 0.76,0.0,
+    0.0,-0.14,-0.67,-0.85,-0.25, 0.68,0.0,
+    0.0, 0.95,-0.15,-0.37, 0.73, 0.36,0.0,
+    0.0,-0.26, 0.32, 0.78,-0.24,-0.18,0.0
+]
+
+priv fn valley_profile(seed: u32, z: f64, side: f64) -> f64 {
+    if z<=0.0 { return 0.0 }
+    let index = (z/SECTION).floor()
+    let key = decor(seed^salt(word(index),0x6ab5d793))
+    let station = bound((z-index*SECTION)/30.0,0.0,5.999999)
+    let lane: u64 = if (side>0.0) != ((key & 0x800000)!=0) { 7 } else { 0 }
+    let j = ((key>>27)%4).to_u64()*14+lane+station.to_u64()
+    mix(VALLEY_CURVES[j],VALLEY_CURVES[j+1],smooth(0.0,1.0,station-station.floor()))
+}
+
 priv fn road_ridge(z: f64, x: f64, seed: u32, id: i32) -> f64 {
     if x > 0.0 && (id == 9 || id == 12) { return 0.0 }
     let d = x.abs()
     let side = sign(x)
     let catchment = road_noise(0.007*x-0.003*z,0.006*z+0.004*x,seed^0x51af1)
     let stream = z+0.31*x+42.0*catchment
+    let passage = valley_profile(seed,z,side)
+    let shoulder = smooth(55.0,83.0,d)*(1.0-smooth(100.0,154.0,d))
+    let rise = if id==16 { 0.42 } else { 0.34*MAP_SPURS[id.to_u64()] }
+    let relief = shoulder*passage*rise
     let rib = 1.0-(2.0*road_noise(x*0.009,stream*0.018,seed^0x1838d)-1.0).abs()
     let gully = 1.0-(2.0*road_noise(0.015*x,0.028*stream-0.018*x,seed^0x371ab)-1.0).abs()
     let skirt = if id==16 { smooth(180.0,259.0,d) } else { smooth(55.0,114.0,d) }
@@ -574,21 +603,21 @@ priv fn road_ridge(z: f64, x: f64, seed: u32, id: i32) -> f64 {
         ((0.23+0.82*catchment)*(0.23+0.82*rib*rib)-0.29*gully*gully-0.08)
     let inner_edge: f64 = if x < 0.0 { 52.0 } else { 54.0 }
     if id>=14 {
-        return spurs+smooth(inner_edge,inner_edge+20.0,d)*road_desert_ridge(z,x,seed,id)
+        return relief+spurs+smooth(inner_edge,inner_edge+20.0,d)*road_desert_ridge(z,x,seed,id)
     }
     let shelf = smooth(inner_edge,120.0,d)
     let inner = smooth(85.0,196.0,d)
     let outer = smooth(167.0,407.0,d)
     let roll = road_noise(d*0.006+side*2.7,z*0.011,seed^67)
-    let massif = road_noise(d*0.0032,z*0.0057+side*2.1,seed^15453)
-    let folds = 1.0-(2.0*road_noise(d*0.017+side*0.9,z*0.012,seed^6671)-1.0).abs()
+    let massif = if outer>0.0 { road_noise(d*0.0032,z*0.0057+side*2.1,seed^15453) } else { 0.0 }
+    let folds = if inner>0.0 { 1.0-(2.0*road_noise(d*0.017+side*0.9,z*0.012,seed^6671)-1.0).abs() } else { 0.0 }
     let crown = 0.67*road_noise(d*0.039,z*0.031,seed^273)+0.33*road_noise(d*0.091,z*0.082,seed^783)
     let wood = smooth(0.23,0.71,0.68*road_noise(x*0.022,z*0.017,seed^85337)+
         0.32*road_noise(x*0.083,z*0.059,seed^23711))
     let hills = shelf*(6.8+10.2*roll)+inner*(10.0+31.0*roll-9.0*folds*folds)+
         outer*(18.0+66.0*massif)+shelf*((crown-0.43)*(3.6+5.1*wood)-3.4*(1.0-wood))
     let scale = MAP_VALLEY[id.to_u64()]
-    hills+spurs+scale*(outer*(0.76+massif*0.48)+0.53*inner*(0.55+0.45*roll))+road_distant(z,x,seed,id)
+    relief+hills+spurs+scale*(outer*(0.76+massif*0.48)+0.53*inner*(0.55+0.45*roll))+road_distant(z,x,seed,id)
 }
 
 priv fn road_height(line: TrailLine, x: f64) -> f64 {

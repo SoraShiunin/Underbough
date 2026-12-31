@@ -30,8 +30,10 @@ priv fn device_light_field() -> u32 needs { GLDevice } {
             let b = texture_noise(u,v,15,12,376)
             let c = texture_noise(u,v,34,32,1517)
             let d = texture_noise(u,v,87,68,227)
-            let openings = 0.39*a+0.29*b+0.21*c+0.11*d
-            let light = smooth(0.39,0.64,openings)
+            // Nest the small leaf gaps within broad openings in the shared bake.
+            let opening = smooth(0.28,0.77,0.66*a+0.34*b)
+            let pinhole = smooth(0.35,0.73,0.56*c+0.44*d)
+            let light = smooth(0.13,0.84,0.57*opening+(0.21+0.24*opening)*pinhole)
             let edge = texture_crust(u+0.043*b+0.026*a,v+0.022*b+0.063*a,9,1194)
             let wave = 0.48*(1.0-smooth(0.01,0.11,edge))+0.52*(1.0-smooth(0.0,0.39,edge))
             pixels[k] = texture_byte(light)
@@ -59,7 +61,12 @@ priv fn probe_warmth(i: u64) -> f64 {
 }
 
 priv fn probe_fog_start(i: u64) -> f64 {
-    if i==13 { 0.92 } else if i==9 || i==12 { 0.64 } else { 0.44 }
+    // Control atmospheric depth without changing the last visible cell.
+    let start: [f64;17] = [
+        0.43,0.34,0.46,0.56,0.42,0.31,0.57,0.55,0.36,0.64,
+        0.32,0.37,0.64,0.92,0.52,0.54,0.61
+    ]
+    start[i]
 }
 
 priv fn device_resolve_scene() needs { ImageHost } { ImageHost.resolve_scene() }

@@ -540,6 +540,9 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
         0xc6db75,0xd6f1ff,0x80ffe7,0xdde589,0xc0f1f5,0xb2fbff,0xffdc8a,0xf19268,0xfffbef
     ]
     let rise: [f64; 17] = [0.32,1.22,-3.8,-0.75,-4.91,0.54,0.49,-6.1,-4.3,1.63,2.45,-2.64,2.29,5.38,0.32,0.69,-0.62]
+    // Vertical excursion in metres. Heavy maple keys rock in a narrow arc,
+    // cool snow floats, and lighter spores ride pockets of rising air.
+    let lift: [f64; 17] = [0.35,0.41,0.16,0.12,0.11,0.34,0.16,0.27,0.19,0.36,0.48,0.21,0.51,0.08,0.11,0.19,0.14]
     let span: [f64; 17] = [2.1,1.3,3.8,4.7,3.1,1.1,6.6,3.2,3.1,4.4,0.82,1.82,5.3,0.94,8.2,6.91,5.71]
     let scale: [f64; 17] = [0.049,0.051,0.087,0.027,0.094,0.079,0.16,0.046,0.11,0.093,0.11,0.089,0.094,0.068,0.158,0.191,0.033]
     let i = air_index(id)
@@ -566,10 +569,14 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
         let z0 = pick(mut rng,-32.0,32.0)
         let size = pick(mut rng,0.42,1.08)
         let drift = if drop { 0.95*time } else { air_drift(span[i],time*frequency,phase,sky.wet) }
-        let velocity = if drop { -11.3*frequency } else { rise[i]*0.22*frequency }
+        // Tie settling and bubble rise to size. Reuse the depth oscillation
+        // for vertical travel, keeping the offset bounded over long rides.
+        let eddy = (sway*0.51).cos()
+        let velocity = if drop { -11.3*frequency } else { rise[i]*(0.115+0.14*size)*frequency }
         let x = air_wrap(x0 + drift - eye.x,26.0)
-        let z = air_wrap(z0 + 0.49*(sway*0.51).cos() - eye.z,64.0)
-        let h = air_wrap(y0 + time*velocity - (eye.y+eye.z*0.23) - 3.4,12.0) + 3.4
+        let z = air_wrap(z0 + 0.49*eddy - eye.z,64.0)
+        let loft = if drop { 0.0 } else { lift[i]*eddy*(1.56-size) }
+        let h = air_wrap(y0 + loft + time*velocity - (eye.y+eye.z*0.23) - 3.4,12.0) + 3.4
         let y = h - z*0.23
         let on_station = 1.0 - smooth(23.0,31.5,z.abs())
         let w = (1.0 - smooth(10.0,12.9,x.abs())) * smooth(-2.51,-0.78,h) * (1.0-smooth(5.2,9.3,h))
@@ -606,7 +613,8 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
             air_disc(mut v,center,side,shaft,tint(0xb9cfe3,0.6+0.40*sky.light),weight*sky.wet*0.62,0.0,4)
             continue
         }
-        let flicker = weight*(0.78 + 0.21*(sway*1.7).cos())
+        let gleam = 0.5+0.5*(sway*1.7).cos()
+        let flicker = weight*mix(0.57+0.42*gleam,0.18+0.82*gleam*gleam,glow)
         if glow > 0.0 {
             air_glow(mut v,center,d,radius*3.1,color,flicker*glow*0.32,6)
             air_glow(mut v,center,d,radius*0.71,blend_rgb(color,0xfffef0,0.55),flicker*glow,5)
@@ -627,7 +635,8 @@ priv fn air_field(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point, sk
             let opacity = if surf { mix(0.38,0.59,sky.wet) } else { mix(0.10,0.19,sky.wet) }
             air_glow(mut v,center,d,reach,color,low*opacity,6)
         } else if id == 2 || id == 4 || id == 5 || id == 8 || id == 11 {
-            air_petal(mut v,id,center,sway*2.35,radius,color,alpha)
+            let spin = if id==4 { 4.65 } else if id==8 { 1.53 } else { 2.35 }
+            air_petal(mut v,id,center,sway*spin+0.63*eddy,radius,color,alpha)
         } else {
             air_glow(mut v,center,d,radius*1.14,color,alpha*0.80,5)
         }
@@ -837,12 +846,15 @@ priv fn air_bird(mut v: Vec<f32>, g: AirFrame, eye: Point, id: i32, phase: f64, 
     // Glides interrupt the stroke. The wrist folds a fraction later than
     // the elbow, and the outer feathers fan out as the wing straightens.
     let flap = if kite { 0.15 } else if heron { 0.49 } else { 0.40 }
-    let flight = flap*(0.62+0.38*(phase*0.32).cos())
+    let strokes = (phase*(if swift { 0.23 } else if kite { 0.11 } else { 0.18 })).cos()
+    let flight = flap*smooth(if kite { 0.42 } else { -0.58 },0.72,strokes)
     let arm = 0.21+flight*phase.sin()
     let tip = -0.16+flight*1.38*(phase-0.78).sin()
     let wrist = 0.75*arm.cos()
     let lift = 0.067+0.75*arm.sin()
     let reach = if swift { 0.94 } else if kite { 0.79 } else { 0.87 }
+    let outer_x = reach*tip.cos()
+    let outer_y = reach*tip.sin()
     let fold = 0.13*flight*(phase-1.6).cos()
     let view = minus(eye,g.center)
     let near = if view.x*g.right.x+view.y*g.right.y+view.z*g.right.z > 0.0 { 1.0 } else { -1.0 }
@@ -877,8 +889,8 @@ priv fn air_bird(mut v: Vec<f32>, g: AirFrame, eye: Point, id: i32, phase: f64, 
         for j in 0..5 {
             let t = if j <= 2 { 0.0 } else if j == 3 { 0.57 } else { 1.0 }
             let u = if j == 0 { 0.10 } else if j == 1 { 0.56 } else { 1.0 }
-            let x = wrist*u+reach*tip.cos()*t
-            let y = 0.052+(lift-0.052)*u+reach*tip.sin()*t
+            let x = wrist*u+outer_x*t
+            let y = 0.052+(lift-0.052)*u+outer_y*t
             let z = 0.18+0.13*u-(if swift { 0.85 } else { 0.39 })*t*t-fold*t
             let width = chord*(1.0-0.20*u-0.80*t*t)
             let thick = 0.074*(1.0-0.38*u)*(1.0-t)
@@ -993,14 +1005,18 @@ priv fn air_shoal(mut v: Vec<f32>, seed: u32, time: f64, eye: Point, sky: SkyLig
             let size = pick(mut rng,0.42,0.79)
             let shade = random(mut rng)
             let wave = time*0.94+group
-            let theta = swim-0.33*rank+0.089*lane+0.038*wave.sin()
+            // A surge travels from the lead rank to the trailing rank.
+            // The same impulse accelerates the tail and bends the body.
+            let pulse = (phase+time*1.35-0.39*rank).sin()
+            let bob = wave.sin()
+            let theta = swim-0.33*rank+0.089*lane+0.038*bob+0.14*pulse
             let rx = 2.44+0.73*lane
             let rz = 3.64+0.78*lane
-            let dz = -rz*theta.sin()
-            let dx = side*rx*theta.cos()
-            let z = origin+rz*theta.cos()
-            let x = side*(4.42+rx*theta.sin())
-            let rise = 0.29*(theta*1.67).sin()+0.115*wave.sin()
+            let arc = theta.sin()
+            let turn = theta.cos()
+            let z = origin+rz*turn
+            let x = side*(4.42+rx*arc)
+            let rise = 0.29*(theta*1.67).sin()+0.115*bob
             let y = height+rise+0.68*group.sin()
             let center = plus(air_station(samples,z),pt(x,y,0.0))
             let rel = minus(center,eye)
@@ -1008,10 +1024,11 @@ priv fn air_shoal(mut v: Vec<f32>, seed: u32, time: f64, eye: Point, sky: SkyLig
             let alpha = power*air_fade(lens,rel,0.68*size)*(1.0-smooth(31.0,54.0,range))
             if alpha < 0.008 { continue }
             let tangent = minus(air_station(samples,z+0.5),air_station(samples,z-0.5))
-            let travel = plus(times(tangent,dz),pt(dx,0.48*(theta*1.67).cos()+0.28*wave.cos(),0.0))
-            let g = air_frame(center,travel,size,side*0.17+0.061*wave.cos())
+            let sway = wave.cos()
+            let travel = plus(times(tangent,-rz*arc),pt(side*rx*turn,0.48*(theta*1.67).cos()+0.28*sway,0.0))
+            let g = air_frame(center,travel,size,-side*(0.17+0.09*pulse)+0.061*sway)
             let blue = tint(blend_rgb(0x185284,0x91c4bf,shade),gain)
-            air_reef_fish(mut v,g,eye,time*(12.7-5.0*size)+group+phase,blue,gold,gain,alpha,range*size)
+            air_reef_fish(mut v,g,eye,time*(12.7-5.0*size)+group+phase+1.6*pulse,blue,gold,gain,alpha,range*size)
         }
     }
 }
@@ -1032,7 +1049,11 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
     let size = if marine { 0.97 } else if lantern { 0.097 } else if bug { 0.217 }
         else if id == 16 { 0.41 } else if id == 2 { 0.55 } else if id == 11 { 1.13 } else { 0.85 }
     let reach = if marine { 3.21*size } else if bug { 1.45*size+0.16 } else { 2.34*size }
-    let beat = if marine { 1.86 } else if bug { 18.0 } else if id == 11 { 3.2 } else { 4.7 }
+    let swift = id==2 || id==12
+    let beat = if marine { 1.86 } else if lantern { 21.0 } else if bug { 16.0 }
+        else if id==11 { 3.2 } else if swift { 8.6 } else { 4.7 }
+    let speed = if marine { 0.24 } else if bug { 1.13 } else if swift { 0.68 }
+        else if id==11 { 0.32 } else if solitary { 0.39 } else { 0.48 }
     let count: u64 = if solitary { 1 } else { 3 }
     let nearest = (eye.z/spacing).floor()
     for slot in 0..5 {
@@ -1040,15 +1061,27 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
         let origin = spacing*i + (if marine { 29.0 } else if bug { 12.0 } else { 34.0 })
         if origin < 0.0 || (origin-eye.z).abs() > (if bug { 45.0 } else { 111.0 }) { continue }
         let side = if i%2.0 == 0.0 { -1.0 } else { 1.0 }
+        let lead = (seed%191).to_f64()+i*1.381
+        let path = lead+time*speed
         for j in 0..count {
-            let phase = (seed%191).to_f64()+i*1.381+j.to_f64()*1.61
-            let t = phase + time*(if marine { 0.24 } else if bug { 1.13 } else { 0.35 })
-            let z = origin + (if bug { 2.36 } else { 7.72 }) * (t*0.82).cos()+j.to_f64()*(if bug { 1.40 } else { 2.79 })
+            // Wingbeats are independent, but the two followers trail the
+            // same turn on concentric paths. Insects hover between darts.
+            let phase = lead+j.to_f64()*1.61
+            let lane = if j==0 { 0.0 } else if j==1 { -1.0 } else { 1.0 }
+            let hover = path+j.to_f64()*1.61
+            let t = if bug { hover+0.43*(2.0*hover).sin() } else if j==0 { path }
+                else { path-0.44-0.09*lane }
+            let arc = t.sin()
+            let turn = t.cos()
+            let rx = if bug { 1.49 } else { 5.23+1.54*lane }
+            let rz = if bug { 2.36 } else { 7.72+1.74*lane }
+            let z = origin+rz*turn+(if bug { j.to_f64()*1.40 } else { 0.0 })
             let dz = (z-eye.z).abs()
             if dz > (if bug { 39.0 } else { 96.0 }) { continue }
-            let x = if bug { side*(3.46+1.49*(t*0.94).sin()) } else { side*(1.68+5.23*t.sin())+j.to_f64()*1.18 }
-            let y = if marine { 0.56*(t*0.96).cos() } else if bug { 0.84*(t*0.92).sin()*(t*0.92).sin() }
-                else { 2.86*(t*0.64).cos()+0.82*j.to_f64() }
+            let x = side*((if bug { 3.46 } else { 1.68 })+rx*arc)
+            let climb = if marine { 0.56 } else if bug { 0.42 } else if solitary { 2.45 } else { 1.62 }
+            let cycle = t*(if bug { 1.84 } else { 0.64 })
+            let y = climb*cycle.cos()+(if bug { 0.48 } else { 0.71*lane })
             let base = air_station(samples,z)
             let center = plus(base,pt(x,height+y,0.0))
             let rel = minus(center,eye)
@@ -1056,11 +1089,11 @@ priv fn air_visitors(mut v: Vec<f32>, id: i32, seed: u32, time: f64, eye: Point,
             let fade = if bug { 1.0-smooth(18.0,38.0,range) } else { 1.0-smooth(44.0,95.0,range) }
             let alpha = air_fade(lens,rel,reach)*fade*factor*(1.0-sky.wet*0.51)
             if alpha < 0.009 { continue }
-            let dz_dt = (if bug { -1.94 } else { -6.33 })*(t*0.82).sin()
-            let dx_dt = if bug { 1.40*side*(t*0.94).cos() } else { 5.23*side*t.cos() }
+            let dy_dt = -climb*(if bug { 1.84 } else { 0.64 })*cycle.sin()
             let tangent = minus(air_station(samples,z+0.5),air_station(samples,z-0.5))
-            let travel = plus(times(tangent,dz_dt),pt(dx_dt,-0.16*t.sin(),0.0))
-            let g = air_frame(center,travel,size,0.12*(t*0.72).cos())
+            let travel = plus(times(tangent,-rz*arc),pt(side*rx*turn,dy_dt,0.0))
+            let lean = if swift { 0.40 } else if marine { 0.18 } else { 0.25 }
+            let g = air_frame(center,travel,size,-side*lean*(0.47+0.53*turn*turn))
             if marine { air_manta(mut v,g,eye,time*beat+phase,alpha,sky.light) }
             else if bug { air_insect(mut v,g,eye,id,time*beat+phase,alpha,sky.light) }
             else { air_bird(mut v,g,eye,id,time*beat+phase,alpha,sky.light) }

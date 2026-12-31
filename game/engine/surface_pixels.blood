@@ -144,11 +144,14 @@ priv fn texture_wood(p: TexturePatch) -> TextureTone {
     let split = pressure*(crack+0.31*(1.0-smooth(0.003,0.016,
                 (seam+0.034+0.041*pores).abs())))
     shade *= 0.61+face*(0.39+patina-cut+0.06*resin)
-    let honey = 0.067*resin+0.039*worn
+    // Narrow heartwood rays show through polished faces and stop at checks.
+    let ray = smooth(0.58,0.88,0.62*stream+0.38*pores)*face*(1.0-end)
+    shade += ray*0.058-0.038*late*(1.0-worn)
+    let honey = 0.082*resin+0.039*worn+0.051*ray
     let pigment = texture_rgb(shade+0.040,shade-0.054*late+honey,shade-0.076*late-0.046*stream+0.58*honey)
     let fibre = 0.079*stream+0.067*pores+0.028*p.chips-0.064*late
     let relief = 0.19+bevelled*(0.245+fibre+0.042*worn-0.080*knot+
-                 0.038*rim-0.235*split-0.217*end+0.044*bevel)
+                 0.038*rim+0.032*ray-0.235*split-0.217*end+0.044*bevel)
     texture_height(pigment,relief)
 }
 

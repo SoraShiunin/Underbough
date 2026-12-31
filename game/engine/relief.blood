@@ -112,7 +112,7 @@ priv fn water_pixels() -> Vec<u8> {
 /// Texture response has two vectors. The first is height in metres, second
 /// octave scale, its contrast and sheen. The second is neutral brightness,
 /// UV tag for the fully textured islands, transmission (negative for
-/// flowing water) and coating (1 for ceramic, 2 for a mineral film).
+/// flowing water) and coating (0.5 for ice, 1 for ceramic, 2 for a mineral film).
 priv fn tread_response(id: i32) -> [f32;8] {
     // Keep detail frequencies integral. The longitudinal rebase then
     // falls on the same texel even when neighbouring habitats mix.
@@ -124,7 +124,7 @@ priv fn tread_response(id: i32) -> [f32;8] {
         4 => [0.043,3.0,0.34,0.12,0.85,0.0,0.0,0.0], // curled maple leaves
         5 => [0.036,5.0,0.29,0.31,0.84,0.0,0.0,0.0], // waterlogged peat
         6 => [0.049,4.0,0.40,0.08,0.84,0.0,0.0,0.0], // ochre
-        7 => [0.032,4.0,0.23,0.43,0.91,0.0,0.0,0.0], // ice under frost
+        7 => [0.032,4.0,0.23,0.43,0.91,0.0,0.0,0.5], // ice under frost
         8 => [0.035,5.0,0.31,0.14,0.85,0.0,0.0,0.0], // bamboo fibres
         9 => [0.046,4.0,0.43,0.22,0.84,0.0,0.0,0.0], // coastal shingle
         10 => [0.041,4.0,0.38,0.16,0.85,0.0,0.0,0.0], // silver spores

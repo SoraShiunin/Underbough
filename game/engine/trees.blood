@@ -43,6 +43,7 @@ priv const WOOD_CANE: i32 = 3
 priv const WOOD_FIBRE: i32 = 4
 priv const WOOD_MOSS: i32 = 5
 priv const WOOD_WAX: i32 = 6
+priv const WOOD_ROOT: i32 = 7
 
 priv fn wood_vertex(mut v: Vec<f32>, path: [f64], skin: [f64], k: u64, sides: u64, bark: u32, phase: f64, fraction: f64, kind: i32) {
     let i = k/sides
@@ -76,6 +77,12 @@ priv fn wood_vertex(mut v: Vec<f32>, path: [f64], skin: [f64], k: u64, sides: u6
         let face = smooth(-0.15,0.77,n.y)
         let light = bound(0.87+0.15*n.x+0.13*n.z,0.0,1.0)
         col = blend_rgb(col,0x8eac45,face*light)
+    }
+    if kind == WOOD_ROOT {
+        // A damp underside and an irregular lip of lichen on the upper edge.
+        // The tint follows the bend, including the lowest detail ring.
+        let growth = bound(n.y*0.81-0.18*n.z+0.14*n.x,0.0,0.83)
+        col = blend_rgb(col,0x728535,growth*(if i==0 { 0.19 } else { 0.87 }))
     }
     vert(mut v,q,n,col,1.0,u0+fraction*width-2.0,t)
 }
@@ -233,32 +240,38 @@ priv fn wood_spray(mut v: Vec<f32>, p: Point, a: f64, len: f64, dy: f64, w: f64,
     let dir = pt(a.cos(),0.0,a.sin())
     let side = pt(-dir.z,0.0,dir.x)
     let parts = wood_level(near,2,1)
-    let top = tint(green,1.21)
-    let lo = tint(green,0.63)
+    // Break the repeating fan outline without adding a second atlas or
+    // moving the socket. Keep the same handedness at both detail cuts.
+    let bias = dir.x*dir.z*1.52+0.21*twist
+    let u0 = if dir.x+twist<0.0 { 1.0 } else { 0.0 }
+    let u1 = 1.0-u0
+    let top = tint(green,1.21+0.084*bias)
+    let lo = tint(green,0.63-0.062*bias)
     let span = wood_up(times(side,w),-twist*w)
     let left = minus(p,span)
     let right = plus(p,span)
-    let bow = if needles { 0.126 } else { 0.151 }
+    let bow = (if needles { 0.126 } else { 0.151 })+0.054*bias
     let slope = bound(dy/len,-1.7,1.7)
     let normal = unit3(plus(plus(pt(0.0,1.0,0.0),times(dir,-slope-bow*2.0)),times(side,twist)))
     let color = lo
     let t0 = 0.0
     for j in 1..=parts {
         let t = j.to_f64()/parts.to_f64()
-        let offset = plus(times(dir,len*t),times(side,len*0.154*t*t*twist))
+        let offset = plus(times(dir,len*t),times(side,len*t*t*(0.154*twist+0.068*bias)))
         let center = wood_up(plus(p,offset),dy*t+len*bow*4.0*t*(1.0-t))
         let roll = twist*(1.0-0.41*t)+dir.x*0.39*t
-        let wing = wood_up(times(side,w*(1.0-0.26*t+0.12*t*(1.0-t))),w*(-roll))
+        let width = w*(1.0-0.26*t+0.12*t*(1.0-t))
+        let wing = wood_up(plus(times(side,width),times(dir,len*0.087*t*bias)),-width*roll)
         let q = minus(center,wing)
         let r = plus(center,wing)
         let n = unit3(plus(plus(pt(0.0,1.0,0.0),times(dir,-slope+bow*(4.0*t-2.0))),times(side,roll)))
         let c = blend_rgb(lo,top,t)
-        wood_tip(mut v,left,normal,color,0.0,t0,needles)
-        wood_tip(mut v,right,normal,color,1.0,t0,needles)
-        wood_tip(mut v,q,n,c,0.0,t,needles)
-        wood_tip(mut v,q,n,c,0.0,t,needles)
-        wood_tip(mut v,right,normal,color,1.0,t0,needles)
-        wood_tip(mut v,r,n,c,1.0,t,needles)
+        wood_tip(mut v,left,normal,color,u0,t0,needles)
+        wood_tip(mut v,right,normal,color,u1,t0,needles)
+        wood_tip(mut v,q,n,c,u0,t,needles)
+        wood_tip(mut v,q,n,c,u0,t,needles)
+        wood_tip(mut v,right,normal,color,u1,t0,needles)
+        wood_tip(mut v,r,n,c,u1,t,needles)
         left = q
         right = r
         t0 = t
@@ -324,6 +337,21 @@ priv fn wood_redwood_path(mut path: [f64], p: Point, s: f64, az: f64) {
     }
 }
 
+// A single swept root shares rings at both bends. Running upward from the
+// buried toe puts the dark foot of the bark strip against the ground.
+priv fn wood_buttress(mut v: Vec<f32>, toe: Point, heel: Point, knee: Point, seat: Point,
+                       width: f64, phase: f64, sides: u64, coat: u32, stilt: bool) {
+    let path: [f64;16] = [0.0;16]
+    let skin: [f64;144] = [0.0;144]
+    wood_knot(mut path,0,toe,width*0.22)
+    wood_knot(mut path,1,heel,width*(if stilt { 0.39 } else { 0.64 }))
+    wood_knot(mut path,2,knee,width*(if stilt { 0.71 } else { 1.0 }))
+    wood_knot(mut path,3,seat,width*(if stilt { 1.0 } else { 0.68 }))
+    if sculpt_tube(path,mut skin,sides.to_u32(),0.096,0.87,phase)==0 {
+        wood_shell(mut v,path,skin,sides,coat,phase,WOOD_ROOT)
+    }
+}
+
 priv fn wood_redwood(mut v: Vec<f32>, p: Point, s: f64, az: f64, lod: i32) {
     let near = lod == 2
     let path: [f64;28] = [0.0;28]
@@ -331,17 +359,18 @@ priv fn wood_redwood(mut v: Vec<f32>, p: Point, s: f64, az: f64, lod: i32) {
     let bark = blend_rgb(0x8e4727,0xb96736,0.46+0.29*az.cos())
     wood_skin(mut v,path,if lod == 0 { 4 } else { wood_level(near,24,12) },bark,0.147,az,WOOD_RED)
     let sides = wood_level(near,6,3)
+    let buds: [Point;9] = [p;9]
     for j in 0..(if lod == 0 { 0 } else { wood_level(near,9,4) }) {
         let a = az+WOOD_TURN*j.to_f64()
         let seat = wood_seat(path,0.38+0.022*a.sin())
         let anchor = wood_at(seat,a,1.39*s,0.0)
-        let knee = wood_at(p,a,s*2.39,s*(1.16+0.23*a.cos()))
-        let heel = wood_at(p,a+0.07,s*3.35,s*0.08)
-        let toe = wood_at(p,a+0.14,s*(4.1+0.62*a.sin()),-1.6*s)
-        let coat = blend_rgb(bark,0x648732,0.50+0.35*(a*2.15).sin())
-        wood_branch(mut v,anchor,knee,s*0.43,s*0.74,sides,coat)
-        wood_branch(mut v,knee,heel,s*0.74,s*0.49,sides,blend_rgb(coat,0x4d7626,0.63))
-        wood_branch(mut v,heel,toe,s*0.49,s*0.145,sides,0x553520)
+        let curl = (a*2.15).sin()
+        let width = s*(0.74+0.117*curl)
+        let knee = wood_at(p,a,s*(2.49+0.23*curl),s*(1.26+0.43*a.cos()))
+        let heel = wood_at(p,a+0.135*curl,s*(3.46+0.38*curl),s*(0.11+0.17*a.sin()))
+        let toe = wood_at(p,a+0.23*curl,s*(4.19+0.51*a.sin()),-1.6*s)
+        wood_buttress(mut v,toe,heel,knee,anchor,width,a,sides,tint(bark,0.86+0.13*curl),false)
+        buds[j] = wood_up(lerp3(knee,heel,0.33+0.19*a.cos()),0.38*width)
     }
     // The lower scaffold reaches outward, then lifts at the end. Short
     // leaders close the crown. Each individual has its own gaps and lean.
@@ -438,9 +467,7 @@ priv fn wood_redwood(mut v: Vec<f32>, p: Point, s: f64, az: f64, lod: i32) {
         // Ferns and lichen spread along the roots, anchored to their spines.
         for j in 0..9 {
             let a = az+WOOD_TURN*j.to_f64()
-            let start = wood_at(p,a,s*2.39,s*(1.16+0.23*a.cos()))
-            let heel = wood_at(p,a+0.07,s*3.35,s*0.08)
-            let bud = wood_up(lerp3(start,heel,0.29+0.25*a.cos()),0.461*s)
+            let bud = buds[j]
             for k in 0..5 {
                 let b = a+WOOD_TURN*k.to_f64()
                 wood_spray(mut v,bud,b,s*(1.17+0.45*b.cos()),s*(0.71*b.sin()+0.24),s*0.39,0.39*b.cos(),0x89b931,true,true)
@@ -481,18 +508,17 @@ priv fn wood_broad(mut v: Vec<f32>, p: Point, id: i32, s: f64, az: f64, lod: i32
             let a = az+WOOD_TURN*j.to_f64()
             let d = s*(3.13+0.73*(a*1.63).sin())
             let seat = wood_seat(path,0.31+0.056*a.sin())
-            let knee = wood_at(p,a,d*0.61,if stilt { s*2.14 } else { s*0.83 })
-            let ankle = wood_at(p,a+0.079,d,0.10*s)
-            let heel = wood_at(p,a+0.117,d*1.09,-2.14*s)
+            let hook = (a*3.12+az).sin()
+            let knee = wood_at(p,a,d*(0.61+0.10*hook),s*((if stilt { 2.14 } else { 0.83 })+0.33*hook))
+            let ankle = wood_at(p,a+0.17*hook,d,0.10*s)
+            let heel = wood_at(p,a+0.23*hook,d*1.09,-2.14*s)
             if lod == 0 {
                 wood_branch(mut v,seat,knee,r*0.62,r*0.42,3,bark)
                 wood_branch(mut v,knee,heel,r*0.44,0.0,3,tint(bark,0.87))
                 continue
             }
             let sides = wood_level(near,6,3)
-            wood_branch(mut v,seat,knee,r*0.62,r*0.42,sides,bark)
-            wood_branch(mut v,knee,ankle,r*0.44,r*0.23,sides,tint(bark,0.90))
-            wood_branch(mut v,ankle,heel,r*0.25,r*0.16,sides,tint(bark,0.65))
+            wood_buttress(mut v,heel,ankle,knee,seat,r*0.62,a,sides,bark,true)
             if near && stilt {
                 let split = wood_at(knee,a+0.54,d*0.56,-s*1.82)
                 wood_branch(mut v,knee,split,r*0.26,r*0.15,4,0x58422e)
@@ -504,9 +530,16 @@ priv fn wood_broad(mut v: Vec<f32>, p: Point, id: i32, s: f64, az: f64, lod: i32
     } else if near {
         for j in 0..6 {
             let a = az+2.4*j.to_f64()
-            let q = wood_at(p,a,r*1.45,0.039*s)
-            wood_branch(mut v,wood_seat(path,0.267),q,r*0.53,r*0.46,5,tint(bark,0.83))
-            wood_branch(mut v,q,wood_at(q,a,1.57*r,-0.83*s),r*0.46,r*0.16,4,tint(bark,0.69))
+            let lift = (a*1.73).sin()
+            let q = wood_at(p,a,r*(1.66+0.31*lift),r*(0.28+0.21*lift))
+            let root: [f64;12] = [0.0;12]
+            let skin: [f64;72] = [0.0;72]
+            wood_knot(mut root,0,wood_at(q,a+0.36*lift,1.43*r,-1.03*s),r*0.16)
+            wood_knot(mut root,1,q,r*0.46)
+            wood_knot(mut root,2,wood_seat(path,0.267),r*0.53)
+            if sculpt_tube(root,mut skin,4,0.088,0.92,a)==0 {
+                wood_shell(mut v,root,skin,4,tint(bark,0.85),a,WOOD_ROOT)
+            }
         }
     }
     if pale && near {
@@ -525,12 +558,17 @@ priv fn wood_broad(mut v: Vec<f32>, p: Point, id: i32, s: f64, az: f64, lod: i32
     for j in 0..wood_level(near,12,7) {
         let f = ((5*j)%12).to_f64()/12.0
         let a = az+j.to_f64()*WOOD_TURN
-        let base = wood_seat(path,0.46+0.435*f)
+        // The lower scaffold spreads out while young leaders reach upward.
+        // Sweep every cut to the same twig. Vary only the bend between them.
+        let sweep = (3.1*a).cos()
+        let base = wood_seat(path,0.46+0.435*f+0.021*sweep)
         let reach = s*(if pale { 1.75 } else if shore { 1.84 } else { 3.59 })*(1.0+0.29*a.sin())
-        let end = wood_at(base,a,reach,h*(if marsh { 0.139 } else { 0.217+0.066*a.sin() }))
+        let rise = if marsh { 0.139+0.041*sweep } else { 0.165+0.11*f+0.066*a.sin() }
+        let end = wood_at(base,a,reach*(1.09-0.21*f+0.085*sweep),h*rise)
         if shore { end.x += 0.92*s }
-        let elbow = wood_at(lerp3(base,end,0.54),a+1.57,s*0.42*a.sin(),if marsh { 0.43*s } else { -0.37*s })
-        let foliage = tint(green,1.033+0.152*(a*3.1).cos())
+        let elbow = wood_at(lerp3(base,end,0.54+0.097*sweep),a+1.57,s*0.42*a.sin(),
+            s*((if marsh { 0.43 } else { -0.37 })+0.21*sweep))
+        let foliage = tint(green,0.982+0.114*f+0.152*sweep)
         let spread = s*(if pale { 1.45 } else if shore { 0.97 } else { 2.23 })*(1.0+0.16*(a*1.35).sin())
         let depth = spread*(if pale { 1.19 } else { 0.94+0.14*a.cos() })
         if lod == 0 {
@@ -541,7 +579,7 @@ priv fn wood_broad(mut v: Vec<f32>, p: Point, id: i32, s: f64, az: f64, lod: i32
         wood_bough(mut v,base,elbow,end,r*(0.39+0.084*a.sin()),a,bark,false,near)
         wood_crown(mut v,end,spread,depth,a,foliage,id==5,near)
         if near {
-            let fork = wood_at(elbow,a-1.36,spread*0.87,s*(0.93+0.35*a.sin()))
+            let fork = wood_at(elbow,a+(if sweep>0.0 { 1.36 } else { -1.36 }),spread*0.87,s*(0.93+0.35*a.sin()))
             wood_branch(mut v,elbow,fork,0.235*r,0.049*r,4,tint(bark,1.17))
             wood_crown(mut v,fork,spread*0.68,depth*0.79,a-0.67,tint(foliage,0.95),false,true)
         }
@@ -713,7 +751,8 @@ priv fn wood_pine(mut v: Vec<f32>, p: Point, id: i32, s: f64, az: f64, lod: i32)
 priv fn wood_lance(mut v: Vec<f32>, a: Point, b: Point, angle: f64, w: f64, bend: f64, rgb: u32) {
     let dir = pt(angle.cos(),0.0,angle.sin())
     let side = pt(-dir.z,0.0,dir.x)
-    let ridge = wood_up(lerp3(a,b,0.44),bend)
+    let roll = dir.x*dir.z*1.94
+    let ridge = wood_up(plus(lerp3(a,b,0.44+0.085*roll),times(side,w*0.36*roll)),bend*(1.0+0.21*roll))
     let tip = tint(rgb,1.31)
     let dark = tint(rgb,0.77)
     let center = tint(rgb,1.39)
@@ -722,11 +761,11 @@ priv fn wood_lance(mut v: Vec<f32>, a: Point, b: Point, angle: f64, w: f64, bend
     let uv = CANE_START+0.5*RIND_SPAN-2.0
     for j in 0..2 {
         let d = if j==0 { -1.0 } else { 1.0 }
-        let edge = plus(times(side,d*w),times(dir,0.16*w*d))
+        let edge = plus(times(side,d*w*(1.0+0.12*d*roll)),times(dir,0.16*w*d))
         let lip = wood_up(plus(ridge,edge),w*(-0.41+d*0.43*dir.x))
         let n = unit3(plus(up,times(side,0.51*d)))
         let u = uv+d*0.37*RIND_SPAN
-        let color = tint(rgb,1.08+0.18*d)
+        let color = tint(rgb,1.08+0.18*d*roll)
         vert(mut v,a,up,dark,1.0,uv,0.09)
         vert(mut v,lip,n,color,1.0,u,0.39)
         vert(mut v,ridge,up,center,1.0,uv,0.39)
@@ -751,13 +790,19 @@ priv fn wood_bamboo(mut v: Vec<f32>, p: Point, s: f64, az: f64, lod: i32) {
         let r = s*(0.112+0.083*age)*(if understory { 0.67 } else { 1.0 })
         let green = blend_rgb(0x537329,0xa7ab42,0.33+0.31*(2.47*a).cos())
         let base = wood_at(p,a,s*(0.68+0.31*a.sin()),0.0)
+        // Internodes shorten toward the crown. Vary the bow per culm,
+        // retaining matched nodes at t = 0, .2, .4, .6, .8 and 1.
+        let fan = 0.114+0.054*(k+az).sin()
+        let lean = 0.134+0.083*a.cos()
+        let bend = 0.109*(2.0*age-1.0)
         let path: [f64;88] = [0.0;88]
         wood_knot(mut path,0,wood_up(base,-1.34*s),r)
         let ring: u64 = 1
         for j in 0..=n {
             let t = j.to_f64()/n.to_f64()
-            let q = wood_at(base,a,h*t*t*(0.114+0.054*(k+az).sin()),h*t)
-            let knot = wood_at(q,az,h*(0.134+0.083*a.cos())*t*t,0.0)
+            let arch = t*(1.0-t)
+            let q = wood_at(base,a,h*(t*t*fan+bend*arch),h*(t+0.14*arch))
+            let knot = wood_at(q,az,h*lean*t*t,0.0)
             let w = r*(1.0-0.78*t*t)
             if j>0 && near {
                 let prev = wood_point(path,ring-1)
@@ -1422,8 +1467,10 @@ priv fn wood_fern(mut v: Vec<f32>, p: Point, s: f64, az: f64, col: u32, near: bo
                     let b = (j.to_f64()-1.0+f)/3.0
                     let length = s*(0.137+0.24*(b*3.14).sin())
                     let root = lerp3(origin,q,f+0.33)
-                    let side1 = wood_at(base,a+1.03,length,0.055*s)
-                    let side2 = wood_at(base,a-1.03,length,0.057*s)
+                    let twist = (bend-2.03)*(1.0-1.7*b)
+                    let angle = 1.36-0.61*b
+                    let side1 = wood_at(base,a+angle,length*(1.0+0.19*twist),s*(0.055+0.12*twist))
+                    let side2 = wood_at(base,a-angle,length*(1.0-0.19*twist),s*(0.057-0.12*twist))
                     tri(mut v,base,side1,root,green)
                     tri(mut v,base,root,side2,tint(green,1.09))
                 }

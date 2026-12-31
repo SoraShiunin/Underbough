@@ -16,6 +16,10 @@ pub struct NativeLens {
     priv age: f64 = 0.0
     priv side: f64 = 0.0
     priv yaw: f64 = 0.0
+    priv sprung: f64 = 0.0
+    priv cruise: f64 = 0.0
+    priv surge: f64 = 0.0
+    priv lean: f64 = 0.0
     priv arc: f64 = 0.0
     priv clearance: f64 = 0.0
     priv rig: [f64; 56]
@@ -224,17 +228,40 @@ pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
         state.arc = 0.0
         for i in 0..4 { state.rig[i] = 0.0 }
     }
+    let settle = reset || state.flying || state.reduced != reduced || elapsed>0.10
     state.reduced = reduced
     state.flying = false
     state.hide_ball = false
     state.last_z = z
-    state.side = mix(state.side,side,1.0-(-3.4*elapsed).exp())
-    state.yaw = mix(state.yaw,yaw,1.0-(-5.0*elapsed).exp())
+    let travel = 1.0-(-3.4*elapsed).exp()
+    let decay = (-5.0*elapsed).exp()
+    let spring = 1.0-decay*decay
+    state.side = mix(state.side,side,travel)
+    state.yaw = mix(state.yaw,yaw,1.0-decay)
     state.age += elapsed
     let line = map_line(m,z)
     let ball = cam_ball(m,line,rider)
     let narrow_view = 0.30*std.f64.max(0.0,1.22-ratio)
-    let vfov = narrow_view+(if title { 0.84 } else { 0.86 })
+    // Keep forward motion locked to the rider. Only the local tread height
+    // rides on the suspension, so a long descent cannot wind up the spring.
+    let damp = !title && !reduced && mode!=4
+    let tread_y = ball.y-RADIUS-hop-line.altitude
+    let speed = rider[SPEED]
+    if settle || !damp {
+        state.sprung = tread_y
+        state.cruise = speed
+        state.surge = 0.0
+        state.lean = 0.0
+    }
+    state.sprung = mix(state.sprung,tread_y,spring)
+    let lift_delta = bound(state.sprung-tread_y,-0.13,0.13)
+    // A speed difference over a short window responds to acceleration
+    // without differentiating a jittery frame clock. Limit the FOV kick
+    // to about one degree, even for an instant boost or hard landing.
+    state.cruise = mix(state.cruise,speed,travel)
+    state.surge = mix(state.surge,bound((speed-state.cruise)*0.005,-0.014,0.018),spring)
+    let room = if title { 0.0 } else { cam_room(m,z,state.age) }
+    let vfov = narrow_view+(if title { 0.84 } else { 0.86 })+room*state.surge
     let portrait = ratio < 1.15
     let back = if !title { 5.25 } else if portrait { 6.65 } else { 4.85 }
     let rear = map_point(m,z-back,state.side-(if title { 0.68 } else { 0.0 }))
@@ -247,7 +274,7 @@ pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
     } else {
         let heading = state.yaw
         let depth = std.f64.max(2.4,(ball.x-rear.x)*heading.sin()+(ball.z-rear.z)*heading.cos())
-        let pitch = (ey-ball.y+hop).atan2(depth)-(0.48*(vfov*0.5).tan()).atan()
+        let pitch = (ey-ball.y+hop-room*lift_delta).atan2(depth)-(0.48*(vfov*0.5).tan()).atan()
         plus(initial,pt(heading.sin()*10.5,-pitch.tan()*10.5,heading.cos()*10.5))
     }
     cam_put(mut state.rig,30,initial)
@@ -256,17 +283,30 @@ pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
     state.rig[21] = vfov
     state.rig[20] = 0.0
     if !title {
-        let room = cam_room(m,z,state.age)
-        let bank = bound((road_slope(m,z+6.0)-road_slope(m,z-6.0))*4.1,-1.0,1.0)
+        // Look into the bend as speed rises. Reuse the current tangent
+        // and one forward sample for both banking and its low-speed blend.
+        let pace = smooth(8.0,36.0,speed)
+        let bank = if damp {
+            let span = 8.0+4.0*pace
+            bound((road_slope(m,z+span)-line.slope)*(49.2/span),-1.0,1.0)
+        } else { bound((road_slope(m,z+6.0)-road_slope(m,z-6.0))*4.1,-1.0,1.0) }
         let recipe = if mode == 1 { 1 } else if mode == 4 { 2 } else { 0 }
         let reduction = if reduced { 1 } else { 0 }
         let _ = lens(mut state.rig,recipe,reduction,elapsed,room,rider[SPEED],x,rider[VX],
                      bank,line.split,state.side,vfov)
+        if damp {
+            // The main lens already carries high-speed roll. Fill in the
+            // slower turns gently and hand control back as its roll rises.
+            let steer = bound(-bank*0.86-0.05*rider[VX],-1.0,1.0)
+            let tilt = steer*0.015*smooth(0.0,12.0,speed)*(1.0-pace)
+            state.lean = mix(state.lean,tilt,travel)
+            state.rig[20] += room*state.lean
+        }
         let ahead = map_point(m,z+state.rig[22],state.rig[24])
         let follow = map_point(m,z-state.rig[8],state.rig[25])
         let low = map_point(m,z-state.rig[11],state.rig[26])
         let fy = std.f64.max(line.altitude+state.rig[7],follow.y+0.93)
-        let ly = std.f64.max(ball.y-RADIUS+state.rig[10]-hop*0.76,low.y+0.68)
+        let ly = std.f64.max(ball.y-RADIUS+state.rig[10]-hop*0.76+lift_delta,low.y+0.68)
         let ny = ball.y-RADIUS+state.rig[13]+(state.rig[27]-1.0)*hop
         cam_put(mut state.rig,42,pt(ahead.x,ahead.y+0.52,ahead.z))
         cam_put(mut state.rig,45,pt(follow.x,fy,follow.z))
@@ -275,6 +315,9 @@ pub fn follow_view(mut state: NativeLens, mut view: [f64], m: TrailMap, rider: [
         state.rig[54] = 0.17*((state.rig[12]+narrow_view)*0.5).tan()
         state.rig[55] = hop
         state.hide_ball = pose(mut state.rig) == 1
+        // Low aims from the sprung eye to the contact point. Carry the
+        // same displacement into its pitch so a bump cannot tilt the lens.
+        state.rig[34] += state.rig[17]*lift_delta*10.5/state.rig[11]
         let blend = if mode == 2 && !reduced { 1.0 } else { 0.0 }
         state.arc = mix(state.arc,blend,1.0-(-6.0*elapsed).exp())
         cam_glide(mut state.rig,line,ball,state.yaw,state.arc*room,state.age,ratio)

@@ -55,6 +55,7 @@ priv struct GroundPigment {
     west: f64
     coast: f64
     timber: f64
+    frost: f64
     width: f64
 }
 
@@ -93,6 +94,7 @@ priv fn ground_pigment(line: TrailLine) -> GroundPigment {
         west: mix(ground_estuary(a), ground_estuary(b), t),
         coast: mix(ground_coast(a), ground_coast(b), t),
         timber: mix(if a == 0 { 1.0 } else { 0.0 },if b == 0 { 1.0 } else { 0.0 },t),
+        frost: mix(if a==7 { 1.0 } else { 0.0 },if b==7 { 1.0 } else { 0.0 },t),
         width: mix(ground_width(a), ground_width(b), t)
     }
 }
@@ -233,7 +235,16 @@ priv fn ground_vertex(line: TrailLine, paint: GroundPigment, h: GroundMouth,
     if to_edge > 0.0 {
         let ledge = (1.0-0.91*slope)*(1.0-0.66*high)
         let pocket = smooth(-0.05,0.73,0.54*coarse+0.74*wear+0.71*shelter)
-        color = blend_rgb(color,paint.deposit,to_edge*ledge*pocket*(0.51+0.16*wood))
+        // Shade the seam below a ledge. Leave scoured faces exposed
+        // and accumulate snow only on upward-facing shelves.
+        let fringe = to_edge*ledge*pocket
+        color = blend_rgb(color,paint.deposit,fringe*(0.59+0.13*wood))
+        light *= 1.0-0.64*fringe*(1.0-pocket)
+        if paint.frost>0.0 {
+            let drifted = smooth(0.55,0.93,normal.y+0.14*wear-0.11*coarse)
+            let snow = blend_rgb(0x99b5d3,0xf5fbff,drifted)
+            color = blend_rgb(color,snow,paint.frost*to_edge*drifted)
+        }
     }
     if h.radius > 0.0 && d <= 6.4 {
         let dx = (x-h.x)/h.radius
@@ -495,6 +506,9 @@ priv fn ground_emit(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
         for side_index in 0..2 {
             let side: f64 = if side_index == 0 { -1.0 } else { 1.0 }
             let base_index = side_index*GROUND_LANES
+            // Unroll steep banks using their cross-section length.
+            // Both cuts share these knots and the tread keeps its UVs.
+            let extra = 0.0
             let old = empty
             let current = empty
             for i in 0..GROUND_LANES {
@@ -521,6 +535,12 @@ priv fn ground_emit(mut surface: Vec<f32>, mut bank: Vec<f32>, m: TrailMap,
                     ground_shelter(knots[here+k-1].p,p,knots[here+k+1].p)
                 }
                 let vertex = ground_vertex(line,paint,hole,p,n,x,margin.edge,margin.width,grain,down,shelter)
+                if i>GROUND_TREAD {
+                    let dx = (x-knots[here+k-1].x).abs()
+                    let dy = p.y-current.p.y
+                    extra += (dx*dx+dy*dy).sqrt()-dx
+                    vertex.u += (side*extra/6.0).to_f32()
+                }
                 vertex.coverage = coverage
                 let before = prev[k]
                 if row_index > 0 && i > 0 {

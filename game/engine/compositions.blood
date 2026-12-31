@@ -177,6 +177,10 @@ priv fn scenic_span(mut v: Vec<f32>, f: ScenicFrame) {
     let rings = lm_lod(f.near,20,10)
     let sides = lm_lod(f.near,12,6)
     let group = sides/6
+    // Alternate isolated spans with a longer throat cut into a bank.
+    // Stretch along the route only, keeping the cross section, socket
+    // count and clearance of the short span. Both cuts use the same arch.
+    let throat = smooth(0.42,0.93,(f.phase*2.31).sin())
     let empty = ScenicRib { p:f.left,normal:pt(0.0,1.0,0.0),pigment:base }
     let lower: [ScenicRib;12] = [empty;12]
     let upper: [ScenicRib;12] = [empty;12]
@@ -209,6 +213,7 @@ priv fn scenic_span(mut v: Vec<f32>, f: ScenicFrame) {
             last = spine
         }
         let foot = 1.0-lift
+        let sweep = 1.0+throat*(if wood { 0.62 } else { 1.32 })*(0.78+0.22*lift)
         for j in 0..sides {
             let b = j.to_f64()*TAU/sides.to_f64()
             let angle = b+(if wood { 0.21*phase.sin() } else if reef { 0.19*phase.cos() } else { 0.0 })
@@ -239,8 +244,11 @@ priv fn scenic_span(mut v: Vec<f32>, f: ScenicFrame) {
                 }
             }
             let offset = plus(times(out,x*height),times(depth,z*breadth))
+            offset = plus(offset,times(f.along,(sweep-1.0)*(offset.x*f.along.x+offset.z*f.along.z)))
             let p = plus(spine,times(offset,f.scale))
-            let ray = unit3(plus(times(out,x/height),times(depth,z/breadth)))
+            let normal = plus(times(out,x/height),times(depth,z/breadth))
+            let stretch = (1.0/sweep-1.0)*(normal.x*f.along.x+normal.z*f.along.z)
+            let ray = unit3(plus(normal,times(f.along,stretch)))
             let light = 0.86+0.11*furrow+0.14*ray.y+0.056*phase.cos()
             let coat = smooth(0.12,0.69,ray.y+0.31*(phase+2.0*b).sin())
             if ice {
@@ -337,15 +345,20 @@ priv fn scenic_bower(mut v: Vec<f32>, f: ScenicFrame, p: Point, side: f64) {
     let phase = f.phase+side*2.88
     let root = lm_shift(p,0.0,-1.88,0.0)
     let r = f.scale*(if birch { 0.51 } else if maple { 1.01 } else { 1.24 })
-    let knee = scenic_at(f,p,side*0.58,2.86,0.74*phase.sin())
+    // The older tree leans into the light over the aisle. Turn its
+    // opposite number outward so the pair frames a window in the canopy.
+    let age = smooth(0.20,0.93,(f.phase*1.71+side).cos())
+    r *= 1.0+0.29*age
+    let knee = scenic_at(f,p,side*(0.58-0.97*age),2.86,0.74*phase.sin())
     let crown = std.f64.max(f.roof+phase.cos(),p.y+9.0)
     let fork = scenic_at(f,knee,-side*1.93,(crown-knee.y)*0.46,1.26*phase.cos())
     let sides = lm_lod(f.near,10,6)
     let stem: [f64;20] = [0.0;20]
     wood_knot(mut stem,0,root,1.91*r)
-    wood_knot(mut stem,1,p,1.36*r)
+    wood_knot(mut stem,1,p,(1.36+0.29*age)*r)
     wood_knot(mut stem,2,knee,1.08*r)
-    wood_knot(mut stem,3,lerp3(knee,fork,0.44),0.94*r)
+    let bow = if birch { 0.0 } else { age }
+    wood_knot(mut stem,3,scenic_at(f,lerp3(knee,fork,0.44),0.48*side*bow,0.0,0.62*bow),0.94*r)
     wood_knot(mut stem,4,fork,0.81*r)
     wood_skin(mut v,stem,sides,bark,0.098,phase,if birch { WOOD_PAPER } else { WOOD_BARK })
     let fans: u64 = if birch { 3 } else { 4 }
@@ -525,12 +538,85 @@ priv fn scenic_center(mut v: Vec<f32>, f: ScenicFrame, patch: TerrainPatch, z: f
     }
 }
 
+// Six faces follow the battered edges of a hand-cut block. Bury each
+// open base in its support and pitch the cap along an old fracture.
+priv fn scenic_remnant(mut v: Vec<f32>, p: Point, q: Point, width: f64, depth: f64,
+                       a: f64, low: u32, high: u32, close_base: bool) {
+    let rim: [Point;6] = [p;6]
+    let base: [Point;6] = [p;6]
+    let cx = a.cos()
+    let cz = a.sin()
+    let corners: [f64;12] = [0.96,0.65,0.94,-0.83,0.44,-1.0,-0.86,-0.89,-1.0,0.61,-0.53,1.0]
+    for i in 0..6 {
+        let x = width*corners[i*2]
+        let z = depth*corners[i*2+1]
+        let dx = x*cx-z*cz
+        let dz = z*cx+x*cz
+        let chip = (a+2.4*i.to_f64()).sin()
+        let taper = 0.81+0.12*chip
+        base[i] = lm_shift(p,dx,0.0,dz)
+        rim[i] = lm_shift(q,dx*taper,width*(0.14*chip-0.18*corners[i*2]),dz*taper)
+    }
+    for i in 0..6 {
+        let j = (i+1)%6
+        lm_bed(mut v,base[i],base[j],rim[j],rim[i],low,tint(high,0.76+0.17*corners[2*i]))
+        tri(mut v,rim[i],rim[j],q,high)
+        if close_base { tri(mut v,base[j],base[i],p,low) }
+    }
+}
+
+// On selected approaches trade two existing clumps for one connected
+// vignette. Two buried posts and a spar cost 46 triangles at either cut.
+// The banks have independent footings even where the river turns.
+priv fn scenic_trace(mut v: Vec<f32>, patch: TerrainPatch, z: f64, id: i32,
+                     side: f64, phase: f64, arriving: bool) {
+    let begin = v.len()
+    let beach = id==9 || id==12 || id==13
+    let wet = beach || id==5 || id==11
+    let warm = id==6 || id==14 || id==15
+    let cold = id==7 || id==16
+    let ruin = warm || cold || id==3
+    let cane = id==8
+    let x = side*(10.61+0.81*phase.sin())
+    let a = ground_pin(patch,ground_span(patch,z-4.1),x)
+    let b = ground_pin(patch,ground_span(patch,z-1.42),x+side*0.68*phase.cos())
+    let angle = phase*0.31
+    let weather = (phase*1.71).sin()
+    let stain = if wet { 0x384943 } else if cane { 0x505432 } else if id==10 { 0x504661 } else { 0x583625 }
+    let patina = if warm { 0x945139 } else if cold { 0x667488 } else if ruin { 0x66615b } else { stain }
+    let lichen = if id==4 { 0xce7426 } else if id==10 { 0xa489bf } else if id==2 { 0xd1c4a0 }
+                 else if id==13 { 0x90bca4 } else if wet { 0xaa9673 } else { 0x97a256 }
+    let rim = if id==16 { 0xfcd4ee } else if cold { 0xe7f5ff } else if warm { 0xe3aa64 }
+              else if ruin { 0xb5b39a } else { lichen }
+    let height = if ruin { 3.74 } else if wet { 2.67 } else if cane { 3.25 } else { 2.28 }
+    let r = if ruin { 0.83 } else if wet { 0.31 } else if cane { 0.19 } else { 0.58 }
+    let lean = if beach { 0.81 } else if warm { 0.26 } else { 0.43 }
+    let crown = lm_shift(a,side*lean,height+0.32*weather,0.17)
+    let stump = lm_shift(b,-side*lean*0.49,height*(if arriving { 0.48 } else { 0.82 }),0.13*weather)
+    scenic_remnant(mut v,lm_shift(a,0.0,-1.24,0.0),crown,r,1.07*r,angle,patina,rim,false)
+    scenic_remnant(mut v,lm_shift(b,0.0,-1.24,0.0),stump,r*0.81,r*1.12,angle+0.57,patina,rim,false)
+    if ruin && id!=16 {
+        // Close the projecting cornice below the supporting rim.
+        let top = lm_shift(crown,0.12,0.61,0.09)
+        scenic_remnant(mut v,lm_shift(crown,0.0,-0.34,0.0),top,0.97,1.04,angle+0.12,patina,rim,true)
+    } else {
+        // A fallen limb in old growth, a remnant of a weir in wetlands,
+        // or a broken rail between salt-bleached piles on the coast.
+        let start = lerp3(a,crown,if wet || cane { 0.74 } else { 0.42 })
+        let end = lerp3(b,stump,0.83)
+        limb(mut v,start,end,r*0.68,r*0.44,5,tint(patina,1.31))
+    }
+    lm_stone(mut v,begin)
+}
+
 // The low lead-in and the receding bank share colour and footing with
 // the main group. Leave the opposite sightline clear on both approaches.
 priv fn scenic_margin(mut v: Vec<f32>, patch: TerrainPatch, z: f64, id: i32,
-                      side: f64, phase: f64, near: bool) {
+                      side: f64, phase: f64, near: bool, relic: bool, arriving: bool) {
     let count = lm_lod(near,4,2)
-    for i in 0..count {
+    if relic { scenic_trace(mut v,patch,z,id,side,phase,arriving) }
+    let first: u64 = if relic { 2 } else { 0 }
+    for i in first..count {
         let a = phase+2.41*i.to_f64()
         let depth = z-5.0+3.27*i.to_f64()
         let row = ground_span(patch,depth)
@@ -557,21 +643,26 @@ priv fn compose_section(mut v: Vec<f32>, m: TrailMap, n: i32, detail: i32, patch
     let z = n.to_f64()*16.0+8.0
     let id = map_biome(m,z)
     // Give the canopy the same alpha-tested atlas as the surrounding trees.
-    let canopy = n==anchor && (id==2 || id==4 || id==5 || id==11)
-    let log = n==anchor && id==0 && bark
-    if canopy!=bark && !log { return }
+    let canopy = n==anchor && (id==0 || id==2 || id==4 || id==5 || id==8 || id==10 || id==11)
+    if canopy!=bark { return }
     let key = decor(native_habitat_seed(m.seed,anchor,id)^0x9b6789ef)
     let near = detail>0
     if n==anchor {
         let f = scenic_frame(patch,z,id,key,near)
         let broken = z>SECTION && key%3==0
-        if log {
-            if !broken { scenic_span(mut v,f) }
-        } else { scenic_center(mut v,f,patch,z,broken) }
+        // The span and bowers finalize their own UVs. Keep the remaining
+        // bark, cane and old shelf-tree trunks in the same timber batch.
+        if id==0 && !broken { scenic_span(mut v,f) }
+        let start = v.len()
+        scenic_center(mut v,f,patch,z,broken)
+        if id==0 || id==8 || id==10 { wood_tex(mut v,start) }
     } else if (n-anchor).to_f64().abs()==1.0 && !map_reserved(m,z) && !nurse_reserved(m,z) {
         let side = if id==9 || id==12 { -1.0 } else if key%2==0 { 1.0 } else { -1.0 }
         let turn = if n<anchor || id==9 || id==12 { side } else { -side }
-        scenic_margin(mut v,patch,z,id,turn,(key%191).to_f64(),near)
+        let arriving = n<anchor
+        let relic = key%5==1 && (arriving || key%7==0)
+        let phase = (key%191).to_f64()+(if arriving { 0.0 } else { 2.71 })
+        scenic_margin(mut v,patch,z,id,turn,phase,near,relic,arriving)
     }
 }
 

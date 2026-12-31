@@ -239,6 +239,19 @@ priv fn sound_word(bytes: [u8], p: u64) -> u64 {
         bytes[p + 2].to_u64() * 65536 + bytes[p + 3].to_u64() * 16777216
 }
 
+// Splice the last 16 ms into the first 16 ms once at load time. The
+// last interpolation endpoint equals the first sample after the wrap.
+priv fn sound_loop(mut roll: [i16]) -> f64 {
+    if roll.len()<770 { return 0.0 }
+    let end = roll.len()-1
+    for i in 0..=384 {
+        let j = end-384+i
+        let t = smooth(0.0,384.0,i.to_f64())
+        roll[j] = mix(roll[j].to_f64(),roll[i].to_f64(),t).to_i16()
+    }
+    384.0
+}
+
 priv fn sound_bank(mut s: SoundStage) needs { SoundAssets } {
     let cuts: Vec<Vec<i16>> = Vec.with_capacity(52)
     s.pending_cuts.clear()
@@ -269,6 +282,8 @@ priv fn sound_bank(mut s: SoundStage) needs { SoundAssets } {
     }
     s.field.cuts = move cuts
     sound_open_cut(mut s, 0)
+    s.field.loop_start = sound_loop(mut s.field.cuts[0])
+    s.field.roll_pos = 0.0
 }
 
 // The browser already has the entire packed bank in memory. Load the
@@ -365,6 +380,10 @@ priv struct SoundField {
     wet: f64 = 0.0
     phase: f64 = 0.0
     roll_pos: f64
+    loop_start: f64 = 0.0
+    lane: f64 = 0.0
+    slip: f64 = 0.0
+    air_pan: f64 = 0.0
     body: f64
     grain: f64
     wind: f64
@@ -419,7 +438,7 @@ priv fn sound_contact(mut field: SoundField, id: i32, event: i32, speed: f64) {
     let e = (event - 1).to_u64()
     let take = field.alternate[e]
     field.alternate[e] = 1 - take
-    let pan = pick(mut field.seed, -0.16, 0.16)
+    let pan = field.lane + pick(mut field.seed, -0.08, 0.08)
     let pitch = h.rate * pick(mut field.seed, 0.97, 1.03)
     let tail: f64 = 1.0
     if event == 1 {
@@ -735,6 +754,10 @@ priv fn sound_environment(seam: [f64; 3]) -> HabitatMix {
     l.wind = mix(l.wind, r.wind, t)
     l.birds = mix(l.birds, sound_canopy(b, r.birds), t)
     l.timbre = mix(l.timbre, r.timbre, t)
+    l.rate = mix(l.rate, r.rate, t)
+    l.clarity = mix(l.clarity, r.clarity, t)
+    l.weight = mix(l.weight, r.weight, t)
+    l.detail = mix(l.detail, r.detail, t)
     l
 }
 
@@ -816,31 +839,56 @@ priv fn sound_keys(t: f64, night: f64) -> f64 {
     value * (1.0 - 0.27 * night)
 }
 
-priv fn sound_wind(mut f: SoundField, mut stereo: [f64], id: i32, menu: bool, keys: f64,
+// Amplitude of the swell, ocean bearing and submersion. The open sea
+// faces right in both coastal courses. Wetlands surround the listener.
+priv fn sound_water(id: i32) -> [f64;3] {
+    match id {
+        5 => [0.26,0.0,0.0],
+        9 => [0.83,0.36,0.0],
+        11 => [0.54,0.0,0.0],
+        12 => [1.0,0.42,0.0],
+        13 => [0.71,0.0,1.0],
+        _ => [0.0,0.0,0.0],
+    }
+}
+
+priv fn sound_wind(mut f: SoundField, mut stereo: [f64], menu: bool, keys: f64,
                    speed: f64, night: f64, rain_level: f64, h: HabitatMix) {
     let roll = f.cuts[0]
     let creak = smooth(0.0, 0.28, f.creak)
     let contact = if menu || f.still || f.airborne { 0.0 } else { 1.0 - 0.23 * creak }
     let rush = f.descent * (0.55 + 0.45 * f.descent)
-    f.phase = (f.phase + 0.025 * (7.0 + 9.0 * speed)) % TAU
-    let flutter = 0.91 + 0.06 * std.f64.sin(f.phase) + 0.03 * std.f64.sin(f.time * 1.17)
-    let breeze = std.f64.sin(f.time * 0.61) + 0.55 * std.f64.sin(f.time * 1.43)
-    let tide = if id == 5 || id == 9 || id == 11 || id == 12 || id == 13 {
-        0.024 * (1.0 + std.f64.sin(f.time * 0.78))
-    } else { 0.0 }
+    // Resolve every continuous acoustic parameter against the same seam
+    // as the terrain. No extra sample readers, delay taps or active voices.
+    let a0 = sound_water(f.seam[0].to_i32())
+    let a1 = sound_water(f.seam[1].to_i32())
+    let water = mix(a0[0],a1[0],f.seam[2])
+    let coast = mix(a0[1],a1[1],f.seam[2])
+    let submerged = mix(a0[2],a1[2],f.seam[2])
+    let slow = std.f64.sin(f.time * 0.61)
+    let breeze = slow + 0.55 * std.f64.sin(f.time * 1.43)
+    let tide = water * 0.024 * (1.0 + std.f64.sin(f.time * 0.78 + 0.33 * slow))
+    let bearing = (coast + 0.12 * breeze - 0.38 * f.lane) * (1.0 - 0.8 * f.hollow)
+    f.air_pan += 0.084 * (bearing - f.air_pan)
+    // Coarser ground has stronger irregular pulses. Turning scrubs the
+    // higher grit band while the heavier rolling body remains centred.
+    f.phase = (f.phase + 0.025 * (7.0 + 9.0 * speed) * h.timbre) % TAU
+    let flutter = 0.93 + 0.085 * h.weight * std.f64.sin(f.phase) + 0.03 * slow
+    let grit = 0.90 + h.detail * (0.17 * std.f64.sin(2.0 * f.phase + breeze) + 0.45 * f.slip)
     let level = if menu { 0.50 } else { 1.0 }
     let body = 0.29 * h.roll * contact * (0.39 + 0.36 * speed) * flutter
-    let grain = 0.29 * h.grain * contact * (0.048 + speed * 0.09) * (1.0 - 0.32 * rain_level) * flutter
+    let grain = 0.29 * h.grain * grit * contact * (0.048 + speed * 0.09) * (1.0 - 0.32 * rain_level) * flutter
     let outside = 0.034 + speed * 0.062 + tide + if f.airborne { 0.035 } else { 0.0 }
     let air = level * (outside * (1.0 - 0.22 * creak) * h.wind + 0.25 * rush)
-    let wet = if id == 13 { 0.0 } else { level * rain_level * (1.0 - f.hollow * 0.8) * 0.0912 }
+    let wet = (1.0 - submerged) * level * rain_level * (1.0 - f.hollow * 0.8) * 0.0912
     let bright = bound((125.0 + speed * 165.0) * h.wood * (1.0 - 0.14 * rain_level) * TAU / 24000.0, 0.01, 0.72)
-    let high = bound(h.grain_hz * TAU / 24000.0, 0.01, 0.72)
+    let high = bound(h.grain_hz * (0.82 + 0.47 * speed * h.clarity) * TAU / 24000.0, 0.01, 0.72)
     let air_hz = mix(290.0 + speed * 200.0 + 19.0 * breeze, 245.0 + rush * 530.0, f.hollow)
     let wind = bound(air_hz * h.air * TAU / 24000.0, 0.01, 0.72)
     let patter = (1440.0 + 500.0 * rain_level - 1050.0 * f.hollow) * TAU / 24000.0
     let rain_slew = if f.hollow > 0.0 { 0.00055 } else { 0.00013 }
-    let step = 0.77 + speed * 0.64
+    let step = (0.77 + speed * 0.64) * (0.57 + 0.50 * h.rate)
+    let loop_end = if roll.len()>2 { (roll.len()-1).to_f64() } else { 0.0 }
     for i in 0..SOUND_FRAMES {
         let a = random(mut f.seed) * 2.0 - 1.0
         let b = random(mut f.seed) * 2.0 - 1.0
@@ -850,7 +898,7 @@ priv fn sound_wind(mut f: SoundField, mut stereo: [f64], id: i32, menu: bool, ke
             let at = f.roll_pos.to_u64()
             source = mix(roll[at].to_f64(), roll[at + 1].to_f64(), f.roll_pos - at.to_f64()) / 32768.0
             f.roll_pos += step
-            if f.roll_pos >= (roll.len() - 1).to_f64() { f.roll_pos -= (roll.len() - 1).to_f64() }
+            if f.roll_pos >= loop_end { f.roll_pos -= loop_end - f.loop_start }
         }
         f.body += bright * (source - f.body)
         f.grain += high * (a - f.grain)
@@ -861,12 +909,13 @@ priv fn sound_wind(mut f: SoundField, mut stereo: [f64], id: i32, menu: bool, ke
         f.air_gain += 0.00042 * (air - f.air_gain)
         f.rain_gain += rain_slew * (wet - f.rain_gain)
         f.fallback_gain += 0.00026 * (keys - f.fallback_gain)
-        let bed = f.body * f.body_gain + f.grain * f.grain_gain +
-            f.wind * f.air_gain + f.rain * f.rain_gain
+        let gust = f.wind * f.air_gain
+        let surface = f.grain * f.grain_gain
+        let bed = f.body * f.body_gain + surface + gust + f.rain * f.rain_gain
         if f.fallback_gain > 0.0001 {
             bed += f.fallback_gain * sound_keys(f.time + i.to_f64() / 24000.0, night)
         }
-        let scatter = (b - c) * f.rain_gain * 0.085 + a * f.air_gain * 0.022
+        let scatter = (b - c) * f.rain_gain * 0.085 - gust * f.air_pan - surface * f.lane
         stereo[i * 2] += bed + scatter
         stereo[i * 2 + 1] += bed - scatter
     }
@@ -943,6 +992,8 @@ pub fn sound_scene(mut s: SoundStage, r: Ride, freecam: bool, results: bool) {
     let still = freecam || s.results || r.kind == HOME_RIDE || r.kind == SCOUT_RIDE
     let falling = r.falling && !still
     s.field.still = still
+    s.field.lane = if still || falling { 0.0 } else { bound(r.rider[X] * 0.043,-0.23,0.23) }
+    s.field.slip = if still || falling { 0.0 } else { smooth(0.75,7.2,r.rider[VX].abs()) }
     s.field.airborne = !still && (falling || airborne(r.rider))
     s.field.hollow = if falling { smooth(0.20, 4.7, r.shaft[7] - r.shaft[1]) } else { 0.0 }
     s.field.descent = if falling { bound(r.shaft[17] / 2.1, 0.0, 1.0) * s.field.hollow } else { 0.0 }
@@ -986,7 +1037,7 @@ priv fn sound_block(mut s: SoundStage, mut bytes: [u8], menu: bool, id: i32,
         }
     }
     let keys = if music || s.score.awaiting_bank { 0.0 } else { s.score.level }
-    sound_wind(mut s.field, mut samples, id, menu, keys, rapid, night, rainfall, h)
+    sound_wind(mut s.field, mut samples, menu, keys, rapid, night, rainfall, h)
     for i in 0..1200 {
         s.master = std.f64.min(0.7, s.master + 0.0008)
         let n = sound_pcm(samples[i] * s.master)

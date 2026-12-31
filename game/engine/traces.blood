@@ -17,6 +17,7 @@ priv struct TraceRow {
     z: f64
     link: bool
     points: [Point;5]
+    wake: f64 = 0.0
     ink: u32
     rim: u32
     opacity: f64
@@ -108,14 +109,19 @@ priv fn trace_stamp(mut t: SurfaceTraces, r: Ride, z: f64, x: f64) {
     let id = line.id.to_u64()
     let soft = id == 5 || id == 6 || id == 7 || id == 11 || id >= 14
     let grain = 1.0+0.088*(z*3.1).sin()+0.052*(z*11.64).sin()
-    let width = (if soft { 0.25 } else { 0.226 })*grain
+    // A puddle lifts a bow wave, whereas the submerged marble pushes a
+    // softer plume of silt. Cache its widest reach on the actual tread.
+    let wake = if id==13 { 0.52 } else { smooth(0.15,0.93,t.spray) }
+    let pressure = bound(r.rider[SPEED]/TOP_SPEED,0.0,1.0)
+    let width = (if soft { 0.25 } else { 0.226 })*grain+wake*(0.39+0.29*pressure)
     let center = trace_foot(line,x)
     let left = trace_foot(line,x-width)
     let right = trace_foot(line,x+width)
     let ink = blend_rgb(TRACE_INK[id],0x384c54,0.31*t.damp)
-    let rim = tint(GROUND_TONES[5*id],1.26)
+    let crest = if id==13 { 0x9fe5dc } else { 0xc3e6ee }
+    let rim = blend_rgb(tint(GROUND_TONES[5*id],1.26),crest,wake)
     let press = if soft { 0.43 } else if id == 2 || id == 4 { 0.23 } else { 0.17 }
-    t.marks[t.head] = TraceRow { z, link: t.linked, ink, rim,
+    t.marks[t.head] = TraceRow { z, link: t.linked, ink, rim, wake,
         points: [left,lerp3(center,left,0.76),center,lerp3(center,right,0.76),right],
         opacity: (press+0.10*t.damp)*grain }
     t.head = (t.head+1)%16
@@ -204,7 +210,7 @@ priv fn traces_tick(mut t: SurfaceTraces, r: Ride, u: Menu, dt: f64) {
 }
 
 priv fn trace_edge(mut v: Vec<f32>, a: TraceRow, j: u64, fade: f64) {
-    let alpha = if j == 0 || j == 4 { 0.0 } else if j == 2 { 1.0 } else { 0.35 }
+    let alpha = if j == 0 || j == 4 { 0.0 } else if j == 2 { 1.0-0.64*a.wake } else { 0.35+0.59*a.wake }
     air_v(mut v,a.points[j],if j == 2 { a.ink } else { a.rim },alpha*a.opacity*fade)
 }
 
@@ -240,6 +246,19 @@ priv fn trace_scatter(mut v: Vec<f32>, bit: TraceBit, clock: f64, eye: Point, le
     }
 }
 
+// Advance each cached row only once. The existing four strips carry
+// the two feathered crests, so there is no separate water draw.
+priv fn trace_spread(row: TraceRow, distance: f64) -> TraceRow {
+    if row.wake<=0.0 { return row }
+    let out = row
+    let width = mix(0.34,1.0,smooth(-0.45,3.8,distance))
+    for j in 0..5 {
+        if j!=2 { out.points[j] = lerp3(row.points[2],row.points[j],width) }
+    }
+    out.opacity = (row.opacity+0.17*row.wake)*(1.0-smooth(1.1,6.6,distance))
+    out
+}
+
 priv fn trace_segment(mut v: Vec<f32>, a: TraceRow, b: TraceRow, z: f64) {
     if !b.link || z-b.z > 12.0 { return }
     let lo = 1.0-smooth(8.76,12.0,z-a.z)
@@ -256,9 +275,15 @@ priv fn trace_segment(mut v: Vec<f32>, a: TraceRow, b: TraceRow, z: f64) {
 
 priv fn trace_mesh(mut t: SurfaceTraces, z: f64, clock: f64, view: [f64]) {
     t.vertices.clear()
-    for i in 1..t.count {
-        let a = (t.head+31-t.count+i)%16
-        trace_segment(mut t.vertices,t.marks[a],t.marks[(a+1)%16],z)
+    if t.count>1 {
+        let start = (t.head+16-t.count)%16
+        let prev = trace_spread(t.marks[start],z-t.marks[start].z)
+        for i in 1..t.count {
+            let at = (start+i)%16
+            let current = trace_spread(t.marks[at],z-t.marks[at].z)
+            trace_segment(mut t.vertices,prev,current,z)
+            prev = current
+        }
     }
     // Keep chips near the wheel in chase view, clear of the low camera.
     let eye = cam_point(view,0)

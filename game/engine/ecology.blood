@@ -19,12 +19,69 @@ priv struct EcoCell {
     density: f64
     focus: f64
     clear: f64
+    west: f64 = 0.5
+    east: f64 = 0.5
 }
 
 priv fn eco_cell(m: TrailMap, n: i32, id: i32) -> EcoCell {
     let focus = composition_focus(m,n)
     let clear = if focus<0.5 { 6.4 } else { 6.0+10.0*focus }
-    EcoCell { density: ecology_density(m,n,id), focus, clear }
+    let density = ecology_density(m,n,id)
+    // A hollow can extend across several jobs. Bow one bank away from
+    // the trail while the other closes in, then open both at a landmark.
+    // Sample the continuous route rather than the order cells arrived.
+    let along = (16.0*n.to_f64()+8.0)/(2.65*ECO_CADENCE[id.to_u64()])
+    let drift = road_noise(0.0,along,m.seed^0x5972634b)-0.5
+    let light = 0.72-0.54*density+0.38*focus
+    let z = n.to_f64()*16.0+8.0
+    let bow = 0.24*(1.0-focus)
+    EcoCell { density,focus,clear,
+        west:smooth(-0.09,1.09,light+drift-bow*valley_profile(m.seed,z,-1.0)),
+        east:smooth(-0.09,1.09,light-drift-bow*valley_profile(m.seed,z,1.0)) }
+}
+
+// Width of a bay in each habitat. The dry banks follow a wash and the
+// samphire a much wider salt margin. The first three tidal roots retain
+// their surveyed shoreline. A shift cannot promote a distant tree into
+// the close mesh budget or turn a reserved shoulder into a thicket.
+priv const ECO_BAY: [f64;17] = [
+    5.2,3.8,5.9,6.6,5.4,2.4,2.9,6.3,4.2,
+    5.3,3.7,2.8,5.7,3.6,5.8,3.3,7.8
+]
+
+priv fn eco_bay(mut g: EcoGrove, id: i32, patch: TerrainPatch, cell: EcoCell) {
+    let tidal = id==5 || id==11
+    let dry = id==6 || id==14 || id==15
+    for k in 0..g.used {
+        let q = g.roots[k]
+        if tidal && q.slot<3 { continue }
+        let r = q.x.abs()
+        if r>=18.0 && id!=16 { continue }
+        let bay = if q.x<0.0 { cell.west } else { cell.east }
+        let upper = if id==16 { 36.0 } else { 19.14 }
+        let toe = if id==16 { 20.0 } else if id==0 { 5.86+3.58*q.scale }
+            else if dry { 6.9 } else { 7.4 }
+        let front = std.f64.max(toe,cell.clear+q.width)+bay*ECO_BAY[id.to_u64()]
+        // Crowd the nearer ranks along the same scalloped edge. Keep
+        // individual spacing and the original socket if the move fails.
+        let x = sign(q.x)*mix(r,std.f64.min(upper,front),if dry || id==16 { 0.76 } else { 0.42 })
+        let room = true
+        for i in 0..g.used {
+            if i==k { continue }
+            let other = g.roots[i]
+            let gap = 0.96*(q.width+other.width)
+            let dx = x-other.x
+            let dz = q.z-other.z
+            if dx*dx+dz*dz<gap*gap { room = false; break }
+        }
+        if !room { continue }
+        if !tidal && x>0.0 && ground_flow(id)>0.0 {
+            let row = ground_span(patch,q.z)
+            if habitat_water(patch,row,id,x,ground_pin(patch,row,x)) { continue }
+        }
+        q.x = x
+        g.roots[k] = q
+    }
 }
 
 @derive(Copy)
@@ -141,6 +198,7 @@ priv fn eco_grove(m: TrailMap, z0: f64, id: i32, key: u32, patch: TerrainPatch, 
         g.roots[g.used] = EcoRoot { x,z,width:w,scale,seed:s,slot:k }
         g.used += 1
     }
+    eco_bay(mut g,id,patch,cell)
     g
 }
 
@@ -167,7 +225,12 @@ priv fn bank_grove(mut g: EcoGrove, m: TrailMap, n: i32, id: i32, key: u32,
         let side: f64 = if bank==0 { -1.0 } else { 1.0 }
         let family = habitat_spread(key^salt(bank.to_u32()+1,0x235fd447))
         let phase = (z0+8.0)*0.061+side*2.35+(m.seed%233).to_f64()*0.13
-        let strength = bound(0.52*cell.density+0.24+0.24*phase.sin(),0.0,1.0)
+        let wave = phase.sin()
+        let strength = bound(0.52*cell.density+0.24+0.24*wave,0.0,1.0)
+        let bay = if bank==0 { cell.west } else { cell.east }
+        // Shoals, bamboo runners and mushroom rings grow in tighter
+        // pockets. Alternate the crest of each pocket between ranks.
+        let pull = if id==8 || id==10 || id==13 { 0.49 } else if tall { 0.31 } else { 0.22 }
         for i in 0..count {
             let seed = habitat_spread(family^salt(i.to_u32()+1,0x18ad74bb))
             // Interleave the verge, middle storey and more distant ranks.
@@ -190,6 +253,12 @@ priv fn bank_grove(mut g: EcoGrove, m: TrailMap, n: i32, id: i32, key: u32,
             for attempt in 0..4 {
                 let x = side*pick(mut seed,inner,hi)
                 let offset = (i.to_f64()*0.618+random(mut seed)*0.26+attempt.to_f64()*0.37)%1.0
+                if attempt==0 {
+                    let crest = if lane%2==0 { 0.5+0.39*wave } else { 0.5-0.39*wave }
+                    offset = mix(offset,crest,pull)
+                    let edge = if lane<2 { bay } else { 0.5+0.35*wave }
+                    x = mix(x,side*mix(inner,hi,edge),pull)
+                }
                 let z = z0+1.12+13.76*offset
                 if !eco_room(g,x,z,width) { continue }
                 let row = ground_span(patch,z)

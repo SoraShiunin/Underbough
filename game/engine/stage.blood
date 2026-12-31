@@ -364,6 +364,25 @@ priv fn stage_lower(mut s: Stage, r: Ride) -> bool needs { GLDevice, ImageHost }
     true
 }
 
+// Sky fill and ground bounce share the two existing lights. Set their
+// colour once per frame, blending exactly where the two terrain tiles blend.
+// Neutral is 192 per channel. A sheltered grove gets less skylight, while
+// pale scree and snow send more blue back into the shadow side of objects.
+priv const TRAIL_FILL: [u32;17] = [
+    0xa8a3ab,0x9eb7a7,0xbec5b1,0xb8c1d5,0xc0a49a,0x9eb7b9,
+    0xe7b49b,0xc3d2e6,0xa0bca7,0xb3c3cf,0xb5a6de,0xa2b9ae,
+    0xa5b7cd,0x74c0d8,0xe2c4a4,0xdcaeaa,0xc6c9da
+]
+
+priv fn stage_fill(field: [f64], sky: SkyLight) -> Point {
+    let c = blend_rgb(TRAIL_FILL[field[0].to_u64()],TRAIL_FILL[field[1].to_u64()],field[2])
+    let sun = 1.0-sky.night
+    let gain = (0.32+0.68*sun)*(1.0-0.51*sky.wet)/192.0
+    return pt(1.0+(((c>>16)&255).to_f64()-192.0)*gain-0.09*sky.night,
+              1.0+(((c>>8)&255).to_f64()-192.0)*gain,
+              1.0+((c&255).to_f64()-192.0)*gain+0.065*sky.night)
+}
+
 priv fn stage_sky(field: [f64], r: Ride, elapsed: f64, solar: f64) -> SkyLight {
     let a = native_sky_clock(field[0].to_i32(),r.seed,elapsed,r.clock[0],r.map.trial,solar)
     if field[0] == field[1] { return a }
@@ -427,7 +446,7 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
     device_depth(s.cache,eye,sky,s.bark,s.garden,ball,cast)
     let v = s.view
     gl_frame(w.width,w.height,eye.x,eye.y,eye.z,v[3],v[4],v[5],v[9],v[10],
-        fog,sky.sky,sky.horizon,sky.sun.x,sky.sun.y,sky.sun.z,sky.light)
+        fog,sky.sky,sky.horizon,sky.sun.x,sky.sun.y,sky.sun.z,sky.light,stage_fill(field,sky))
     let crests: [f32;96] = [0.0;96]
     crest_view(mut s.crest,mut crests,s.cache,route,eye,s.view,unrestricted)
     if DEVICE_GROVE { stream_canopy(s.cache,s.bark,s.view,crests) }

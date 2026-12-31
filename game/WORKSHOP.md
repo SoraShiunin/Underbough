@@ -53,6 +53,13 @@ Use `lm_timber` in `landmarks.blood` to choose between the tree atlas and the st
 
 In the browser, keep the opaque prefix from `nursery_partition` identical for sun depth and colour. Test stem and crown bounds separately in camera space. Keep the masked leaves in their original blend order. Use the current receiver planes only for the near shadow pass so that turning never reveals missing shadows in a cached distant tile.
 
+### Biome art direction
+
+- Edit `VALLEY_CURVES` in `engine/roadmap.blood` as four pairs of seven height keys, 30 m apart. Keep both ends at zero. Each section picks a profile and facing from its seed. Keep changes outside the playable banks. `eco_cell` in `engine/ecology.blood` samples the same curves for plant groupings. Tune `ECO_BAY` for opening width and `ECO_CADENCE` for spacing.
+- Use `scenic_trace` and `scenic_margin` in `engine/compositions.blood` to replace approach clusters with abandoned structures, timbers or stonework. Keep the same seed and contact points across detail cuts. Edit roots and culms in `engine/trees.blood` and geological deposits in `engine/geology.blood`.
+- Tune `TRAIL_FILL` in `engine/stage.blood` and the light field in `web/device_material.blood` for shade. Use `engine/ground.blood` for bank texture coordinates and snow, `engine/surface_pixels.blood` for cedar and `engine/relief.blood` for surface coatings. Coating 0.5 selects clear ice beneath frost.
+- `engine/traces.blood` recycles the tread strips for silt and wakes. Edit airborne motion in `engine/atmosphere.blood`, the chase rig in `engine/camera.blood` and rolling, turning and directional ambience in `engine/soundstage.blood`. Keep sound loops bounded and preserve the fallback for builds without recordings.
+
 ### Browser frame budget
 
 Use `?fps=1` for the optional ride meter. It displays the rate of submitted frames, longest animation interval over the last sample and current 3D resolution as a percentage per axis. The meter does not observe physical display presentation. A 60 Hz frame has 16.67 ms available.
