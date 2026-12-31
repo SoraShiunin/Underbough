@@ -1,0 +1,184 @@
+/// Conservative visibility through a continuous strip of the ground mesh.
+/// Coordinates are horizontal and vertical slopes relative to the eye,
+/// independent of pitch, screen resolution and the shadow projection.
+namespace underbough
+
+priv struct CrestCache {
+    priv data: [f64;1408] = [0.0;1408]
+}
+
+// Keep eight shared edge rows. Reproduce ground_ring through the 47 m
+// shoulder, including bends, fork widening, channel width and displaced Z.
+// The remaining apron runs outwards and cannot be used to raise a crest.
+priv fn crest_row(mut data: [f64], m: TrailMap, n: i32, stamp: i32, revision: i32) -> bool {
+    let z = n.to_f64()*16.0
+    let base = (n&7).to_u64()*176
+    if data[base+9]!=0.0 && data[base]==z && data[base+1]==m.seed.to_f64() &&
+        data[base+2]==m.depth.to_f64() && data[base+3]==m.offset && data[base+4]==m.limit &&
+        data[base+5]==stamp.to_f64() && data[base+6]==revision.to_f64() &&
+        data[base+7]==m.edition.to_f64() && data[base+8]==(if m.trial { 1.0 } else { 0.0 }) {
+        return data[base+9]>0.0
+    }
+    data[base]=z
+    data[base+1]=m.seed.to_f64()
+    data[base+2]=m.depth.to_f64()
+    data[base+3]=m.offset
+    data[base+4]=m.limit
+    data[base+5]=stamp.to_f64()
+    data[base+6]=revision.to_f64()
+    data[base+7]=m.edition.to_f64()
+    data[base+8]=if m.trial { 1.0 } else { 0.0 }
+    data[base+9]=-1.0
+    if ground_mouth(m,z).radius>0.0 { return false }
+    let line = map_line(m,z)
+    let coast = mix(ground_coast(line.left),ground_coast(line.right),line.t)
+    for j in 0..2 {
+        let side: f64 = if j==0 { -1.0 } else { 1.0 }
+        let a = if j==0 { 8.52 } else { bound(line.a,6.98,17.0) }
+        let b = if j==0 { 18.5 } else { bound(mix(line.b,a+9.0,coast),a+1.8,28.0) }
+        for i in 0..27 {
+            let p = map_at(line,ground_lane(i,side,0.0,a,b))
+            let k = base+10+3*(if j==0 { 26-i } else { 26+i })
+            data[k]=p.x.to_f32().to_f64()
+            data[k+1]=p.y.to_f32().to_f64()
+            data[k+2]=p.z.to_f32().to_f64()
+        }
+    }
+    data[base+9]=1.0
+    true
+}
+
+// For each bin a nearer row must pass entirely below the ray, then a
+// farther row entirely above it. The joined triangles between those edges
+// cover every such ray, even where a fork bends back across the view.
+priv fn crest_project(data: [f64], base: u64, eye: Point, depth: f64,
+                      mut bottom: [f64], mut bins: [f32]) {
+    let low: [f64;24] = [10.0;24]
+    let high: [f64;24] = [-10.0;24]
+    let west = 0.0
+    let px = 0.0
+    let py = 0.0
+    for i in 0..53 {
+        let k = base+10+3*i
+        let dz = data[k+2]-eye.z
+        if dz<1.0 { return }
+        let x = (data[k]-eye.x)/dz
+        let y = (data[k+1]-eye.y)/dz
+        if i==0 { west=x } else {
+            // Pad the segment footprint, retaining both endpoints for
+            // each touched bin even when the edge doubles back in X.
+            let left = (bound(std.f64.min(px,x)*16.0+11.95,0.0,24.0)).to_u64()
+            let right = (bound(std.f64.max(px,x)*16.0+13.05,0.0,24.0)).to_u64()
+            for j in left..right {
+                low[j]=std.f64.min(low[j],std.f64.min(y,py))
+                high[j]=std.f64.max(high[j],std.f64.max(y,py))
+            }
+        }
+        px=x
+        py=y
+    }
+    for j in 0..24 {
+        let left = j.to_f64()/16.0-0.75
+        if west+0.006>=left || px-0.006<=left+0.0625 || low[j]>high[j] { continue }
+        let k=4*j
+        if low[j]>bottom[j]+0.012 && (bins[k]==0.0 || low[j]>bins[k+2].to_f64()+0.008) {
+            bins[k]=depth.to_f32()
+            bins[k+1]=std.f64.max(-1.0,bottom[j]+0.005).to_f32()
+            bins[k+2]=std.f64.min(1.0,low[j]-0.005).to_f32()
+        }
+        bottom[j]=std.f64.min(bottom[j],high[j])
+    }
+}
+
+priv fn crest_view(mut crest: CrestCache, mut bins: [f32], cache: NativeStream,
+                   m: TrailMap, eye: Point, view: [f64], flight: bool) {
+    let forward = view[5]-eye.z
+    if flight || forward<=0.0 || (view[3]-eye.x).abs()>0.72*forward ||
+        cache.frustum[18]<=0.0 || eye.z.abs()>65000.0 { return }
+    let bottom: [f64;24] = [10.0;24]
+    // Keep even the innermost swept vertex clear of the near plane.
+    let start = ((eye.z+3.0)/16.0).ceil().to_i32()
+    for j in 0..6 {
+        let n = start+j.to_i32()
+        let depth = n.to_f64()*16.0-eye.z+9.0
+        // The normal offsets on both banks can sweep forward by 8 m.
+        // Reject uncertainty at a fog boundary or a missing colour batch.
+        if depth>0.54*(cache.visible-64.0) || n<cache.back || n>cache.front { break }
+        if cache.slots[tile_slot(n)] is .Some(c) {
+            if c.index!=n || c.detail<=0 || c.stamp!=terrain_signature(m,n) ||
+                !stream_visible(cache,c.ground) || !stream_visible(cache,c.banks) { break }
+            if j==0 && (c.ground.lo.z-eye.z<1.0 || c.banks.lo.z-eye.z<1.0) { continue }
+            if !crest_row(mut crest.data,m,n,c.stamp,cache.revision) { break }
+            crest_project(crest.data,(n&7).to_u64()*176,eye,depth,mut bottom,mut bins)
+        } else { break }
+    }
+}
+
+priv fn crest_hidden(bins: [f32], eye: Point, b: Batch) -> bool {
+    let z = b.lo.z-eye.z-0.75
+    if z<20.0 { return false }
+    let end = b.hi.z-eye.z+0.75
+    let x = b.lo.x-eye.x-0.75
+    let r = b.hi.x-eye.x+0.75
+    let a = std.f64.min(x/z,x/end)*16.0+12.0
+    let h = std.f64.max(r/z,r/end)*16.0+12.0
+    if a<=0.0 || h>=24.0 { return false }
+    let y = b.lo.y-eye.y-0.75
+    let t = b.hi.y-eye.y+0.75
+    let bottom = std.f64.min(y/z,y/end)
+    let top = std.f64.max(t/z,t/end)
+    for i in a.to_u64()..(h.to_u64()+1) {
+        let k=4*i
+        if bins[k]<=0.0 || z<=bins[k].to_f64() ||
+            bottom<=bins[k+1].to_f64() || top>=bins[k+2].to_f64() { return false }
+    }
+    true
+}
+
+test "streamed trail crest rejects only a fully hidden box behind a ridge" {
+    let data: [f64;176] = [0.0;176]
+    let bins: [f32;96] = [0.0;96]
+    let bottom: [f64;24] = [10.0;24]
+    let eye = pt(0.0,0.0,0.0)
+    let box = empty_batch()
+    box.lo = pt(-1.0,-7.0,52.0)
+    box.hi = pt(1.0,-2.0,56.0)
+    for j in 0..2 {
+        assert !crest_hidden(bins,eye,box)
+        let depth = 16.0+16.0*j.to_f64()
+        for i in 0..53 {
+            let k = 10+3*i
+            data[k]=i.to_f64()-26.0
+            data[k+1]=if j==0 { -4.0 } else { 0.0 }
+            data[k+2]=depth
+        }
+        crest_project(data,0,eye,depth+9.0,mut bottom,mut bins)
+    }
+    assert crest_hidden(bins,eye,box)
+    box.hi.y=0.1
+    assert !crest_hidden(bins,eye,box)
+    box.hi.y = -2.0
+    box.lo.z=39.0
+    assert !crest_hidden(bins,eye,box)
+    box.lo.z=52.0
+    bins[12*4]=0.0
+    assert !crest_hidden(bins,eye,box)
+}
+
+test "streamed trail crest edges coincide with all rendered terrain families" {
+    let crest = CrestCache {}
+    for id in 0..17 {
+        let m = make_map(137,0,3,false,10000.0,0.0,ride_course(id.to_i32()))
+        let patch = ground_patch(m,16.0,true)
+        assert crest_row(mut crest.data,m,1,terrain_signature(m,1),0)
+        for j in 0..2 {
+            for i in 0..27 {
+                let p = patch.knots[j*GROUND_LANES+i].p
+                let k = 176+10+3*(if j==0 { 26-i } else { 26+i })
+                assert crest.data[k]==p.x.to_f32().to_f64()
+                assert crest.data[k+1]==p.y.to_f32().to_f64()
+                assert crest.data[k+2]==p.z.to_f32().to_f64()
+            }
+        }
+    }
+}

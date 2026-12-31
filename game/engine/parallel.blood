@@ -6,4 +6,5 @@ priv const DEVICE_GROVE: bool = false
 priv fn device_schedule(_m: TrailMap, _n: i32, _level: i32, _urgent: bool) -> i32 { -1 }
 priv fn device_collect(_m: TrailMap, _n: i32, _level: i32) -> Option<TrailCell> { .None }
 priv fn device_instances(_data: [f32]) -> Batch { empty_batch() }
+priv fn device_sheet(_handles: [u32]) {}
 priv fn device_grove_view(_data: [f32]) {}

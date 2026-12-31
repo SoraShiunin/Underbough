@@ -14,7 +14,7 @@ if (typeof document === 'undefined') {
         ub_grove_has(key) { return +resident.has(key); },
         ub_grove_template(key,p,n) {
             packet.shapes.push({key,data:copy(Uint32Array,p,n)});
-            if (key%3===2) resident.add(Math.floor(key/3));
+            if (key%4===3) resident.add(Math.floor(key/4));
             return 1;
         }
     };
@@ -50,7 +50,7 @@ export function trailWorker(module,memory,graphics) {
     // until the corresponding response arrives. Drop superseded keys
     // including freecam jumps, trial finish changes and cancelled falls.
     const jobs = new Map();
-    let worker, online=false, inflight=null, selected=null, serial=0, frame=0, timer;
+    let worker, online=false, inflight=null, selected=null, serial=0, frame=0, order=0, timer;
     function drop(job) {
         jobs.delete(job.id);
         for (const id of job.handles) graphics.cancelTerrain(id);
@@ -65,15 +65,22 @@ export function trailWorker(module,memory,graphics) {
     }
     function send() {
         if (!online || inflight) return;
+        // Blood requests cells in deadline order. Follow this frame's
+        // order even when a newer promotion overtakes an older proxy.
+        // Stop baking if the browser is still uploading several packets.
+        let next=null, waiting=0;
         for (const job of jobs.values()) {
-            if (job.packet) continue;
-            inflight=job;
-            timer=setTimeout(dispose,12000);
-            try {
-                worker.postMessage({serial:job.serial,key:job.key,resident:graphics.resident()});
-            } catch { dispose(); }
-            break;
+            if (job.frame!==frame) continue;
+            if (job.packet) {
+                if (!job.ready) waiting++;
+            } else if (!next || job.order<next.order) next=job;
         }
+        if (!next || waiting>=2) return;
+        inflight=next;
+        timer=setTimeout(dispose,12000);
+        try {
+            worker.postMessage({serial:next.serial,key:next.key,resident:graphics.resident()});
+        } catch { dispose(); }
     }
     try {
         worker = new Worker(new URL('./trail.js',import.meta.url),{type:'module',name:'Underbough terrain'});
@@ -96,12 +103,13 @@ export function trailWorker(module,memory,graphics) {
     // Commit a completed packet even when the final upload consumes the
     // last byte of this frame's allowance. A camera cut can finish an
     // already transferred cell without throwing its GPU buffers away.
-    function upload(job,allowance) {
+    function upload(job,allowance,until=Infinity) {
         const {shapes,meshes,tiles}=job.packet;
         while (allowance>0 && shapes.length) {
             const s=shapes.pop();
             if (!graphics.uploadGrove(s.key,s.data)) { dispose(); return 0; }
             allowance-=s.data.byteLength;
+            if (performance.now()>=until) allowance=0;
         }
         while (allowance>0 && meshes.length) {
             const m=meshes.pop();
@@ -111,6 +119,7 @@ export function trailWorker(module,memory,graphics) {
             job.bounds[m.slot*7]=id;
             job.bounds.set(m.box,m.slot*7+1);
             allowance-=m.data.byteLength;
+            if (performance.now()>=until) allowance=0;
         }
         if (!meshes.length && !shapes.length) {
             job.bounds.set(tiles,42);
@@ -119,14 +128,27 @@ export function trailWorker(module,memory,graphics) {
         return allowance;
     }
 
-    function pump(){
+    function pump(dt){
         if (!worker) return;
         selected=null;
         frame++;
-        let allowance=512*1024;
+        order=0;
+        // One GL buffer is the smallest indivisible upload. Always make
+        // progress on the first one, then enforce both limits between calls.
+        const late=dt>0.022;
+        const until=performance.now()+(late ? 0.65 : 1.25);
+        let allowance=(late ? 384 : 640)*1024;
         for (const job of jobs.values()) {
-            if (frame-job.frame>8) { drop(job); continue; }
-            if (allowance>0 && job.packet && !job.ready) allowance=upload(job,allowance);
+            if (frame-job.frame>2) drop(job);
+        }
+        while (allowance>0) {
+            let first=null;
+            for (const job of jobs.values()) {
+                if (job.frame!==frame-1 || !job.packet || job.ready) continue;
+                if (!first || job.order<first.order) first=job;
+            }
+            if (!first) break;
+            allowance=upload(first,allowance,until);
         }
     }
 
@@ -136,21 +158,31 @@ export function trailWorker(module,memory,graphics) {
         const id = key.join('|');
         const prior = jobs.get(id);
         if (prior) {
-            prior.frame=frame;
+            if (prior.frame!==frame) {
+                prior.frame=frame;
+                prior.order=order++;
+            }
             if (urgent && prior.packet && !prior.ready) {
                 upload(prior,Infinity);
                 if (!worker) return -1;
             }
             if (prior.ready) { selected=prior;return 1; }
             if (urgent) { drop(prior); return -1; }
+            send();
             return 0;
         }
         if (urgent) return -1;
         if (jobs.size>=8) {
-            for (const old of jobs.values()) if (old.frame<frame-1) { drop(old);break; }
+            let stale=null;
+            for (const old of jobs.values()) {
+                if (old.frame===frame || old===inflight) continue;
+                if (!stale || old.frame<stale.frame ||
+                    (old.frame===stale.frame && old.order>stale.order)) stale=old;
+            }
+            if (stale) drop(stale);
             if (jobs.size>=8) return -1;
         }
-        jobs.set(id,{id,key:key.slice(),frame,serial:++serial,handles:[],bounds:new Float64Array(44)});
+        jobs.set(id,{id,key:key.slice(),frame,order:order++,serial:++serial,handles:[],bounds:new Float64Array(44)});
         send();
         return worker ? 0 : -1;
     }

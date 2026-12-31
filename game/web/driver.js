@@ -103,8 +103,11 @@ uniform highp sampler2D image;
 uniform highp int mode;
 in vec2 st;
 void main() {
-    if (mode != 0 && texture(image,st).a <= .42) discard;
+    // Keep the original mip footprint even if the LOD mask drops a
+    // neighbouring sample. Solid casters have no alpha texture.
+    vec2 dx = dFdx(st), dy = dFdy(st);
     if (groveMasked()) discard;
+    if (mode != 0 && textureGrad(image,st,dx,dy).a <= .42) discard;
 }`;
 
 const FRAGMENT = `#version 300 es
@@ -140,20 +143,19 @@ vec3 unit(vec3 v) {
 
 // Build a tangent-free surface gradient from perspective-correct position
 // and filtered height. Roll off the slope on silhouettes and distant mips.
-vec3 relief(vec3 n, float scale, float weight) {
+vec3 relief(vec3 n, float scale, float weight, mat2 uvStep, vec3 dp, vec3 dq) {
     // Mip-filter the stored signed gradient instead of differencing two
     // adjacent screen pixels. Tiny features disappear without a 2x2 grid.
-    vec2 duv = (texture(slopes,texcoord).rg - vec2(128./255.)) *
+    vec2 duv = (textureGrad(slopes,texcoord,uvStep[0],uvStep[1]).rg - vec2(128./255.)) *
                (.5 * scale * float(textureSize(slopes,0).x));
     if (across > 0.) {
-        vec2 second = (texture(adjacentSlopes,texcoord).rg - vec2(128./255.)) *
+        vec2 second = (textureGrad(adjacentSlopes,texcoord,uvStep[0],uvStep[1]).rg - vec2(128./255.)) *
                       (.5 * otherSurface.x * float(textureSize(adjacentSlopes,0).x));
         duv = mix(duv,second,weight);
     }
-    vec3 dp = dFdx(eyePoint), dq = dFdy(eyePoint);
     vec3 s = cross(dq,n), t = cross(n,dp);
     float det = dot(dp,s);
-    vec3 slope = (dot(duv,dFdx(texcoord))*s+dot(duv,dFdy(texcoord))*t)*(sign(det)/max(1.e-8,abs(det)));
+    vec3 slope = (dot(duv,uvStep[0])*s+dot(duv,uvStep[1])*t)*(sign(det)/max(1.e-8,abs(det)));
     // At grazing angles a pixel may span several ridges. Attenuate only
     // the unresolved part, preserving relief in the foreground at speed.
     float footprint = max(dot(dp,dp),dot(dq,dq));
@@ -176,12 +178,14 @@ float occluder(vec3 p, float slope, bool nearField, out float weight) {
     float bias = nearField ? contact.w : remoteBias.w;
     float depth = .5+.5*q.z-.000047-bias*(.25+1.6*slope);
     vec3 uvw = vec3(q.xy*vec2(.25,.5)+vec2(nearField ? .25 : .75,.5),depth);
-    if (!nearField) return texture(sunDepth,uvw);
+    // The depth atlas has a single linear PCF level. No implicit
+    // derivatives are needed at cutouts or shadow-window boundaries.
+    if (!nearField) return textureLod(sunDepth,uvw,0.);
     vec2 d = contact.x*vec2(.5,1.);
     vec3 a = vec3(d*vec2(.41,.19),0.);
     vec3 b = vec3(d*vec2(-.37,.31),0.);
     vec3 c = vec3(d*vec2(-.04,-.50),0.);
-    return (texture(sunDepth,uvw+a)+texture(sunDepth,uvw+b)+texture(sunDepth,uvw+c))/3.;
+    return (textureLod(sunDepth,uvw+a,0.)+textureLod(sunDepth,uvw+b,0.)+textureLod(sunDepth,uvw+c,0.))/3.;
 }
 
 float sunVisibility(float slope) {
@@ -220,15 +224,18 @@ float sphereCover() {
 
 // The same low-frequency field projects on scenery and moving meshes.
 // Keep the field in scene coordinates, including when the view rolls.
-vec3 lightFilter() {
-    vec3 local = eyePoint * camera;
-    vec2 span = beam.z*(local.xz + (local.y+local.z*nextVista.z)*tilt.xy);
-    vec2 p = beam.xy + span;
-    vec4 light = texture(irradiance, p);
+vec2 fieldOffset(vec3 pos) {
+    vec3 local = pos * camera;
+    return beam.z*(local.xz + (local.y+local.z*nextVista.z)*tilt.xy);
+}
+vec3 lightFilter(vec3 dp, vec3 dq) {
+    vec2 p = beam.xy + fieldOffset(eyePoint);
+    vec2 dx = fieldOffset(dp), dy = fieldOffset(dq);
+    vec4 light = textureGrad(irradiance,p,dx,dy);
     float depth = 1. - smoothstep(25.,116.,-eyePoint.z);
     if (beam.w < 0.) {
         vec2 q = vec2(-p.y,p.x) - tilt.zw;
-        float glint = texture(irradiance,q).g;
+        float glint = textureGrad(irradiance,q,vec2(-dx.y,dx.x),vec2(-dy.y,dy.x)).g;
         float ridge = .23*max(glint,light.g)+.77*glint*light.g;
         return vec3(.82,.90,.96)+vec3(.55,1.10,1.04)*ridge*(-beam.w)*depth;
     }
@@ -305,7 +312,6 @@ vec3 coated(vec3 base, vec3 n, vec3 v, float up, float ndv, float a, vec3 halfwa
 void main() {
     vec4 texel = vec4(1.);
     if (state.y > 0.) texel = texture(image,texcoord);
-    if (mapping.w < 0.) texel.rgb /= max(texel.a,.04);
     float weight = across > 0. ? primary.a : 0.;
     bool strata = surface.y > 0. && mapping.z == 0.;
     if (across > 0.) {
@@ -315,12 +321,23 @@ void main() {
         weight += .92*weight*(1.-weight)*(neighbor.a-texel.a);
         texel = mix(texel,neighbor,weight);
     }
-    vec4 pixel = primary * texel;
+    // Capture derivatives with the full quad still active. Every lookup
+    // below the cutout uses these gradients or an explicit mip level.
+    mat2 uvStep = mat2(dFdx(texcoord),dFdy(texcoord));
+    vec3 dp = dFdx(eyePoint), dq = dFdy(eyePoint);
     // Terrain and mineral textures store height in the fourth channel.
     // Never use it to clip the ground or attenuate an object's coverage.
-    if (strata) pixel.a = primary.a;
-    if (across != 0.) pixel.a = 1.;
+    float alpha = strata ? primary.a : primary.a*texel.a;
+    if (across != 0.) alpha = 1.;
+    if (alpha <= state.z || groveMasked()) discard;
     float reach = length(eyePoint);
+    float d = reach * state.w;
+    // Hold solid relief and foliage until the far slope starts to recede.
+    float start = (mapping.y > 0. || mapping.z > 0.) ? mix(aerial.x,aerial.y,.39) : aerial.x;
+    float cover = d > start ? 1. - smoothstep(start,aerial.y,d) : 1.;
+    if (cover <= 0.) discard;
+    if (mapping.w < 0.) texel.rgb /= max(texel.a,.04);
+    vec4 pixel = vec4(primary.rgb*texel.rgb,alpha);
     if (state.x > 0.) {
         vec3 n = unit(nEye);
         vec3 v = unit(-eyePoint);
@@ -331,17 +348,19 @@ void main() {
             // Rotate the fine octave, preserving an integral number of
             // repeats across the 192-tile rebase. Use the same two
             // filtered samples for pigment, pore height and wear.
-            vec2 fineUV = strata ? mat2(.875,.375,-.375,.875)*texcoord : texcoord;
+            const mat2 rotation = mat2(.875,.375,-.375,.875);
+            vec2 fineUV = strata ? rotation*texcoord : texcoord;
+            mat2 fineStep = strata ? rotation*uvStep : uvStep;
             vec2 small = fineUV*surface.y + vec2(.361,.713);
             if (mapping.z < 0.) small += vec2(-5.,7.)*aerial.w;
-            vec4 grain = texture(image,small);
+            vec4 grain = textureGrad(image,small,fineStep[0]*surface.y,fineStep[1]*surface.y);
             float w = 1.-smoothstep(6.,48.,-eyePoint.z);
             vec3 detail = (grain.rgb-mapping.x)*surface.z;
             if (across > 0.) {
                 // Both materials retain their own grain frequency. Blending
                 // the UV scale instead would squeeze fibres at every join.
                 vec2 secondary = fineUV*otherSurface.y + vec2(.361,.713);
-                vec4 neighbor = texture(adjacent,secondary);
+                vec4 neighbor = textureGrad(adjacent,secondary,fineStep[0]*otherSurface.y,fineStep[1]*otherSurface.y);
                 vec3 other = (neighbor.rgb-otherMapping.x)*otherSurface.z;
                 detail = mix(detail,other,weight);
                 grain.a = mix(grain.a,neighbor.a,weight);
@@ -370,7 +389,7 @@ void main() {
             if (mapping.y > 0.) albedo = mix(vec3(1.),albedo*1.113,mask);
         }
         if (surface.x > 0.) {
-            n = relief(n,surface.x*mask,weight);
+            n = relief(n,surface.x*mask,weight,uvStep,dp,dq);
         }
         float up = dot(n,camera[1]);
         float ndv = clamp(dot(n,v),0.,1.);
@@ -385,7 +404,7 @@ void main() {
             key += mapping.z*back*diffuse0*vec3(1.15,1.,.62);
         }
         vec3 direct = vec3(1.);
-        if (beam.w != 0.) direct = lightFilter();
+        if (beam.w != 0.) direct = lightFilter(dp,dq);
         if (contact.y > 0.) {
             // Use the geometric normal for receiver bias. Detailed relief
             // still shades the material without moving the shadow edge.
@@ -433,8 +452,7 @@ void main() {
         }
         float salt = (mapping.w > 1.5 ? 1.-weight : 0.) + (otherMapping.w > 1.5 ? weight : 0.);
         if (weather.a > 0. && strata && mapping.y == 0.) {
-            // The texture lookup stays in uniform flow at a salt seam.
-            float bowl = texture(irradiance,texcoord*.5).b;
+            float bowl = textureGrad(irradiance,texcoord*.5,uvStep[0]*.5,uvStep[1]*.5).b;
             float wet = weather.a*(1.-salt)*smoothstep(.29,.69,bowl+.17*cavity-.08*abrasion)
                        *smoothstep(.54,.955,up);
             pixel.rgb = film(pixel.rgb*(1.-.24*wet),n,v,wet,false);
@@ -456,14 +474,6 @@ void main() {
             pixel.rgb = mix(pixel.rgb,vec3(1.,.76,.39),warmth);
         }
     }
-    if (pixel.a <= state.z || groveMasked()) discard;
-    // Resolve coverage after the leaf test. The complete panorama is
-    // already underneath, including at the edges of the camera frustum.
-    float d = reach * state.w;
-    // Hold solid relief and foliage until the far slope starts to recede.
-    float start = (mapping.y > 0. || mapping.z > 0.) ? mix(aerial.x,aerial.y,.39) : aerial.x;
-    float cover = d > start ? 1. - smoothstep(start,aerial.y,d) : 1.;
-    if (cover <= 0.) discard;
     result = vec4(mix(fogColor,pixel.rgb,exp(-d*d*aerial.z)),pixel.a*cover);
 }`;
 
@@ -860,6 +870,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         if (buffer.instances) return releaseGroveCell(buffer.instances);
         if (buffer.vao) gl.deleteVertexArray(buffer.vao);
         if (buffer.depthVao) gl.deleteVertexArray(buffer.depthVao);
+        if (buffer.sheetVao) gl.deleteVertexArray(buffer.sheetVao);
         gl.deleteBuffer(buffer.handle);
     }
     function dropTexture(item) {
@@ -899,17 +910,45 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         bound.size = n;
     }
 
-    // Each Blood prototype has three retained LODs. A trail cell owns only
+    // Each Blood prototype has three matched cuts and a shared silhouette. A trail cell owns only
     // immutable transforms. Sharing the same virtual handle space as other
     // batches makes slot retirement and cached shadow invalidation identical.
     const groves = new Map(), unusedGroves = new Set(), drawList = [];
+    const skyline = new Map();
     const ranges = new Float32Array([22,32,72,94,205,250]);
-    let groveTexture = null, padX = 0, padY = 0;
+    let groveTexture = null;
+    // Side planes of the current view, with radial and vertical support
+    // coefficients for each tree's bounding cylinder.
+    const treePlanes=new Float32Array(20);
+    function treeFrustum() {
+        for(let i=0;i<4;i++) {
+            const axis=i>>1, slope=(i&1 ? -1 : 1)*proj[axis*5];
+            const x=slope*mv[axis]-mv[2], y=slope*mv[4+axis]-mv[6], z=slope*mv[8+axis]-mv[10];
+            const k=i*5;
+            treePlanes[k]=x; treePlanes[k+1]=y; treePlanes[k+2]=z;
+            treePlanes[k+3]=Math.sqrt(x*x+z*z);
+            treePlanes[k+4]=Math.abs(y);
+        }
+    }
+    function outsideView(x,y,z,r,h) {
+        for(let i=0;i<20;i+=5) {
+            if (x*treePlanes[i]+y*treePlanes[i+1]+z*treePlanes[i+2]+
+                r*treePlanes[i+3]+h*treePlanes[i+4]<-.02) return true;
+        }
+        return false;
+    }
     function dropGrove(set) {
         for (const shape of set.levels) if (shape) {
-            gl.deleteVertexArray(shape.vao);
+            if (shape.shared !== undefined) {
+                if (--shape.owners) continue;
+                skyline.delete(shape.shared);
+            }
+            for (const group of shape.lanes) if (group) {
+                gl.deleteVertexArray(group.vao);
+                gl.deleteBuffer(group.stream);
+            }
+            if (shape.indices) gl.deleteBuffer(shape.indices);
             gl.deleteBuffer(shape.vertices);
-            gl.deleteBuffer(shape.stream);
         }
         groves.delete(set.key);
         unusedGroves.delete(set);
@@ -921,7 +960,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     }
     function groveHas(key) {
         const set = groves.get(key);
-        if (set?.loaded !== 3) return 0;
+        if (set?.loaded !== 4) return 0;
         // Blood checks the whole cell before claiming its references. Keep
         // earlier hits warm while later templates in the same cell upload.
         if (!set.refs) {
@@ -937,23 +976,104 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         if ((ptr&3) || first+n > words.length) return 0;
         return uploadGrove(key,words.subarray(first,first+n));
     }
+    // One static mesh, independent instance streams for colour and each
+    // shadow tile. A far tile can stay untouched while the camera moves.
+    // Blood emits triangles with eight packed words per vertex. Reuse an
+    // index only when all eight words match (including normals, UVs and
+    // paint). The resulting VBO/IBO pair is shared by every draw lane.
+    function indexGrove(data) {
+        const count=data.length/8;
+        if (count>65535 || count<24) return null;
+        let size=64;
+        while(size<2*count) size*=2;
+        const table=new Uint16Array(size), indices=new Uint16Array(count);
+        const packed=new Uint32Array(data.length);
+        let unique=0;
+        for(let i=0,k=0;i<count;i++,k+=8) {
+            let code=Math.imul(data[k]^data[k+4],0x7feb352d)^Math.imul(data[k+1]^data[k+5],0x846ca68b)
+                ^Math.imul(data[k+2]^data[k+6],0x9e3779b9)^data[k+3]^data[k+7];
+            let slot=(code^(code>>>16))&(size-1);
+            while(table[slot]) {
+                const start=(table[slot]-1)*8;
+                let j=0;
+                while (j<8 && packed[start+j]===data[k+j]) j++;
+                if(j===8) break;
+                slot=(slot+1)&(size-1);
+            }
+            if (!table[slot]) {
+                for(let j=0;j<8;j++) packed[8*unique+j]=data[k+j];
+                table[slot]=++unique;
+            }
+            indices[i]=table[slot]-1;
+        }
+        if (unique*8>count*7) return null;
+        const buffer=gl.createBuffer();
+        if (!buffer) return null;
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,null);
+        return {buffer,data:packed.subarray(0,unique*8)};
+    }
+    function groveLane(shape) {
+        const stream = gl.createBuffer(), vao = gl.createVertexArray();
+        if (!stream || !vao) {
+            gl.deleteBuffer(stream);
+            gl.deleteVertexArray(vao);
+            return null;
+        }
+        gl.bindVertexArray(vao);
+        if (shape.indices) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.indices);
+        gl.bindBuffer(gl.ARRAY_BUFFER,shape.vertices);
+        gl.vertexAttribPointer(0,3,gl.FLOAT,false,32,0);
+        gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,32,20);
+        gl.vertexAttribPointer(2,3,gl.SHORT,true,32,12);
+        gl.vertexAttribPointer(3,2,gl.FLOAT,false,32,24);
+        gl.bindBuffer(gl.ARRAY_BUFFER,stream);
+        for (let i=0;i<7;i++) {
+            gl.enableVertexAttribArray(i);
+            if (i<4) continue;
+            gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,(i-4)*16);
+            gl.vertexAttribDivisor(i,1);
+        }
+        gl.bindVertexArray(null);
+        return {order:shape.order,count:shape.count,indexed:!!shape.indices,stream,vao,used:0,capacity:0,
+            data:new Float32Array(12*8),dirtyEnd:0};
+    }
     // Both worker transfer buffers and main-instance spans share this path.
     // No view into either backing store survives the synchronous upload.
     function uploadGrove(key,data) {
         if (disposed || !Number.isInteger(key) || key<0 || !(data instanceof Uint32Array) ||
             data.length<24 || data.length%24) return 0;
-        const base = Math.floor(key/3), lod = key%3;
+        const base = Math.floor(key/4), lod = key%4;
         let set = groves.get(base);
         if (set?.levels[lod]) return 1;
-        const vertices = gl.createBuffer(), stream = gl.createBuffer(), vao = gl.createVertexArray();
-        if (!vertices || !stream || !vao) {
-            gl.deleteBuffer(vertices);
-            gl.deleteBuffer(stream);
-            gl.deleteVertexArray(vao);
-            return 0;
+        // Up to four draws for a whole distant habitat. Shapes can be
+        // released independently of the prototypes sharing their buffers.
+        const cluster = ((base-1)>>5)*4+((base-1)&3);
+        let shape=lod===3 ? skyline.get(cluster) : null;
+        if (shape) shape.owners++;
+        else {
+            const vertices = gl.createBuffer();
+            if (!vertices) return 0;
+            const indexed=indexGrove(data);
+            gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
+            gl.bufferData(gl.ARRAY_BUFFER,indexed ? indexed.data : data,gl.STATIC_DRAW);
+            shape = {order:lod===3 ? cluster : (lod+1)*1024+base,vertices,indices:indexed?.buffer,count:data.length/8,lanes:[null,null,null]};
+            shape.lanes[0] = groveLane(shape);
+            if (!shape.lanes[0]) {
+                if (shape.indices) gl.deleteBuffer(shape.indices);
+                gl.deleteBuffer(vertices);
+                return 0;
+            }
+            if (lod===3) {
+                shape.owners=1;
+                shape.shared=cluster;
+                skyline.set(cluster,shape);
+            }
         }
         if (!set) {
-            set = {key:base, levels:[null,null,null], refs:0, loaded:0, lo:0, hi:0, radius2:0};
+            set = {key:base, levels:[null,null,null,null], refs:0, loaded:0, lo:0, hi:0, radius2:0};
             groves.set(base,set);
             unusedGroves.add(set);
             trimGroves();
@@ -967,22 +1087,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             set.hi = Math.max(set.hi,y);
             set.radius2 = Math.max(set.radius2,x*x+z*z);
         }
-        gl.bindVertexArray(vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
-        gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
-        gl.vertexAttribPointer(0,3,gl.FLOAT,false,32,0);
-        gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,32,20);
-        gl.vertexAttribPointer(2,3,gl.SHORT,true,32,12);
-        gl.vertexAttribPointer(3,2,gl.FLOAT,false,32,24);
-        gl.bindBuffer(gl.ARRAY_BUFFER,stream);
-        for (let i=0;i<7;i++) {
-            gl.enableVertexAttribArray(i);
-            if (i<4) continue;
-            gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,(i-4)*16);
-            gl.vertexAttribDivisor(i,1);
-        }
-        gl.bindVertexArray(null);
-        set.levels[lod] = {order:lod*1024+base,vertices,stream,vao,count:data.length/8,used:0,data:new Float32Array(12*8)};
+        set.levels[lod] = shape;
         set.loaded++;
         return 1;
     }
@@ -1000,7 +1105,20 @@ export function createGraphics(gl, getMemory, takeBitmap) {
             if (set.refs++ === 0) unusedGroves.delete(set);
         }
         const id = nextName++;
-        buffers.set(id,{instances,size:instances.byteLength});
+        // Cache conservative, transformed plant bounds once per cell.
+        const plantBounds=new Float32Array(n/3), models=[];
+        for (let i=0,k=0;i<n;i+=12,k+=4) {
+            const set=groves.get(instances[i+7]);
+            const scale=instances[i+3], sy=scale*instances[i+6];
+            const r=scale*Math.sqrt(set.radius2)+.25;
+            const h=.5*sy*(set.hi-set.lo)+.25;
+            plantBounds[k]=r;
+            plantBounds[k+1]=h;
+            plantBounds[k+2]=.5*sy*(set.hi+set.lo);
+            plantBounds[k+3]=h+r;
+            models.push(set.levels);
+        }
+        buffers.set(id,{instances,models,plantBounds,size:instances.byteLength});
         trimGroves();
         return id;
     }
@@ -1011,58 +1129,118 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         }
         trimGroves();
     }
-    function queuePlant(shape,src,i,fade) {
-        if (!shape.used) drawList.push(shape);
-        const at = shape.used;
-        if (at === shape.data.length) {
-            const larger = new Float32Array(2*at);
-            larger.set(shape.data);
-            shape.data = larger;
+    function queuePlant(shape,src,i,fade,lane=0) {
+        let group = shape.lanes[lane];
+        if (!group) {
+            group = shape.lanes[lane] = groveLane(shape);
+            // Each depth tile is flushed separately. Under allocation
+            // pressure the colour stream can safely serve that pass too.
+            if (!group) group = shape.lanes[0];
         }
-        for (let j=0;j<11;j++) shape.data[at+j] = src[i+j];
-        shape.data[at+11] = fade;
-        shape.used = at+12;
+        if (!group.used) drawList.push(group);
+        const at = group.used;
+        if (at === group.data.length) {
+            const larger = new Float32Array(2*at);
+            larger.set(group.data);
+            group.data = larger;
+        }
+        // Compare by output slot, so a reordered or newly visible plant
+        // replaces the correct transform. Hidden suffixes remain resident.
+        const data = group.data;
+        for (let j=0;j<11;j++) {
+            if (data[at+j] === src[i+j]) continue;
+            data[at+j] = src[i+j];
+            group.dirtyEnd = at+j+1;
+        }
+        fade = Math.fround(fade);
+        if (data[at+11] !== fade) {
+            data[at+11] = fade;
+            group.dirtyEnd = at+12;
+        }
+        group.used = at+12;
+    }
+    // The projected size of the whole cylinder drives the cut. For a
+    // typical tree in a 720p ride, use the authored distances unchanged.
+    // The bounds include every LOD, so switching cannot affect culling.
+    // Blood supplies conservative slope intervals through opaque terrain.
+    // Test the whole wind-padded cylinder in every touched column. Keep
+    // partial, off-axis and near-plane intersections, and all shadow draws.
+    let ridge=0;
+    function behindRidge(x,y,z,r,h) {
+        const near=z-r-.5, far=z+r+.5;
+        if (near<8) return false;
+        const l=x-r-.5, u=x+r+.5;
+        const left=Math.floor((l/(l<0 ? near : far)+.75)*16);
+        const right=Math.floor((u/(u>0 ? near : far)+.75)*16);
+        if (left<0 || right>=24) return false;
+        const foot=y-h-.5, tip=y+h+.5;
+        const bottom=foot/(foot<0 ? near : far), top=tip/(tip>0 ? near : far);
+        for(let j=ridge+4*left;j<=ridge+4*right;j+=4){
+            if (!(floats[j]>0 && near>floats[j] && bottom>floats[j+1] && top<floats[j+2])) return false;
+        }
+        return true;
+    }
+    let projectionScale=1, sceneHeight=gl.drawingBufferHeight;
+    function crossFade(shape,lower,src,i,at,lo,hi,lane) {
+        const t=(at-lo)/(hi-lo);
+        const w=1-t*t*(3-2*t);
+        if (w>0) queuePlant(shape,src,i,w,lane);
+        if (lower && w<1) queuePlant(lower,src,i,w>0 ? -w : 1,lane);
     }
     function drawGrove(mesh,depth,tile,first) {
         const inst = mesh.instances;
         if (depth) groveTexture = currentTexture;
-        const eye = depth ? first+28 : first;
-        for (let i=0;i<inst.length;i+=12) {
+        const eye=depth ? first+28 : first;
+        const lane=depth ? tile+1 : 0;
+        const p=first+tile*12;
+        for (let i=0,k=0;i<inst.length;i+=12,k+=4) {
             const dx=inst[i]-floats[eye], dy=inst[i+1]-floats[eye+1], dz=inst[i+2]-floats[eye+2];
             const d2=dx*dx+dy*dy+dz*dz;
             if (d2 >= ranges[5]*ranges[5]) continue;
-            const set=groves.get(inst[i+7]), scale=inst[i+3], stretch=inst[i+6];
-            const h=.5*(set.hi-set.lo)*stretch;
-            const radius=scale*Math.sqrt(set.radius2+h*h)+.25;
-            const cy=dy+.5*(set.hi+set.lo)*stretch*scale;
+            const bounds=mesh.plantBounds;
+            const r=bounds[k], h=bounds[k+1], cy=dy+bounds[k+2];
+            const levels=mesh.models[k>>2];
+            const d=Math.sqrt(d2);
             if (depth) {
-                // Sphere against the same orthographic light volume as the
-                // current depth tile. Do not cull off-camera shadow casters.
-                const p=first+tile*12;
+                // A vertical cylinder is substantially tighter than a sphere
+                // for bamboo and tall redwoods. Keep off-camera casters.
                 let outside=false;
                 for(let j=p;j<p+12;j+=4) {
                     const x=floats[j], y=floats[j+1], z=floats[j+2];
-                    if (Math.abs(dx*x+cy*y+dz*z+floats[j+3])>1.01+radius*Math.sqrt(x*x+y*y+z*z)) {
+                    const extent=r*Math.sqrt(x*x+z*z)+h*Math.abs(y);
+                    if (Math.abs(dx*x+cy*y+dz*z+floats[j+3])>1.01+extent) {
                         outside=true; break;
                     }
                 }
                 if (outside) continue;
-            } else {
-                const front=-(dx*mv[2]+cy*mv[6]+dz*mv[10]);
-                if (front < -radius ||
-                    Math.abs((dx*mv[0]+cy*mv[4]+dz*mv[8])*proj[0])>front+radius*padX ||
-                    Math.abs((dx*mv[1]+cy*mv[5]+dz*mv[9])*proj[5])>front+radius*padY) continue;
+                // The remote tile covers 442 m. Fine branches are smaller
+                // than a shadow texel at that scale. Keep contact detail in
+                // the near tile and the existing coverage fade in the atlas.
+                if (d>ranges[4]) crossFade(levels[3],null,inst,i,d,ranges[4],ranges[5],lane);
+                else if (tile) {
+                    if (d<72) queuePlant(levels[0],inst,i,1,lane);
+                    else if (d<92) crossFade(levels[0],levels[3],inst,i,d,72,92,lane);
+                    else queuePlant(levels[3],inst,i,1,lane);
+                } else if (d<24 && inst[i+11]>0) {
+                    if (d<16) queuePlant(levels[2],inst,i,1,lane);
+                    else crossFade(levels[2],levels[1],inst,i,d,16,24,lane);
+                } else if (d<36) queuePlant(levels[1],inst,i,1,lane);
+                else if (d<48) crossFade(levels[1],levels[0],inst,i,d,36,48,lane);
+                else queuePlant(levels[0],inst,i,1,lane);
+                continue;
             }
-            const d=Math.sqrt(d2);
-            const level = d<ranges[1] && inst[i+11]>0 ? 2 : d<ranges[3] ? 1 : 0;
-            const start=4-level*2;
-            if (d <= ranges[start]) queuePlant(set.levels[level],inst,i,1);
-            else {
-                const t=(d-ranges[start])/(ranges[start+1]-ranges[start]);
-                const keep=1-t*t*(3-2*t);
-                if (keep>0) queuePlant(set.levels[level],inst,i,keep);
-                if (level && keep<1) queuePlant(set.levels[level-1],inst,i,keep>0 ? -keep : 1);
-            }
+            if (outsideView(dx,cy,dz,r,h)) continue;
+            if (ridge && behindRidge(dx,cy,dz,r,h)) continue;
+            const footprint = projectionScale*bounds[k+3];
+            const viewDistance = d/Math.sqrt(Math.min(1.15,Math.max(.43,footprint)));
+            if (d>ranges[4]) crossFade(levels[3],null,inst,i,d,ranges[4],ranges[5],0);
+            else if (viewDistance>=154) queuePlant(levels[3],inst,i,1);
+            else if (viewDistance>126) crossFade(levels[0],levels[3],inst,i,viewDistance,126,154,0);
+            else if (viewDistance>=ranges[3]) queuePlant(levels[0],inst,i,1);
+            else if (viewDistance>ranges[2]) crossFade(levels[1],levels[0],inst,i,viewDistance,ranges[2],ranges[3],0);
+            else if (viewDistance>=ranges[1] || !inst[i+11]) queuePlant(levels[1],inst,i,1);
+            else if (viewDistance>ranges[0]) crossFade(levels[2],levels[1],inst,i,viewDistance,ranges[0],ranges[1],0);
+            else queuePlant(levels[2],inst,i,1);
         }
     }
     // Draw the low-detail silhouettes behind the nearer crowns. A new
@@ -1073,10 +1251,18 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         for (let i=0;i<drawList.length;i++) {
             const group=drawList[i];
             gl.bindVertexArray(group.vao);
-            gl.bindBuffer(gl.ARRAY_BUFFER,group.stream);
-            gl.bufferData(gl.ARRAY_BUFFER,group.data,gl.STREAM_DRAW,0,group.used);
-            gl.drawArraysInstanced(gl.TRIANGLES,0,group.count,group.used/12);
+            if (group.capacity < group.used || group.dirtyEnd) {
+                // Retain unchanged GPU storage. For a changed batch let the
+                // driver retire its old store asynchronously: overwriting
+                // in-flight instance bytes can stall WebGL on tiled GPUs.
+                gl.bindBuffer(gl.ARRAY_BUFFER,group.stream);
+                gl.bufferData(gl.ARRAY_BUFFER,group.data,gl.STREAM_DRAW,0,group.used);
+                group.capacity=group.used;
+            }
+            if (group.indexed) gl.drawElementsInstanced(gl.TRIANGLES,group.count,gl.UNSIGNED_SHORT,0,group.used/12);
+            else gl.drawArraysInstanced(gl.TRIANGLES,0,group.count,group.used/12);
             group.used=0;
+            group.dirtyEnd=0;
         }
         drawList.length=0;
         gl.bindVertexArray(null);
@@ -1087,6 +1273,33 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         gl.uniform1i(depthUniforms.mode,1);
         emitGroves();
     }
+    // Blood has already culled and grouped these opaque or cutout batches.
+    // Bind one material and one set of uniforms for every buffer in the run.
+    function drawSheet(ptr,n) {
+        flush();
+        views();
+        const first=ptr>>>2;
+        n=Number(n);
+        if ((ptr&3) || n>128 || first+n>words.length) return invalid(gl.INVALID_VALUE);
+        prepare();
+        for (let i=first;i<first+n;i++) {
+            const mesh=buffers.get(words[i]);
+            if (!mesh?.handle || mesh.size%96) continue;
+            if (mesh.sheetVao) gl.bindVertexArray(mesh.sheetVao);
+            else {
+                mesh.sheetVao=gl.createVertexArray();
+                gl.bindVertexArray(mesh.sheetVao);
+                gl.bindBuffer(gl.ARRAY_BUFFER,mesh.handle);
+                gl.vertexAttribPointer(0,3,gl.FLOAT,false,32,0);
+                gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,32,20);
+                gl.vertexAttribPointer(2,3,gl.SHORT,true,32,12);
+                gl.vertexAttribPointer(3,2,gl.FLOAT,false,32,24);
+                for (let j=0;j<4;j++) gl.enableVertexAttribArray(j);
+            }
+            gl.drawArrays(gl.TRIANGLES,0,mesh.size>>>5);
+        }
+        gl.bindVertexArray(null);
+    }
     function groveView(ptr,n) {
         flush();
         views();
@@ -1094,10 +1307,12 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         n = Number(n);
         if ((ptr&3) || n<9 || first+n>floats.length) return invalid(gl.INVALID_VALUE);
         prepare();
-        padX = Math.sqrt(1+proj[0]*proj[0]);
-        padY = Math.sqrt(1+proj[5]*proj[5]);
+        projectionScale=Math.abs(proj[5])*sceneHeight/(720*1.72*23);
+        treeFrustum();
         for (let k=0;k<6;k++) ranges[k]=floats[first+3+k];
-        for (let i=first+9;i<first+n;i++) {
+        ridge=n===169 ? first+73 : 0;
+        for (let i=first+9;i<first+Math.min(n,73);i++) {
+            if (!floats[i]) break;
             const mesh=buffers.get(floats[i]);
             if (mesh?.instances) drawGrove(mesh,false,0,first);
         }
@@ -1301,6 +1516,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
         ub_grove_has:groveHas,
         ub_grove_template:groveTemplate,
         ub_grove_cell:groveCell,
+        ub_draw_sheet:drawSheet,
         ub_grove_view:groveView,
         ub_depth_size:setupDepth,
         ub_depth_pass:depthPass,
@@ -1410,7 +1626,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
                 words[ptr>>>2] = gl.getParameter(key);
             }
         },
-        glViewport(x,y,w,h) { flush(); gl.viewport(x,y,w,h); },
+        glViewport(x,y,w,h) { flush(); sceneHeight=h; gl.viewport(x,y,w,h); },
         glClearColor(r,g,b,a) { gl.clearColor(r,g,b,a); },
         glColorMask(r,g,b,a) { flush(); gl.colorMask(!!r,!!g,!!b,!!a); },
         glClear(bits) { flush(); gl.clear(bits); },
@@ -1580,7 +1796,7 @@ export function createGraphics(gl, getMemory, takeBitmap) {
     }
     function resident() {
         const keys = [];
-        for (const [key,set] of groves) if (set.loaded === 3) keys.push(key);
+        for (const [key,set] of groves) if (set.loaded === 4) keys.push(key);
         return keys;
     }
     return {imports,flush,dispose,uploadTerrain,cancelTerrain,uploadGrove,resident};

@@ -424,7 +424,12 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
     let here = if DEVICE_HAZE != 0 { std.f64.max(local,cache.visible-64.0) } else { local }
     let cover = std.f64.max(here,stream_cover(map_biome(m,z+384.0)))
     let extra = if flight { 40.0 } else { 0.0 }
-    let near = stream_near(cache.range,cover,extra)
+    let deadline = stream_near(cache.range,cover,extra)
+    // At riding speed make the next promotions as full cells in the
+    // worker. The extra rows never extend the synchronous deadline.
+    let parallel = DEVICE_GROVE && cache.light_size!=0
+    let lead = if parallel && !flight { (cache.range[16]*2.0+0.25).floor().to_i32() } else { 0 }
+    let near = deadline+lead
     // A proxy well beyond the last visible fragment is never drawn.
     // Keep an approach reserve at speed, without uploading a second
     // invisible mountain range behind the actual panorama.
@@ -445,21 +450,28 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
     cache.front = front
     cache.back = back
     cache.remaining = 0
-    let shown = std.num.min(near,((here+extra+24.0)/16.0).ceil().to_i32())
+    let shown = std.num.min(deadline,((here+extra+24.0)/16.0).ceil().to_i32())
     let rear = if flight { -shown } else { -2 }
     let first = center-2
     let last = center+(if flight { shown } else { near })
-    if DEVICE_GROVE && cache.light_size!=0 {
-        // At speed prime multiple adjacent cells. Camera cuts and the
-        // initial visible ring have an immediate synchronous deadline.
-        let budget: i32 = if speed>24.0 { 5 } else { 3 }
+    let prime = parallel && cache.pending.is_none()
+    if prime {
+        // Poll the whole short queue. A slow cell at the head must not
+        // prevent already uploaded neighbours from entering the ring.
+        // Keep a slot free for landing work and bound registration cost.
+        let budget: i32 = if speed>24.0 { 6 } else if speed>15.0 { 4 } else { 3 }
+        let commits: i32 = 2
         for j in 0..(front-back+1).to_u64() {
             let n = stream_order(j.to_i32(),first,last,back)
             let delta = n-center
             if delta>=rear && delta<=shown { continue }
             let level = if delta <= near { 2 } else { 0 }
             if keep_slot(cache.slots[tile_slot(n)],n,level,m) { continue }
-            if device_schedule(m,n,level,false)<0 { break }
+            cache.remaining = 1
+            if stream_advance(mut cache,m,n,level,false) { commits -= 1 }
+            // A disabled or failed worker starts the ordinary sliced
+            // builder. Never replace that work with a later request.
+            if cache.pending.is_some() || commits==0 { break }
             budget -= 1
             if budget==0 { break }
         }
@@ -472,9 +484,10 @@ pub fn stream_tick(mut cache: NativeStream, m: TrailMap, z: f64, speed: f64,
         // Only a teleport, a new route or a missed deadline may force a
         // complete cell. A warmed landing reuses every completed batch.
         let urgent = delta>=rear && delta<=shown
+        if !urgent && prime { break }
         let complete = stream_advance(mut cache,m,n,level,urgent)
         cache.remaining = 1
-        if !urgent && !complete { break }
+        if !urgent && (!complete || parallel) { break }
     }
     if cache.remaining == 0 {
         // A replay, a change of route or braking can cancel a pending
@@ -534,11 +547,28 @@ priv fn cast_cell(c: TrailCell, b: Batch, sky: SkyLight) needs { GLDevice } {
     }
 }
 
+// Submit a complete run of retained, identically textured buffers. All
+// material and fog flags are fixed until the browser returns. Terrain
+// blends, transparent water and CPU fallbacks retain their own draw order.
+priv fn sheet_draw(handles: [u32], count: u64, texture: u32, flags: i32) needs { GLDevice, ImageHost } {
+    if count==0 { return }
+    gl_draw_state(texture,flags)
+    device_sheet(handles[0..count])
+}
+
 priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u32, minerals: [u32], water_tile: u32, garden: u32,
-                     pose_data: [f64], pass: i32, flight: bool) needs { GLDevice, ImageHost } {
+                     pose_data: [f64], pass: i32, flight: bool, crests: [f32]) needs { GLDevice, ImageHost } {
     let len = (cache.front-cache.back+1).to_u64()
     let ahead = pose_data[5] >= pose_data[2]
-    let groups: [f32;73] = [0.0;73]
+    let groups: [f32;169] = [0.0;169]
+    let solid: [u32;128] = [0;128]
+    let green: [u32;64] = [0;64]
+    let timber: [u32;64] = [0;64]
+    let surfaces: u64 = 0
+    let leaves: u64 = 0
+    let branches: u64 = 0
+    let sheet: u32 = 0
+    let eye = pt(pose_data[0],pose_data[1],pose_data[2])
     let used: u64 = 9
     for j in 0..len {
         let reverse = (pass == 3) == ahead
@@ -553,6 +583,19 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                 if !ground && !banks { continue }
                 let mix_tiles = DEVICE_HAZE != 0 && c.from_tile != c.to_tile
                 let t = textures[c.id.to_u64()]
+                if DEVICE_GROVE {
+                    let retain = !mix_tiles && t!=0 && (!ground || c.ground.color!=0) && (!banks || c.banks.color!=0)
+                    if !retain || sheet!=t {
+                        sheet_draw(solid,surfaces,sheet,64 | DEVICE_HAZE)
+                        surfaces = 0
+                    }
+                    if retain {
+                        sheet = t
+                        if ground { solid[surfaces]=c.ground.color; surfaces+=1 }
+                        if banks { solid[surfaces]=c.banks.color; surfaces+=1 }
+                        continue
+                    }
+                }
                 if mix_tiles {
                     let a = textures[c.from_tile.to_u64()]
                     let b = textures[c.to_tile.to_u64()]
@@ -575,16 +618,41 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
                 }
             } else if pass == 2 {
                 let weathering = minerals[ROCK_FAMILY[c.id.to_u64()]]
-                stream_color(cache,c.stand,weathering,DEVICE_HAZE)
-                stream_color(cache,c.trees,bark,4)
+                if stream_visible(cache,c.stand) && !crest_hidden(crests,eye,c.stand) {
+                    if DEVICE_GROVE && c.stand.color!=0 && weathering!=0 {
+                        if sheet!=weathering {
+                            sheet_draw(solid,surfaces,sheet,DEVICE_HAZE)
+                            surfaces = 0
+                            sheet = weathering
+                        }
+                        solid[surfaces]=c.stand.color
+                        surfaces+=1
+                    } else { batch_draw(c.stand,weathering,DEVICE_HAZE) }
+                }
+                if stream_visible(cache,c.trees) && !crest_hidden(crests,eye,c.trees) {
+                    if DEVICE_GROVE && c.trees.color!=0 && bark!=0 {
+                        timber[branches]=c.trees.color
+                        branches+=1
+                    } else { batch_draw(c.trees,bark,4) }
+                }
                 if DEVICE_GROVE && used < 73 && stream_visible(cache,c.instances) {
                     groups[used] = c.instances.color.to_f32()
                     used += 1
                 }
-                if garden != 0 { stream_color(cache,c.garden,garden,4) }
+                if garden!=0 && stream_visible(cache,c.garden) && !crest_hidden(crests,eye,c.garden) {
+                    if DEVICE_GROVE && c.garden.color!=0 {
+                        green[leaves]=c.garden.color
+                        leaves+=1
+                    } else { batch_draw(c.garden,garden,4) }
+                }
             }
             else { stream_color(cache,c.water,water_tile,2) }
         }
+    }
+    if DEVICE_GROVE {
+        sheet_draw(solid,surfaces,sheet,if pass==0 { 64 | DEVICE_HAZE } else { DEVICE_HAZE })
+        sheet_draw(green,leaves,garden,4)
+        sheet_draw(timber,branches,bark,4)
     }
     if DEVICE_GROVE && used>9 {
         for i in 0..3 { groups[i] = pose_data[i].to_f32() }
@@ -595,7 +663,8 @@ priv fn stream_draw(cache: NativeStream, sky: SkyLight, textures: [u32], bark: u
         groups[7] = 205.0
         groups[8] = 250.0
         gl_draw_state(bark,4)
-        device_grove_view(groups[0..used])
+        for i in 0..96 { groups[73+i] = crests[i] }
+        device_grove_view(groups)
     }
 }
 

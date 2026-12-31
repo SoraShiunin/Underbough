@@ -84,7 +84,7 @@ async function start() {
             const dt = last ? (now-last)/1000 : 0;
             last = now;
             if (used) new Float64Array(memory().buffer,ptr,used).set(events.subarray(0,used));
-            trail.pump();
+            trail.pump(dt);
             const page = wasm.ub_frame(handle,canvas.width,canvas.height,flags,dt,ptr,used);
             used = 0;
             if (page < 0) throw new Error('Invalid browser frame');

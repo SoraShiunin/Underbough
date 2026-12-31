@@ -33,6 +33,12 @@ Tune woodland depth per bank with `BANK_STOCK` and `BANK_TOP` in ecology.blood. 
 
 In streaming.blood the visible deadline includes the blended visibility radius, camera travel and an overhang margin. Keep the ordered pass through this whole window before deferring work. Only the extra reserve beyond it can wait on an unfinished worker packet.
 
+Keep the three matching plant cuts plus the shared far silhouette in silhouettes.blood. Each worker prototype key is four times the plant key plus its cut (0–3). Cut 3 shares four silhouette variants per biome. Keep the key and variant math synchronized in web/parallel.blood, web/trail.js and web/driver.js. The color and two shadow passes each retain their own transform buffers. Only exact packed vertex matches may share indices.
+
+For terrain occlusion, occlusion.blood projects shared bank edges into 24 slope intervals. Empty intervals preserve visibility. The browser packet contains the camera and cut distances, 64 zero-padded group handles, then 96 floats for the intervals. Test with the streamed trail crest cases when changing the ground profile. Never use an eye occlusion decision to remove a light caster.
+
+For a new trail prop prefer an existing sheet (bark and leaves, garden or the matching mineral family). Keep mixed ground seams and transparent water in their original order. The browser's ub_draw_sheet consumes only packed, lit meshes with 32 bytes per vertex. Split a run before changing material, shader flags or adjacent terrain textures.
+
 ## Editing rules
 
 A trail cell spans 16 metres. Keep placement seeds independent of mesh detail and use the same ground projection for geometry and physics. The streamed cache distinguishes route editions, depths and biome changes. Keep the original contact equations for recorded rides. Use `ground_pin` and `ground_contact` to align visible objects with the triangles between samples.

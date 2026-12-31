@@ -11,12 +11,15 @@ priv fn library_ready(data: [f32]) -> bool needs { ImageHost } {
         if ImageHost.has(key)!=0 { continue }
         let id = (key-1)/32
         let variant = (key-1)%32
-        for lod in 0..3 {
+        for lod in 0..4 {
             let mesh: Vec<f32> = []
-            library_shape(mut mesh,id,variant,lod.to_i32())
+            // Compact silhouettes repeat across a family, but retain each
+            // socket's full transform, tint and height in the instance buffer.
+            if lod==3 { library_silhouette(mut mesh,id,variant%4) }
+            else { library_shape(mut mesh,id,variant,lod.to_i32()) }
             if mesh.is_empty() || mesh.len()%36!=0 { return false }
             let packed = gl_pack_static(mesh)
-            if ImageHost.template(key*3+lod.to_i32(),packed)==0 { return false }
+            if ImageHost.template(key*4+lod.to_i32(),packed)==0 { return false }
         }
     }
     true
@@ -26,6 +29,10 @@ priv fn device_instances(data: [f32]) -> Batch needs { ImageHost } {
     if data.is_empty() { return empty_batch() }
     if !library_ready(data) { return empty_batch() }
     library_bounds(data,ImageHost.register(data))
+}
+
+priv fn device_sheet(handles: [u32]) needs { ImageHost } {
+    ImageHost.sheet(handles)
 }
 
 priv fn device_grove_view(data: [f32]) needs { ImageHost } {

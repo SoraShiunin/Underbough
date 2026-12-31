@@ -205,11 +205,216 @@ priv fn nursery_finish(mut v: Vec<f32>, start: u64, id: i32, az: f64) {
     }
 }
 
+priv fn nursery_angle(id: i32, variant: i32) -> f64 {
+    let f = variant.to_f64()*0.38196601125+id.to_f64()*0.423+0.148
+    TAU*(f-f.floor())
+}
+
+// Horizon stock uses the same seed, atlas and colour grading as the
+// individual trees. Each fan has an actual root on its reduced spine.
+priv fn horizon_wood(mut v: Vec<f32>, id: i32, az: f64) {
+    let p = pt(0.0,0.0,0.0)
+    if id == 0 {
+        let path: [f64;28] = [0.0;28]
+        wood_redwood_path(mut path,p,1.0,az)
+        let low = wood_point(path,0)
+        let shoulder = wood_point(path,3)
+        let top = wood_point(path,6)
+        let bark = blend_rgb(0x8e4727,0xb96736,0.46+0.29*az.cos())
+        wood_branch(mut v,low,shoulder,3.05,1.79,3,bark)
+        wood_branch(mut v,shoulder,top,1.79,0.14,3,bark)
+        for j in 0..15 {
+            let n = j.to_f64()
+            let a = az+WOOD_TURN*n+0.29*(n*7.1+az).sin()
+            let f = bound(((7*j)%15).to_f64()/14.0+0.041*(a*2.35).sin(),0.0,1.0)
+            let y = wood_seat(path,0.426+f*0.545).y
+            let seat = if y<shoulder.y { lerp3(low,shoulder,(y-low.y)/(shoulder.y-low.y)) }
+                else { lerp3(shoulder,top,(y-shoulder.y)/(top.y-shoulder.y)) }
+            let mantle = 1.0-smooth(0.06,0.57,f)
+            let reach = (6.85+1.48*(4.1*n+az).cos()+mantle*(4.46+1.28*(a*1.76+az).cos()))*(1.0-0.54*f*f)
+            let green = blend_rgb(0x2d542d,0x809939,0.41+0.29*(a+1.19).cos()+0.16*f)
+            let roll = 0.52*(a*3.17).cos()
+            wood_spray(mut v,seat,a,reach+3.46-1.10*f,2.77+1.12*a.cos()+f,3.9+mantle*1.31-f,roll,tint(green,1.31),true,false)
+        }
+        for j in 0..3 {
+            let a = az+WOOD_TURN*j.to_f64()
+            wood_spray(mut v,top,a,3.51,2.49+1.23*a.sin(),2.61,0.47*a.cos(),0x83a344,true,false)
+        }
+        return
+    }
+    if id==3 || id==7 || id==12 {
+        let white = id==7
+        let h = if white { 15.36 } else if id==3 { 7.3 } else { 5.2 }
+        let lean = if white { 0.41 } else if id==3 { 1.77 } else { 3.80 }
+        let wind = if white { az } else { 0.49*az.sin() }
+        let knee = wood_at(p,wind,0.25*lean,h*0.5)
+        let tip = wood_at(p,wind,lean+0.101,h)
+        wood_branch(mut v,wood_up(p,-1.52),knee,0.57,0.29,3,0x5d4429)
+        wood_branch(mut v,knee,tip,0.29,0.0,3,0x5d4429)
+        for j in 0..18 {
+            let a = az+WOOD_TURN*j.to_f64()
+            let t = ((13*j)%18).to_f64()/17.0
+            let f = 0.13+0.87*t
+            let q = if f<0.5 { lerp3(p,knee,2.0*f) } else { lerp3(knee,tip,2.0*f-1.0) }
+            let reach = 0.87+(if white { 3.78 } else { 3.14 })*(1.0-t)*(1.0+0.17*a.cos())
+            let colour: u32 = if white { blend_rgb(0x689296,0xf5fbff,0.61+0.35*a.sin()) } else { 0x7d9049 }
+            let dy = if white { 1.02-0.47*reach } else { 0.71+0.26*a.cos() }
+            wood_spray(mut v,q,a,reach,dy,reach*0.72,0.45*a.sin(),colour,true,false)
+        }
+        return
+    }
+    let pale = id==2
+    let shore = id==9
+    let marsh = id==5 || id==11
+    let h = if shore { 4.36 } else if marsh { 10.1 } else if id==1 { 18.7 } else { 14.8 }
+    let w = if pale { 1.45 } else if shore { 0.97 } else { 2.23 }
+    let r = if pale { 0.244 } else if shore { 0.34 } else { 0.735 }
+    let bark: u32 = if pale { 0xe9e3ce } else if marsh { 0x645038 } else if id==1 { 0x514b2a } else { 0x603824 }
+    let green: u32 = if pale { 0xb9c941 } else if id==4 { blend_rgb(0xf0922b,0xbe3717,0.52+0.46*az.sin()) }
+        else if id==11 { 0x419247 } else if id==5 { 0x879a3b } else if shore { 0x89824f } else { 0x548a33 }
+    let raised = if id==11 { 1.98 } else { 0.09 }
+    let top = pt(if shore { 2.66 } else { 0.0 },0.91*h+raised,0.0)
+    let low = wood_up(p,-1.56)
+    wood_branch(mut v,low,top,r*1.41,r*0.16,3,bark)
+    for j in 0..4 {
+        let a = az+j.to_f64()*WOOD_TURN
+        let q = lerp3(low,top,(raised+h*(0.23+0.156*j.to_f64())+1.56)/(top.y+1.56))
+        let end = wood_at(q,a,(if pale || shore { 1.84 } else { 3.59 })*(1.0+0.29*a.sin()),h*(if marsh { 0.139 } else { 0.217+0.066*a.sin() }))
+        if shore { end.x += 0.92 }
+        wood_branch(mut v,q,end,r*0.46,0.0,3,bark)
+        distant_crown(mut v,end,w*1.09,w*1.14,a,tint(green,1.03+0.15*(a*3.1).cos()),id==5)
+    }
+    distant_crown(mut v,top,w,w*1.27,az,tint(green,1.14),false)
+}
+
+priv fn horizon_shrub(mut v: Vec<f32>, id: i32, az: f64) {
+    let p = pt(0.0,0.0,0.0)
+    if id==8 {
+        for j in 0..4 {
+            let k = j.to_f64()
+            let a = az+k*WOOD_TURN
+            let age = 0.5+0.5*(2.19*k+1.91*az).cos()
+            let h = if j==1 && (az+1.14*k).sin()>-0.42 { 3.64+3.31*age } else { 8.44+8.66*age+1.44*(1.37*k+az).sin() }
+            let base = wood_at(p,a,0.68+0.31*a.sin(),-1.34)
+            let tip = wood_at(wood_at(base,a,h*(0.114+0.054*(k+az).sin()),h+1.34),az,h*(0.134+0.083*a.cos()),0.0)
+            limb(mut v,base,tip,0.19,0.064,3,0x799438)
+            for i in 0..3 {
+                let b = a+2.32*i.to_f64()+age
+                wood_spray(mut v,lerp3(base,tip,1.0-i.to_f64()*0.22),b,3.42,0.68*b.cos(),1.42,0.46*b.sin(),0x9ab447,true,false)
+            }
+        }
+    } else if id==10 {
+        let cap = wood_at(p,az,0.91,9.13)
+        limb(mut v,wood_up(p,-1.34),cap,0.99,0.58,4,0x997bb6)
+        let apex = pt(cap.x-0.57,cap.y+2.53+0.73*(az*1.72).sin(),cap.z+0.32*az.cos())
+        for j in 0..10 {
+            let a = az+TAU*j.to_f64()/10.0
+            let b = az+TAU*(j+1).to_f64()/10.0
+            let l = wood_lip(cap,1.0,az,a,3,0.0)
+            let r = wood_lip(cap,1.0,az,b,3,0.25)
+            let u = wood_lip(cap,1.0,az,a,6,0.0)
+            let w = wood_lip(cap,1.0,az,b,6,0.25)
+            tri(mut v,wood_up(cap,-0.68),r.p,l.p,l.colour)
+            quad(mut v,l.p,u.p,w.p,r.p,u.colour)
+            tri(mut v,u.p,apex,w.p,0xa48ad9)
+        }
+    } else if id==14 {
+        let top = wood_at(p,az,1.55+0.73*(az*2.7).sin(),8.84+0.67*(az*1.72).cos())
+        let knee = lerp3(p,top,0.41)
+        wood_branch(mut v,wood_up(p,-1.31),knee,0.51,0.27,3,0x966b40)
+        wood_branch(mut v,knee,top,0.27,0.33,3,0x966b40)
+        for j in 0..11 {
+            let a = az+j.to_f64()*WOOD_TURN
+            let age = ((j*7)%15).to_f64()/14.0
+            let len = (3.61+0.49*(a*4.3).cos())*(1.0-0.41*age*age)
+            wood_spray(mut v,top,a,len,3.88*age-2.11,1.01,0.31*a.cos(),blend_rgb(0xa48634,0x78984a,age),true,false)
+        }
+    } else if id==6 {
+        let h = 4.8+1.32*az.sin()
+        let w = 0.389+0.044*az.cos()
+        let top = wood_at(p,az,0.31,h)
+        let col = blend_rgb(0x487561,0x899f4c,0.4+0.32*az.cos())
+        let low = wood_up(p,-0.68)
+        limb(mut v,low,top,w*1.12,w*0.72,5,col)
+        let arms: u64 = if az.sin()>0.52 { 1 } else if az.cos()>0.33 { 2 } else { 3 }
+        for j in 0..arms {
+            let a = az+WOOD_TURN*j.to_f64()+0.17*(az*1.7+j.to_f64()).sin()
+            let q = lerp3(low,top,0.31+0.16*j.to_f64())
+            let bend = wood_at(q,a,1.12+0.26*a.sin(),0.31)
+            limb(mut v,q,bend,w*0.79,w*0.72,3,col)
+            limb(mut v,bend,wood_up(bend,h*(0.36+0.14*a.cos())-0.31),w*0.72,w*0.47,3,col)
+        }
+    } else if id==15 {
+        let top = wood_at(p,az,0.368,2.45+0.52*az.sin())
+        let low = wood_up(p,-0.76)
+        wood_branch(mut v,low,top,0.26,0.18,3,0x7d5933)
+        limb(mut v,top,wood_at(top,az,0.26,1.87),0.17,0.0,3,0xe4cc89)
+        for j in 0..4 {
+            let a = az+j.to_f64()*2.38
+            let seat = lerp3(low,top,0.64+0.094*j.to_f64())
+            let bud = wood_at(seat,a,1.1+0.26*a.sin(),1.26+0.35*a.cos())
+            wood_branch(mut v,seat,bud,0.18,0.0,3,0x73502e)
+            for k in 0..3 {
+                let b = a+k.to_f64()*WOOD_TURN
+                wood_spray(mut v,bud,b,0.84,0.58,0.54,0.34*b.sin(),0xa1ad62,true,false)
+            }
+        }
+    } else if id==13 {
+        let fan = az.cos() < -0.29
+        for j in 0..5 {
+            let a = az+j.to_f64()*WOOD_TURN
+            let root = wood_at(p,a,0.28,-0.23)
+            let core = wood_at(root,a,if fan { 0.71 } else { 0.96+0.48*a.sin() },1.29+0.38*a.cos())
+            let col: u32 = if fan && j>0 { 0xbc4d97 } else { 0xe8613b }
+            limb(mut v,root,core,0.39,0.16,3,col)
+            wood_spray(mut v,core,a,0.51,1.63+0.46*a.sin(),if fan { 1.84 } else { 0.87 },0.18,tint(col,1.32),!fan,false)
+        }
+    } else {
+        for j in 0..5 {
+            let a = az+j.to_f64()*WOOD_TURN
+            let stem = wood_at(p,a,0.466+0.308*a.sin(),0.22+0.082*a.cos())
+            let top = wood_at(stem,a+0.4,0.106,0.27+0.124*(a*1.52).cos())
+            let col = blend_rgb(0x989d4b,0xc45f41,0.50+0.47*(a*2.7).sin())
+            limb(mut v,wood_up(p,-0.193),stem,0.09,0.061,3,0x927c54)
+            limb(mut v,stem,top,0.071,0.0,3,col)
+        }
+    }
+}
+
+priv fn library_silhouette(mut v: Vec<f32>, id: i32, variant: i32) {
+    if id<0 || id>=17 { return }
+    let start = v.len()
+    let az = nursery_angle(id,variant)
+    if id==6 || id==8 || id==10 || id>=13 { horizon_shrub(mut v,id,az) }
+    else { horizon_wood(mut v,id,az) }
+    wood_tex(mut v,start)
+    nursery_finish(mut v,start,id,az)
+}
+
+test "horizon silhouettes are rooted and fit the cluster budget" {
+    let v: Vec<f32> = []
+    for k in 0..17 {
+        for variant in 0..3 {
+            v.clear()
+            library_silhouette(mut v,k.to_i32(),variant.to_i32())
+            assert v.len()>0 && v.len()%36==0 && v.len()/36<=72
+            let low = 1.0
+            let high = -1.0
+            for i in 0..v.len()/12 {
+                let y = v[12*i+10].to_f64()
+                assert y.is_finite() && v[12*i]>=0.0 && v[12*i]<=1.0
+                low = std.f64.min(low,y)
+                high = std.f64.max(high,y)
+            }
+            assert low<0.0 && high>0.0
+        }
+    }
+}
+
 priv fn library_shape(mut v: Vec<f32>, id: i32, variant: i32, lod: i32) {
     if id<0 || id>=17 || lod<0 || lod>2 { return }
     let start = v.len()
-    let f = variant.to_f64()*0.38196601125+id.to_f64()*0.423+0.148
-    let az = TAU*(f-f.floor())
+    let az = nursery_angle(id,variant)
     wood_model(mut v,pt(0.0,0.0,0.0),id,1.0,az,lod)
     if id == 0 && lod>0 { nursery_bole(mut v,az,lod==2) }
     nursery_finish(mut v,start,id,az)

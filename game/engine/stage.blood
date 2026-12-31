@@ -15,6 +15,7 @@ priv struct Stage {
     priv sheets: MaterialSheets
     priv vista: Panorama
     priv cache: NativeStream
+    priv crest: CrestCache = CrestCache {}
     priv landing: NativeStream
     priv retire: bool = false
     priv below: bool = false
@@ -374,13 +375,15 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
     // A depth-tested curtain can slice an arch in half. With per-pixel
     // coverage, lay down the entire vista first and recede into it.
     if DEVICE_HAZE != 0 { panorama_front(mut s.vista,id,eye,s.minerals[2]) }
-    stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,0,unrestricted)
+    let crests: [f32;96] = [0.0;96]
+    stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,0,unrestricted,crests)
     if DEVICE_HAZE == 0 { panorama_front(mut s.vista,id,eye,s.minerals[2]) }
     if s.cache.light_size == 0 {
         if cast { stage_foot(route,z,if lower { r.shaft[25] } else { s.cross_track },ball,sky) }
-        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,1,unrestricted)
+        stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,1,unrestricted,crests)
     }
-    stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,2,unrestricted)
+    crest_view(mut s.crest,mut crests,s.cache,route,eye,s.view,unrestricted)
+    stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,2,unrestricted,crests)
     if lower {
         gl_push(-r.shaft[14],-r.shaft[15],-r.shaft[16],0.0,0.0,0.0,1.0)
         gl_draw(s.solids,s.minerals[ROCK_FAMILY[id.to_u64()]],0)
@@ -396,7 +399,7 @@ priv fn stage_paint_world(mut s: Stage, r: Ride, u: Menu, log: RaceLog, lobby: R
         gl_pop()
     }
     if !r.falling && !s.reel_now { stage_company(mut s,r,log,lobby) }
-    stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,3,unrestricted)
+    stream_draw(s.cache,sky,s.textures,s.bark,s.minerals,s.water_tile,s.garden,s.view,3,unrestricted,crests)
     if lower {
         gl_push(-r.shaft[14],-r.shaft[15],-r.shaft[16],0.0,0.0,0.0,1.0)
         gl_draw(s.vapor,0,2)
